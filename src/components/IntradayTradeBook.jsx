@@ -9,9 +9,15 @@ import {
   Radar,
   Search,
   Trash2,
+  XCircle,
 } from 'lucide-react';
 import { csvCell, downloadFile, fmtPrice } from '../utils/format';
-import { computeTradeBookStats, isTradeTargetMet } from '../utils/intradayConstants';
+import {
+  INTRADAY_AUTO_SETTLE_HHMM,
+  computeTradeBookStats,
+  describeTradeSettlement,
+  isTradeTargetMet,
+} from '../utils/intradayConstants';
 import { optNum } from '../utils/safePrimitives';
 
 function fmtSignedPct(v) {
@@ -76,30 +82,34 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
     if (!isFiltered && tradeBook?.stats) return tradeBook.stats;
     return computeTradeBookStats(filtered);
   }, [isFiltered, tradeBook?.stats, filtered]);
-  const strategyCount = strategies.length || 8;
+  const strategyCount = strategies.length || 10;
 
   const handleExportCsv = () => {
     const headers = [
       'Symbol', 'Trade Date', 'Time (IST)', 'Strategy', 'Signal', 'Reversal',
-      'Entry Price', 'Stop-Loss', 'Target', 'Exit / Live', 'Exit Time (IST)', 'P&L %', 'Status', 'Target Met', 'Reason',
+      'Entry Price', 'Stop-Loss', 'Target', 'Exit / Live', 'Exit Time (IST)', 'P&L %', 'Settlement', 'Settlement Detail', 'Target Met', 'Reason',
     ];
-    const rows = filtered.map((r) => [
-      r.symbol,
-      r.tradeDate,
-      r.candleTimeIst,
-      r.strategyName,
-      r.signal,
-      r.isReversal ? 'Yes' : 'No',
-      r.price,
-      r.stopLoss ?? '',
-      r.target ?? '',
-      r.exitPrice ?? '',
-      r.exitTimeIst || '',
-      r.pnlPct ?? '',
-      isTradeTargetMet(r) ? 'TARGET MET' : r.status,
-      isTradeTargetMet(r) ? 'Yes' : 'No',
-      r.reason,
-    ]);
+    const rows = filtered.map((r) => {
+      const settle = describeTradeSettlement(r);
+      return [
+        r.symbol,
+        r.tradeDate,
+        r.candleTimeIst,
+        r.strategyName,
+        r.signal,
+        r.isReversal ? 'Yes' : 'No',
+        r.price,
+        r.stopLoss ?? '',
+        r.target ?? '',
+        r.exitPrice ?? '',
+        r.exitTimeIst || '',
+        r.pnlPct ?? '',
+        settle.badge,
+        settle.detail,
+        settle.targetMet ? 'Yes' : 'No',
+        r.reason,
+      ];
+    });
     const csv = [headers.map(csvCell).join(','), ...rows.map((row) => row.map(csvCell).join(','))].join('\n');
     downloadFile(`meridian-intraday-tradebook-${activeSessionDate || 'session'}.csv`, csv, 'text/csv;charset=utf-8;');
   };
@@ -113,8 +123,9 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
             <span className="pill-subtle num">{filtered.length} / {items.length}</span>
           </h3>
           <p className="intraday-tb-sub">
-            <Clock size={12} /> Every BUY, SELL &amp; reversal signal generated for session ({activeSessionDate || 'current session'}) is logged here and{' '}
-            <strong>automatically deleted {purgePhrase}</strong> before market open.
+            <Clock size={12} /> Trades settle automatically on <strong>Target Hit</strong>, <strong>Stop-Loss Hit</strong>, <strong>Trailing Stop</strong>, or at{' '}
+            <strong>{INTRADAY_AUTO_SETTLE_HHMM} IST</strong> (10 mins before 15:30 close) at current price irrespective of P&amp;L. Session ({activeSessionDate || 'current session'}) entries{' '}
+            <strong>auto-delete {purgePhrase}</strong>.
           </p>
         </div>
 
@@ -188,9 +199,9 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
           <strong className="num">{displayStats.reversals}</strong>
         </div>
         <div className={`intraday-tb-kpi ${displayStats.targetLegs > 0 ? 'intraday-tb-kpi-target' : ''}`}>
-          <span>Target Met / Trail / Stop</span>
+          <span>Target / Trail / SL / 15:20</span>
           <strong className="num">
-            <span className="pos">{displayStats.targetLegs}</span> · <span className="pos">{displayStats.trailLegs}</span> / <span className="neg">{displayStats.stopLegs}</span>
+            <span className="pos">{displayStats.targetLegs}</span> · <span className="pos">{displayStats.trailLegs}</span> / <span className="neg">{displayStats.stopLegs}</span> / <span className="muted">{displayStats.closedLegs ?? 0}</span>
             {displayStats.openLegs > 0 ? ` (${displayStats.openLegs} open)` : ''}
           </strong>
         </div>
@@ -257,15 +268,15 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            aria-label="Filter by trade status"
+            aria-label="Filter by trade settlement status"
           >
-            <option value="ALL">All Statuses</option>
-            <option value="OPEN">OPEN Legs</option>
-            <option value="TARGET">TARGET Met (Closed)</option>
-            <option value="TRAIL">TRAIL Locked</option>
-            <option value="STOP">STOP Hit</option>
-            <option value="REVERSED">REVERSED Legs</option>
-            <option value="CLOSED">CLOSED (EOD)</option>
+            <option value="ALL">All Settlements</option>
+            <option value="OPEN">OPEN (Active)</option>
+            <option value="TARGET">TARGET HIT (Settled)</option>
+            <option value="TRAIL">TRAIL SL (Profit Locked)</option>
+            <option value="STOP">SL HIT (Stop-Loss)</option>
+            <option value="CLOSED">AUTO-SETTLED ({INTRADAY_AUTO_SETTLE_HHMM} IST)</option>
+            <option value="REVERSED">REVERSED</option>
           </select>
         </div>
       </div>
@@ -284,7 +295,7 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
               <th className="num">Target</th>
               <th className="num">Live / Exit</th>
               <th className="num">P&amp;L %</th>
-              <th>Status</th>
+              <th>Settlement</th>
               <th>Trigger Reason</th>
             </tr>
           </thead>
@@ -293,26 +304,31 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
               <tr>
                 <td colSpan={11} className="intraday-tb-empty-cell">
                   {items.length === 0
-                    ? `No intraday signals logged for today (${todayIst || 'current session'}) yet. Signals automatically populate on each 2-minute pull during market sessions and clear every morning at ${purgeTime} IST.`
+                    ? `No intraday signals logged for today (${todayIst || 'current session'}) yet. Trades settle automatically on Target/SL or at ${INTRADAY_AUTO_SETTLE_HHMM} IST (10m pre-close) and clear every morning at ${purgeTime} IST.`
                     : 'No trade book rows match your current filters.'}
                 </td>
               </tr>
             ) : (
               filtered.map((row) => {
-                const targetMet = isTradeTargetMet(row);
+                const settle = describeTradeSettlement(row);
+                const targetMet = settle.targetMet;
+                const isStopHit = settle.code === 'STOP';
                 const sigStr = String(row?.signal || '');
-                const statusStr = String(row?.status || 'OPEN');
+                const pillClass = targetMet
+                  ? 'st-target-met'
+                  : settle.tone === 'closed-pos'
+                  ? 'st-closed-pos'
+                  : settle.tone === 'closed-neg'
+                  ? 'st-closed-neg'
+                  : `st-${settle.code.toLowerCase()}`;
                 return (
                   <tr
                     key={row.id}
-                    className={`intraday-tb-row clickable ${targetMet ? 'intraday-tb-row-target-hit' : ''}`}
+                    className={`intraday-tb-row clickable ${targetMet ? 'intraday-tb-row-target-hit' : isStopHit ? 'intraday-tb-row-stop-hit' : ''}`}
                     data-target-met={targetMet ? 'true' : undefined}
+                    data-settlement={settle.code}
                     onClick={() => onSelectEntry?.(row.symbol, row.strategyId)}
-                    title={
-                      targetMet
-                        ? `Target met — closed successfully at ${fmtPrice(row.exitPrice)} (${fmtSignedPct(row.pnlPct)}). Click to view ${row.symbol} on ${row.strategyName}.`
-                        : `Click to view ${row.symbol} on ${row.strategyName}`
-                    }
+                    title={`${settle.detail} (${fmtSignedPct(row.pnlPct)}). Click to view ${row.symbol} on ${row.strategyName}.`}
                   >
                     <td>
                       <button
@@ -324,6 +340,7 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
                         }}
                       >
                         {targetMet && <CheckCircle2 size={13} className="intraday-target-hit-icon" aria-hidden="true" />}
+                        {isStopHit && <XCircle size={13} className="intraday-stop-hit-icon" aria-hidden="true" />}
                         {row.symbol}
                       </button>
                     </td>
@@ -345,7 +362,9 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
                       )}
                     </td>
                     <td className="num">{fmtPrice(row.price)}</td>
-                    <td className="num neg">{row.stopLoss != null ? fmtPrice(row.stopLoss) : '—'}</td>
+                    <td className={`num neg ${isStopHit ? 'intraday-stop-cell-hit' : ''}`}>
+                      {row.stopLoss != null ? fmtPrice(row.stopLoss) : '—'}
+                    </td>
                     <td className={`num pos ${targetMet ? 'intraday-target-cell-hit' : ''}`}>
                       {row.target != null ? (
                         <span className="intraday-target-val">
@@ -354,13 +373,13 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
                         </span>
                       ) : '—'}
                     </td>
-                    <td className={`num ${targetMet ? 'pos' : ''}`}>
+                    <td className={`num ${targetMet ? 'pos' : isStopHit ? 'neg' : ''}`}>
                       {row.exitPrice != null ? (
                         <>
-                          <div className={targetMet ? 'intraday-exit-hit-px' : undefined}>{fmtPrice(row.exitPrice)}</div>
+                          <div className={settle.isSettled ? 'intraday-exit-hit-px' : undefined}>{fmtPrice(row.exitPrice)}</div>
                           {row.exitTimeIst && (
                             <div className="muted-xs">
-                              {targetMet ? `Closed ${row.exitTimeIst}` : row.exitTimeIst}
+                              {settle.isSettled ? `Settled ${row.exitTimeIst}` : `Live ${row.exitTimeIst}`}
                             </div>
                           )}
                         </>
@@ -370,19 +389,15 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
                       <strong>{fmtSignedPct(row.pnlPct)}</strong>
                     </td>
                     <td>
-                      {targetMet ? (
-                        <span
-                          className="intraday-status-pill st-target-met"
-                          title="Trade met target and closed successfully"
-                        >
-                          <CheckCircle2 size={11} aria-hidden="true" />
-                          TARGET MET
+                      <div className="intraday-settle-cell">
+                        <span className={`intraday-status-pill ${pillClass}`} title={settle.detail}>
+                          {targetMet && <CheckCircle2 size={11} aria-hidden="true" />}
+                          {isStopHit && <XCircle size={11} aria-hidden="true" />}
+                          {settle.code === 'CLOSED' && <Clock size={11} aria-hidden="true" />}
+                          {settle.badge}
                         </span>
-                      ) : (
-                        <span className={`intraday-status-pill st-${statusStr.toLowerCase()}`}>
-                          {statusStr}
-                        </span>
-                      )}
+                        <span className="intraday-settle-sub">{settle.subLabel}</span>
+                      </div>
                     </td>
                     <td className="intraday-reason-cell">{row.reason}</td>
                   </tr>

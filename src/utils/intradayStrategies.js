@@ -1,5 +1,6 @@
 import {
   DEFAULT_INTRADAY_STRATEGY_ID,
+  INTRADAY_AUTO_SETTLE_HHMM,
   INTRADAY_BAR_SEC,
   INTRADAY_CLOSE_TICK_HHMM,
   INTRADAY_DEFAULT_CHART_DAYS,
@@ -15,6 +16,7 @@ import {
   INTRADAY_TRADE_STATUSES,
   INTRADAY_WS_RECONCILE_MS,
   computeTradeBookStats,
+  describeTradeSettlement,
   isTradeTargetMet,
   isValidIntradayTradeStatus,
 } from './intradayConstants.js';
@@ -32,6 +34,7 @@ import { optNum } from './safePrimitives.js';
 
 export {
   DEFAULT_INTRADAY_STRATEGY_ID,
+  INTRADAY_AUTO_SETTLE_HHMM,
   INTRADAY_BAR_SEC,
   INTRADAY_CLOSE_TICK_HHMM,
   INTRADAY_DEFAULT_CHART_DAYS,
@@ -49,6 +52,7 @@ export {
   computeIntradayIndicators,
   computeIntradayMarketBreadth,
   computeTradeBookStats,
+  describeTradeSettlement,
   formatIstParts,
   getIstDateAndHhmm,
   getPurgeCutoffDate,
@@ -59,7 +63,7 @@ export {
 };
 
 const MIN_REVERSAL_COOLDOWN_BARS = 8; // 40 min minimum hold if reversals are ever enabled
-const MIS_SQUARE_OFF_HHMM = '15:15'; // Match NSE Indian broker MIS intraday auto-square-off
+const MIS_SQUARE_OFF_HHMM = INTRADAY_AUTO_SETTLE_HHMM; // Auto-settle any open trade 10 mins before NSE 15:30 IST close (15:20 IST)
 
 export const INTRADAY_STRATEGIES = [
   {
@@ -91,7 +95,7 @@ export const INTRADAY_STRATEGIES = [
     category: 'Gap Reversion',
     badge: 'High Edge',
     overlays: ['pdc', 'vwap'],
-    summary: 'Tape-protected opening imbalance fade (09:20–10:15 IST) capturing 0.35%–2.8% overnight gaps with mega-index-gap protection (|Nifty gap| <= 1.25%), Nifty 15m momentum check, and runner exits into 15:15 MIS close.',
+    summary: 'Tape-protected opening imbalance fade (09:20–10:15 IST) capturing 0.35%–2.8% overnight gaps with mega-index-gap protection (|Nifty gap| <= 1.25%), Nifty 15m momentum check, and runner exits into 15:20 auto-settle.',
     buyRule: '09:20–10:15 IST: Gap-Down (-0.35% to -2.8% vs PDC, |Nifty gap| <= 1.25%) reclaiming VWAP or bullish bar below PDC, breadth >= 44%, Nifty 15m mom >= -0.10%; 1/day runner exit.',
     sellRule: '09:20–10:15 IST: Gap-Up (+0.35% to +2.8% vs PDC, |Nifty gap| <= 1.25%) rejected < VWAP with bearish bar above PDC, breadth <= 54%, Nifty 15m mom <= +0.10%; 1/day runner exit.',
   },
@@ -495,14 +499,15 @@ const STRATEGY_EVALUATORS = {
  *   1) Hard Stop-Loss / Armed Trailing Stop (ALWAYS checked BEFORE target if both hit in the same bar;
  *      gaps through stop fill conservatively at min(open, stop) for BUY / max(open, stop) for SELL).
  *   2) Limit Take-Profit Target (fills at exact target limit price, never claiming free gap bonus).
- *   3) 15:15 IST MIS Intraday Square-Off (`CLOSED`).
+ *   3) 15:20 IST Auto-Settlement (10 mins before 15:30 NSE close) at current price irrespective of profit or loss (`CLOSED`).
  *   4) Causal Trailing Stop update AFTER current bar exit checks (applies from bar `k + 1` onward).
  */
 export function evaluateIntradayStrategy(
   rawCandles,
   strategyId = DEFAULT_INTRADAY_STRATEGY_ID,
   precomputedIndicators = null,
-  marketBreadthByTs = null
+  marketBreadthByTs = null,
+  opts = null
 ) {
   const strategy = resolveIntradayStrategy(strategyId);
   const rp = RISK_PROFILES[strategy.id] || RISK_PROFILES.vwap_ema;
@@ -524,7 +529,21 @@ export function evaluateIntradayStrategy(
   let pos = null;
   let daySignalCount = 0;
 
-  const closeOpenPos = (exitPrice, exitBar, exitIdx, statusCode) => {
+  const formatExitReason = (statusCode, exPx, exitTimeIst, pnlPct, closeTag = '') => {
+    const pxLabel = `₹${Number(exPx).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    const timePart = exitTimeIst ? ` (${exitTimeIst} IST)` : '';
+    if (statusCode === 'TARGET') return `Target hit @ ${pxLabel}${timePart}`;
+    if (statusCode === 'STOP') return `Stop-Loss hit @ ${pxLabel}${timePart}`;
+    if (statusCode === 'TRAIL') return `Trailing Stop hit @ ${pxLabel}${timePart} · profit locked`;
+    if (statusCode === 'REVERSED') return `Settled on Reversal @ ${pxLabel}${timePart}`;
+    const outcome = pnlPct > 0 ? 'Profit' : pnlPct < 0 ? 'Loss' : 'Flat';
+    if (closeTag === 'AUTO_SETTLE_1520' || (exitTimeIst && exitTimeIst >= MIS_SQUARE_OFF_HHMM)) {
+      return `Auto-settled 10m pre-close${timePart} @ current price ${pxLabel} (${outcome})`;
+    }
+    return `Auto-settled at session close${timePart} @ ${pxLabel} (${outcome})`;
+  };
+
+  const closeOpenPos = (exitPrice, exitBar, exitIdx, statusCode, closeTag = '', exitTimeOverride = '') => {
     if (!pos) return;
     const exPx = round2(exitPrice);
     const rawPct = pos.price > 0
@@ -533,13 +552,16 @@ export function evaluateIntradayStrategy(
           : ((pos.price - exPx) / pos.price) * 100)
       : 0;
     const pnlPct = Number(rawPct.toFixed(2)) || 0;
+    const exitTimeIst = exitTimeOverride || exitBar.istTime;
+    const exitReason = formatExitReason(statusCode, exPx, exitTimeIst, pnlPct, closeTag);
     pos.sigObj.status = statusCode;
     pos.sigObj.exitPrice = exPx;
     pos.sigObj.exitIdx = exitIdx;
     pos.sigObj.exitTs = exitBar.ts;
-    pos.sigObj.exitTimeIst = exitBar.istTime;
+    pos.sigObj.exitTimeIst = exitTimeIst;
     pos.sigObj.pnlPct = pnlPct;
     pos.sigObj.trailActivated = pos.trailActive;
+    pos.sigObj.exitReason = exitReason;
 
     trades.push({
       side: pos.side,
@@ -548,8 +570,9 @@ export function evaluateIntradayStrategy(
       entryPrice: pos.price,
       exitPrice: exPx,
       entryTime: `${pos.istDate} ${pos.istTime}`,
-      exitTime: `${exitBar.istDate} ${exitBar.istTime}`,
+      exitTime: `${exitBar.istDate} ${exitTimeIst}`,
       exitType: statusCode,
+      exitReason,
       pnlPct,
     });
     pos = null;
@@ -586,7 +609,7 @@ export function evaluateIntradayStrategy(
       } else if (tgtHit) {
         closeOpenPos(pos.target, b, i, 'TARGET');
       } else if (b.istTime >= MIS_SQUARE_OFF_HHMM) {
-        closeOpenPos(b.c, b, i, 'CLOSED');
+        closeOpenPos(b.c, b, i, 'CLOSED', 'AUTO_SETTLE_1520');
       } else if (posRp.trailActAtr != null) {
         const rawBarAtr = ind.atr14[i] ?? ind.atr10[i];
         const barAtr = rawBarAtr != null && rawBarAtr > 0 ? rawBarAtr : Math.max(b.c * 0.004, 0.05);
@@ -724,24 +747,37 @@ export function evaluateIntradayStrategy(
     }
   }
 
-  // Mark-to-market any final active position against the latest candle
+  // Auto-settle any still-open trade when wall-clock IST has reached 15:20 (10 mins before 15:30 close)
+  // or moved past the candle's trading date; otherwise mark-to-market the active OPEN leg cleanly.
   const lastIdx = candles.length - 1;
   const lastBar = lastIdx >= 0 ? candles[lastIdx] : null;
   let openMtmPct = null;
   if (pos && lastBar) {
-    const rawPct = pos.price > 0
-      ? (pos.side === 'BUY'
-          ? ((lastBar.c - pos.price) / pos.price) * 100
-          : ((pos.price - lastBar.c) / pos.price) * 100)
-      : 0;
-    openMtmPct = Number(rawPct.toFixed(2)) || 0;
-    pos.sigObj.status = 'OPEN';
-    pos.sigObj.exitPrice = round2(lastBar.c);
-    pos.sigObj.exitIdx = lastIdx;
-    pos.sigObj.exitTs = lastBar.ts;
-    pos.sigObj.exitTimeIst = lastBar.istTime;
-    pos.sigObj.pnlPct = openMtmPct;
-    pos.sigObj.trailActivated = pos.trailActive;
+    const nowDate = opts?.nowDate instanceof Date && !Number.isNaN(opts.nowDate.getTime()) ? opts.nowDate : null;
+    const nowParts = nowDate ? getIstDateAndHhmm(nowDate) : null;
+    const shouldClockAutoSettle = Boolean(
+      nowParts &&
+      (lastBar.istDate < nowParts.day || (lastBar.istDate === nowParts.day && nowParts.hhmm >= MIS_SQUARE_OFF_HHMM))
+    );
+    if (shouldClockAutoSettle) {
+      const settleTime = lastBar.istDate === nowParts.day ? nowParts.hhmm : lastBar.istTime;
+      closeOpenPos(lastBar.c, lastBar, lastIdx, 'CLOSED', 'AUTO_SETTLE_1520', settleTime);
+    } else {
+      const rawPct = pos.price > 0
+        ? (pos.side === 'BUY'
+            ? ((lastBar.c - pos.price) / pos.price) * 100
+            : ((pos.price - lastBar.c) / pos.price) * 100)
+        : 0;
+      openMtmPct = Number(rawPct.toFixed(2)) || 0;
+      pos.sigObj.status = 'OPEN';
+      pos.sigObj.exitPrice = round2(lastBar.c);
+      pos.sigObj.exitIdx = lastIdx;
+      pos.sigObj.exitTs = lastBar.ts;
+      pos.sigObj.exitTimeIst = lastBar.istTime;
+      pos.sigObj.pnlPct = openMtmPct;
+      pos.sigObj.trailActivated = pos.trailActive;
+      pos.sigObj.exitReason = `Open · Auto-settles at ${MIS_SQUARE_OFF_HHMM} IST (10m pre-close) if Target/SL not hit`;
+    }
   }
 
   const allEvalTrades = [
@@ -774,6 +810,7 @@ export function evaluateIntradayStrategy(
   const targetHits = allEvalTrades.filter((t) => t.exitType === 'TARGET').length;
   const trailHits = allEvalTrades.filter((t) => t.exitType === 'TRAIL').length;
   const stopHits = allEvalTrades.filter((t) => t.exitType === 'STOP').length;
+  const autoSettledHits = allEvalTrades.filter((t) => t.exitType === 'CLOSED').length;
 
   const latestDay = days.length ? days[days.length - 1] : '';
   const todaySignals = latestDay ? signals.filter((s) => s.istDate === latestDay) : [];
@@ -858,6 +895,7 @@ export function evaluateIntradayStrategy(
       targetHits,
       trailHits,
       stopHits,
+      autoSettledHits,
     },
   };
 }

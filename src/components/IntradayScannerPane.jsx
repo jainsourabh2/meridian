@@ -1,6 +1,7 @@
 import React from 'react';
 import { Activity, Search } from 'lucide-react';
 import { fmtPrice } from '../utils/format';
+import { describeTradeSettlement } from '../utils/intradayConstants';
 import { optNum } from '../utils/safePrimitives';
 
 export default function IntradayScannerPane({
@@ -79,11 +80,11 @@ export default function IntradayScannerPane({
             const rawExit = st?.latestTodaySignal?.status && st.latestTodaySignal.status !== 'OPEN'
               ? String(st.latestTodaySignal.status)
               : (st?.activePosition && st.activePosition !== 'FLAT' ? 'OPEN' : '');
-            const exitLabel = rawExit === 'TARGET'
-              ? 'TGT'
-              : (rawExit === 'REVERSAL' || rawExit === 'REVERSED')
-              ? 'REV'
-              : rawExit;
+            const todaySettle = st?.latestTodaySignal ? describeTradeSettlement(st.latestTodaySignal) : null;
+            const exitLabel = todaySettle
+              ? todaySettle.shortBadge
+              : (rawExit === 'OPEN' ? 'OPEN' : rawExit);
+            const exitTitle = todaySettle?.detail || '';
             return (
               <button
                 key={sym}
@@ -101,7 +102,7 @@ export default function IntradayScannerPane({
                       </span>
                     )}
                     {rawExit && (
-                      <span className={`intraday-mini-exit st-${rawExit.toLowerCase()}`}>
+                      <span className={`intraday-mini-exit st-${rawExit.toLowerCase()}`} title={exitTitle}>
                         {exitLabel}
                       </span>
                     )}

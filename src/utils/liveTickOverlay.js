@@ -219,7 +219,7 @@ export function applyLiveTicksToIntraday(data, liveTicks, { isNseOpen = false, s
           if (data.meta?.latestBreadth && lastBar?.ts) {
             liveBreadthMap = new Map([[lastBar.ts, data.meta.latestBreadth]]);
           }
-          const ev = evaluateIntradayStrategy(nextCandles, effStratId, ind, liveBreadthMap);
+          const ev = evaluateIntradayStrategy(nextCandles, effStratId, ind, liveBreadthMap, { nowDate: new Date() });
           nextEval = {
             strategy: ev.strategy,
             signals: ev.signals,

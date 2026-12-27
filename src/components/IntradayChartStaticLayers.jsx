@@ -199,13 +199,15 @@ const IntradayChartStaticLayers = memo(function IntradayChartStaticLayers({
         />
       )}
 
-      {/* BUY (▲) and SELL (▼) Strategy Signal Markers + Causal Exit Markers (TARGET / TRAIL / STOP) */}
+      {/* BUY (▲) and SELL (▼) Strategy Signal Markers + Trade Connector + Settlement Exit Markers (TARGET / TRAIL / SL / 15:20 AUTO) */}
       {showSignals && signals.map((sig) => {
         const b = candles[sig.relIdx];
         const bLo = optNum(b?.l);
         const bHi = optNum(b?.h);
         if (!b || bLo == null || bHi == null) return null;
         const cx = geom.xOf(sig.relIdx);
+        const entryPx = optNum(sig.price) ?? optNum(b.c);
+        const entryY = entryPx != null ? Math.max(pad.top + 8, Math.min(pad.top + priceH - 8, geom.yOf(entryPx))) : null;
         const isBuy = sig.signal === 'BUY';
         const baseY = isBuy
           ? Math.min(pad.top + priceH - 18, geom.yOf(bLo) + 12)
@@ -215,12 +217,44 @@ const IntradayChartStaticLayers = memo(function IntradayChartStaticLayers({
           ? `${cx},${baseY - 6} ${cx - 5.5},${baseY + 4} ${cx + 5.5},${baseY + 4}`
           : `${cx},${baseY + 6} ${cx - 5.5},${baseY - 4} ${cx + 5.5},${baseY - 4}`;
         const exitPx = optNum(sig.exitPrice);
-        const hasSpecialExit = sig.exitRelIdx != null && exitPx != null && (sig.status === 'TARGET' || sig.status === 'TRAIL' || sig.status === 'STOP');
-        const exX = hasSpecialExit ? geom.xOf(sig.exitRelIdx) : null;
-        const exY = hasSpecialExit ? Math.max(pad.top + 10, Math.min(pad.top + priceH - 10, geom.yOf(exitPx))) : null;
-        const exCol = sig.status === 'STOP' ? '#dc2626' : '#047857';
+        const isSettled = sig.status && sig.status !== 'OPEN';
+        const hasExitMarker = Boolean(isSettled && sig.exitRelIdx != null && exitPx != null);
+        const exX = hasExitMarker ? geom.xOf(sig.exitRelIdx) : null;
+        const exY = hasExitMarker ? Math.max(pad.top + 10, Math.min(pad.top + priceH - 10, geom.yOf(exitPx))) : null;
+        const pnlNum = optNum(sig.pnlPct);
+        const isProfit = pnlNum == null ? sig.status === 'TARGET' || sig.status === 'TRAIL' : pnlNum >= 0;
+        const exCol = sig.status === 'TARGET'
+          ? '#047857'
+          : sig.status === 'TRAIL'
+          ? '#0d9488'
+          : sig.status === 'STOP'
+          ? '#dc2626'
+          : sig.status === 'REVERSED' || sig.status === 'REVERSAL'
+          ? '#d97706'
+          : (isProfit ? '#0f766e' : '#b91c1c');
+        const exGlyph = sig.status === 'TARGET'
+          ? '✓'
+          : sig.status === 'STOP'
+          ? '✕'
+          : sig.status === 'TRAIL'
+          ? 'T'
+          : sig.status === 'REVERSED' || sig.status === 'REVERSAL'
+          ? '⇄'
+          : 'C';
         return (
           <g key={`sig-${sig.ts}-${sig.signal}`} className="intraday-sig-marker">
+            {hasExitMarker && entryY != null && exX != null && exY != null && sig.exitRelIdx !== sig.relIdx && (
+              <line
+                x1={cx}
+                y1={entryY}
+                x2={exX}
+                y2={exY}
+                stroke={isProfit ? '#10b981' : '#ef4444'}
+                strokeWidth="1.2"
+                strokeDasharray="3 2.5"
+                opacity="0.72"
+              />
+            )}
             {sig.isReversal && (
               <circle cx={cx} cy={baseY} r="9" fill="none" stroke="#f59e0b" strokeWidth="1.5" opacity="0.95" />
             )}
@@ -235,11 +269,18 @@ const IntradayChartStaticLayers = memo(function IntradayChartStaticLayers({
             >
               {isBuy ? 'B' : 'S'}
             </text>
-            {hasSpecialExit && exX != null && exY != null && (
+            {hasExitMarker && exX != null && exY != null && (
               <g>
-                <circle cx={exX} cy={exY} r="5.5" fill={exCol} stroke="#ffffff" strokeWidth="1.1" />
+                <circle
+                  cx={exX}
+                  cy={exY}
+                  r="6"
+                  fill={sig.status === 'CLOSED' ? '#1e293b' : exCol}
+                  stroke={sig.status === 'CLOSED' ? (isProfit ? '#10b981' : '#ef4444') : '#ffffff'}
+                  strokeWidth={sig.status === 'CLOSED' ? '1.6' : '1.1'}
+                />
                 <text x={exX} y={exY + 3} textAnchor="middle" fill="#ffffff" fontSize="7.5" fontWeight="800">
-                  {sig.status === 'STOP' ? '✕' : (sig.status === 'TRAIL' ? 'T' : '✓')}
+                  {exGlyph}
                 </text>
               </g>
             )}

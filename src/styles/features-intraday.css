@@ -683,10 +683,27 @@
 }
 
 .intraday-hover-sig-banner > span {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+
+.intraday-hover-sig-kv {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  color: var(--ink-secondary);
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.intraday-hover-sig-detail {
+  color: var(--ink);
+}
+
+.intraday-hover-sig-reason {
+  color: var(--ink-muted);
 }
 
 .intraday-svg-wrap {
@@ -1006,6 +1023,25 @@
   background: color-mix(in srgb, var(--profit) 13%, var(--table-cell-bg));
 }
 
+/* Subtle warning accent for trades settled via Stop-Loss hit */
+.intraday-tb-row-stop-hit td {
+  background: color-mix(in srgb, var(--loss) 5%, var(--table-cell-bg));
+}
+
+.intraday-tb-wrap tbody tr.intraday-tb-row-stop-hit td:first-child:not([colspan]) {
+  background: color-mix(in srgb, var(--loss) 6%, var(--table-cell-bg));
+  box-shadow: inset 3px 0 0 var(--loss), 4px 0 8px -4px var(--table-sticky-shadow);
+}
+
+.intraday-stop-hit-icon {
+  color: var(--loss);
+  flex-shrink: 0;
+}
+
+.intraday-stop-cell-hit {
+  font-weight: 700;
+}
+
 .intraday-sym-btn {
   display: inline-flex;
   align-items: center;
@@ -1126,6 +1162,38 @@
 .intraday-status-pill.st-closed {
   background: var(--surface-subtle);
   color: var(--ink-muted);
+}
+
+.intraday-status-pill.st-closed-pos {
+  background: var(--profit-soft);
+  color: var(--profit);
+  border: 1px solid color-mix(in srgb, var(--profit) 35%, transparent);
+}
+
+.intraday-status-pill.st-closed-neg {
+  background: var(--loss-soft);
+  color: var(--loss);
+  border: 1px solid color-mix(in srgb, var(--loss) 35%, transparent);
+}
+
+.intraday-settle-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.intraday-settle-sub {
+  font-size: 10px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.candle-tip-exit {
+  display: block;
+  font-size: 10.5px;
+  color: var(--ink-secondary);
+  margin-top: 2px;
 }
 
 .intraday-reason-cell {

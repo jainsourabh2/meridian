@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { useChartZoom } from '../hooks/useChartZoom';
 import { fmtPrice } from '../utils/format';
-import { INTRADAY_DEFAULT_CHART_DAYS, INTRADAY_MAX_DAYS } from '../utils/intradayConstants';
+import { INTRADAY_DEFAULT_CHART_DAYS, INTRADAY_MAX_DAYS, describeTradeSettlement } from '../utils/intradayConstants';
 import {
   CHART_H,
   CHART_INNER_W,
@@ -201,7 +201,13 @@ const IntradayChart = memo(function IntradayChart({
         exitRelIdx: s.exitRelIdx != null && s.exitRelIdx >= start && s.exitRelIdx < end ? s.exitRelIdx - start : null,
       }));
     const signalByRelIdx = new Map();
-    for (const s of visSignals) signalByRelIdx.set(s.relIdx, s);
+    const exitByRelIdx = new Map();
+    for (const s of visSignals) {
+      signalByRelIdx.set(s.relIdx, s);
+      if (s.exitRelIdx != null && s.status && s.status !== 'OPEN') {
+        exitByRelIdx.set(s.exitRelIdx, s);
+      }
+    }
 
     return {
       candles: visCandles,
@@ -223,6 +229,7 @@ const IntradayChart = memo(function IntradayChart({
       rsi14: daySliced.rsi14.slice(start, end),
       signals: visSignals,
       signalByRelIdx,
+      exitByRelIdx,
     };
   }, [daySliced, zoom.viewStart, zoom.viewEnd]);
 
@@ -259,9 +266,10 @@ const IntradayChart = memo(function IntradayChart({
   const hoveredIdx = hoverIdx != null && hoverIdx >= 0 && hoverIdx < candles.length && !zoom.isDragging ? hoverIdx : null;
   const hoveredBar = hoveredIdx != null ? candles[hoveredIdx] : null;
   const hoveredSig = hoveredIdx != null ? (sliced.signalByRelIdx.get(hoveredIdx) || null) : null;
+  const hoveredExitSig = hoveredIdx != null ? (sliced.exitByRelIdx.get(hoveredIdx) || null) : null;
   const activeIdx = hoveredIdx != null ? hoveredIdx : candles.length - 1;
   const activeBar = candles[activeIdx];
-  const activeSig = sliced.signalByRelIdx.get(activeIdx) || null;
+  const activeSig = sliced.signalByRelIdx.get(activeIdx) || sliced.exitByRelIdx.get(activeIdx) || null;
   const isActiveLiveForming = Boolean(isLatestBarLiveForming && latestFullBar && activeBar?.ts === latestFullBar.ts);
   const snap = evalData.latestSnapshot || {};
   const snapRsi = optNum(snap.rsi14);
@@ -270,14 +278,12 @@ const IntradayChart = memo(function IntradayChart({
   const sessionBias = evalData.sessionBias || activePos;
   const activeEntry = evalData.activeEntry || null;
   const latestTodaySig = evalData.latestTodaySignal || null;
+  const latestSettlement = latestTodaySig ? describeTradeSettlement(latestTodaySig) : null;
   const displayPos = activePos !== 'FLAT' ? activePos : sessionBias;
-  const latestStatusLabel = latestTodaySig?.status === 'REVERSAL' || latestTodaySig?.status === 'REVERSED'
-    ? 'REV'
-    : (latestTodaySig?.status || '');
   const posBadgeLabel = activePos !== 'FLAT'
     ? `${activePos === 'BUY' ? 'LONG OPEN' : 'SHORT OPEN'}${activeEntry?.mtmPct != null ? ` (${fmtSigned(activeEntry.mtmPct)})` : ''}`
-    : latestTodaySig
-      ? `${latestTodaySig.signal} · ${latestStatusLabel}${latestTodaySig.pnlPct != null ? ` (${fmtSigned(latestTodaySig.pnlPct)})` : ''}`
+    : latestTodaySig && latestSettlement
+      ? `${latestTodaySig.signal} · ${latestSettlement.badge}${latestTodaySig.pnlPct != null ? ` (${fmtSigned(latestTodaySig.pnlPct)})` : ''}`
       : 'FLAT';
   const dayChgNum = optNum(stock.dayChg);
 
@@ -305,6 +311,7 @@ const IntradayChart = memo(function IntradayChart({
       bar: hoveredBar,
       close: hbC,
       sig: hoveredSig,
+      exitSig: hoveredExitSig && hoveredExitSig !== hoveredSig ? hoveredExitSig : null,
       isLiveForming: Boolean(isLatestBarLiveForming && latestFullBar && hoveredBar.ts === latestFullBar.ts),
       cx,
       cy,
@@ -546,20 +553,24 @@ const IntradayChart = memo(function IntradayChart({
         {sliced.rsi14[activeIdx] != null && <span className="num">RSI <strong>{sliced.rsi14[activeIdx]}</strong></span>}
       </div>
 
-      {activeSig && (
-        <div className={`intraday-hover-sig-banner sig-${activeSig.signal.toLowerCase()}`}>
-          <strong>
-            {activeSig.signal} {activeSig.isReversal ? 'REVERSAL' : 'SIGNAL'} · {activeSig.istDate} {activeSig.istTime} IST @ {fmtPrice(activeSig.price)}
-            {activeSig.status && activeSig.pnlPct != null && (
-              <> · {activeSig.status === 'REVERSAL' || activeSig.status === 'REVERSED' ? 'REVERSED' : activeSig.status} {fmtSigned(activeSig.pnlPct)}</>
-            )}
-          </strong>
-          <span>
-            <ShieldAlert size={12} /> SL {fmtPrice(activeSig.stopLoss)} · <Target size={12} /> Target {fmtPrice(activeSig.target)}
-            {activeSig.exitPrice != null && activeSig.exitTimeIst ? ` · Exit ${fmtPrice(activeSig.exitPrice)} (${activeSig.exitTimeIst})` : ''} · {activeSig.reason}
-          </span>
-        </div>
-      )}
+      {activeSig && (() => {
+        const settle = describeTradeSettlement(activeSig);
+        return (
+          <div className={`intraday-hover-sig-banner sig-${activeSig.signal.toLowerCase()}`}>
+            <strong>
+              {activeSig.signal} {activeSig.isReversal ? 'REVERSAL' : 'SIGNAL'} · {activeSig.istDate} {activeSig.istTime} IST @ {fmtPrice(activeSig.price)}
+              {' · '}{settle.badge}
+              {activeSig.pnlPct != null ? ` (${fmtSigned(activeSig.pnlPct)})` : ''}
+            </strong>
+            <span className="intraday-hover-sig-meta">
+              <span className="intraday-hover-sig-kv"><ShieldAlert size={12} /> SL {fmtPrice(activeSig.stopLoss)}</span>
+              <span className="intraday-hover-sig-kv"><Target size={12} /> Target {fmtPrice(activeSig.target)}</span>
+              <strong className="intraday-hover-sig-detail">{settle.detail}</strong>
+              <span className="intraday-hover-sig-reason">{activeSig.reason}</span>
+            </span>
+          </div>
+        );
+      })()}
 
       {/* Main 5-Min OHLC Candlestick SVG */}
       <div className="intraday-svg-wrap">

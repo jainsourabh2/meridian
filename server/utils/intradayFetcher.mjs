@@ -1,6 +1,7 @@
 import * as store from '../../db.mjs';
 import {
   DEFAULT_INTRADAY_STRATEGY_ID,
+  INTRADAY_AUTO_SETTLE_HHMM,
   INTRADAY_BAR_SEC,
   INTRADAY_CLOSE_TICK_HHMM,
   INTRADAY_FIRST_BAR_HHMM,
@@ -92,7 +93,7 @@ onIntradayWsFlush(() => {
   invalidateIntradayCache();
 });
 
-function getCachedIntradayEvaluation() {
+function getCachedIntradayEvaluation(nowDate = new Date()) {
   if (!didStartupSanitize) {
     didStartupSanitize = true;
     try {
@@ -100,7 +101,10 @@ function getCachedIntradayEvaluation() {
     } catch {}
   }
   const meta = store.getIntradayPullMeta();
-  const sig = store.getIntradayCandleCacheSig();
+  const baseSig = store.getIntradayCandleCacheSig();
+  const { day: nowDay, hhmm: nowHhmm } = getIstDateAndHhmm(nowDate);
+  const settlePhase = nowHhmm >= INTRADAY_AUTO_SETTLE_HHMM ? '1520+' : 'pre1520';
+  const sig = baseSig ? `${baseSig}|${nowDay}|${settlePhase}` : '';
   if (intradayEvalCache.sig === sig && sig) {
     return { meta, cache: intradayEvalCache };
   }
@@ -141,13 +145,14 @@ function getCachedIntradayEvaluation() {
     let targetHits = 0;
     let trailHits = 0;
     let stopHits = 0;
+    let autoSettledHits = 0;
     let reversals = 0;
     const stratEvalMap = new Map();
     const stratStocks = [];
 
     for (const row of rows) {
       const ind = indicatorsBySym.get(row.sym) || null;
-      const ev = evaluateIntradayStrategy(row.candles, s.id, ind, marketBreadthByTs);
+      const ev = evaluateIntradayStrategy(row.candles, s.id, ind, marketBreadthByTs, { nowDate });
       stratEvalMap.set(row.sym, ev);
       trades += ev.stats.completedTrades;
       wins += ev.stats.wins;
@@ -157,6 +162,7 @@ function getCachedIntradayEvaluation() {
       targetHits += ev.stats.targetHits || 0;
       trailHits += ev.stats.trailHits || 0;
       stopHits += ev.stats.stopHits || 0;
+      autoSettledHits += ev.stats.autoSettledHits || 0;
       reversals += ev.stats.reversalCount || 0;
 
       const snap = ev.latestSnapshot;
@@ -201,6 +207,7 @@ function getCachedIntradayEvaluation() {
       targetHits,
       trailHits,
       stopHits,
+      autoSettledHits,
       reversals,
     });
     evalByStrategy.set(s.id, stratEvalMap);
@@ -715,7 +722,7 @@ export function buildIntradayWorkspacePayload(
   } = {}
 ) {
   const strategy = resolveIntradayStrategy(strategyId);
-  const { meta, cache } = getCachedIntradayEvaluation();
+  const { meta, cache } = getCachedIntradayEvaluation(nowDate);
   const { rows, rowBySym, indicatorsBySym, marketBreadthByTs, latestBreadth, evalByStrategy, stocksByStrategy, enrichedStrategies } = cache;
 
   const hasSub = typeof sub === 'string' && Boolean(sub.trim());
@@ -759,6 +766,7 @@ export function buildIntradayWorkspacePayload(
     meta: {
       ...meta,
       maxDays: INTRADAY_MAX_DAYS,
+      autoSettleHhmmIst: INTRADAY_AUTO_SETTLE_HHMM,
       pullIntervalSec: INTRADAY_PULL_INTERVAL_MS / 1000,
       wsReconcileSec: INTRADAY_WS_RECONCILE_MS / 1000,
       activeTradeDate,

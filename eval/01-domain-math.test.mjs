@@ -3090,20 +3090,68 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
     ]);
     assert.equal(evaluateIntradayStrategy(extremeGapFixture, 'gap_fill_reversion').signals.length, 0, 'Breakaway gap >3.5% must not be faded');
 
-    // 15:15 IST MIS square-off test: quiet hold after 09:30 entry squares off cleanly at 15:15 as CLOSED
-    const misSqOffFixture = gapSameBarFixture.slice(0, -1).concat([
+    // 15:20 IST (10 mins before 15:30 NSE close) auto-settlement tests:
+    //  a) At 15:15 IST bar (15 mins before close), an open trade stays OPEN (not prematurely closed)
+    const pre1520Fixture = gapSameBarFixture.slice(0, -1).concat([
       { ts: gd2 + 72 * 300, o: 1008.0, h: 1009.0, l: 1007.0, c: 1008.5, v: 50000 }, // 15:15 IST bar
-      { ts: gd2 + 73 * 300, o: 1008.5, h: 1009.0, l: 1008.0, c: 1008.8, v: 50000 }, // 15:20 IST bar
     ]);
-    const misEv = evaluateIntradayStrategy(misSqOffFixture, 'gap_fill_reversion');
-    assert.equal(misEv.signals.length, 1);
-    assert.equal(misEv.signals[0].status, 'CLOSED', 'Open leg must square off cleanly at 15:15 IST MIS cutoff');
-    assert.equal(misEv.signals[0].exitTimeIst, '15:15');
-    assert.equal(misEv.activePosition, 'FLAT');
-    assert.equal(misEv.sessionBias, 'SELL');
+    const pre1520Ev = evaluateIntradayStrategy(pre1520Fixture, 'gap_fill_reversion');
+    assert.equal(pre1520Ev.signals.length, 1);
+    assert.equal(pre1520Ev.signals[0].status, 'OPEN', 'Trade must stay OPEN at 15:15 IST (before 15:20 auto-settle)');
+    assert.equal(pre1520Ev.activePosition, 'SELL');
 
-    // 3. Trade book builder scopes each day cleanly, matches engine status/exit, and accurately flags target-met closures
-    const { isTradeTargetMet } = await import('../src/utils/intradayStrategies.js');
+    //  b) Wall-clock fallback: even if latest bar is 15:15 IST, once live IST clock reaches 15:20, open leg auto-settles at current price
+    const clock1520Ev = evaluateIntradayStrategy(pre1520Fixture, 'gap_fill_reversion', null, null, {
+      nowDate: new Date('2026-12-23T09:50:00Z'), // 15:20 IST
+    });
+    assert.equal(clock1520Ev.signals[0].status, 'CLOSED', 'Live clock reaching 15:20 IST must auto-settle open leg immediately');
+    assert.equal(clock1520Ev.signals[0].exitTimeIst, '15:20');
+    assert.equal(clock1520Ev.signals[0].exitPrice, 1008.5);
+    assert.equal(clock1520Ev.activePosition, 'FLAT');
+
+    //  c) 15:20 IST bar auto-settles open trades at current bar price IRRESPECTIVE of profit or loss
+    const autoSettleProfitFixture = pre1520Fixture.concat([
+      { ts: gd2 + 73 * 300, o: 1008.5, h: 1009.0, l: 1007.5, c: 1008.0, v: 50000 }, // 15:20 IST bar (in profit on SELL @ 1010.2)
+    ]);
+    const settleProfEv = evaluateIntradayStrategy(autoSettleProfitFixture, 'gap_fill_reversion');
+    assert.equal(settleProfEv.signals.length, 1);
+    assert.equal(settleProfEv.signals[0].status, 'CLOSED', 'Open profitable leg must auto-settle cleanly at 15:20 IST');
+    assert.equal(settleProfEv.signals[0].exitTimeIst, '15:20');
+    assert.equal(settleProfEv.signals[0].exitPrice, 1008.0);
+    assert.ok(settleProfEv.signals[0].pnlPct > 0);
+    assert.ok(/15:20|pre-close/i.test(settleProfEv.signals[0].exitReason || ''));
+    assert.equal(settleProfEv.activePosition, 'FLAT');
+    assert.equal(settleProfEv.sessionBias, 'SELL');
+
+    const autoSettleLossFixture = pre1520Fixture.concat([
+      { ts: gd2 + 73 * 300, o: 1011.0, h: 1014.0, l: 1010.5, c: 1013.5, v: 50000 }, // 15:20 IST bar (in loss on SELL @ 1010.2, below SL)
+    ]);
+    const settleLossEv = evaluateIntradayStrategy(autoSettleLossFixture, 'gap_fill_reversion');
+    assert.equal(settleLossEv.signals.length, 1);
+    assert.equal(settleLossEv.signals[0].status, 'CLOSED', 'Open losing leg must also auto-settle cleanly at 15:20 IST');
+    assert.equal(settleLossEv.signals[0].exitTimeIst, '15:20');
+    assert.equal(settleLossEv.signals[0].exitPrice, 1013.5);
+    assert.ok(settleLossEv.signals[0].pnlPct < 0);
+    assert.equal(settleLossEv.activePosition, 'FLAT');
+
+    //  d) Target Hit settles immediately at exact target price and reports TARGET HIT outcome cleanly
+    const targetHitFixture = gapSameBarFixture.slice(0, -1).concat([
+      { ts: gd2 + 4 * 300, o: 1008.0, h: 1009.0, l: 970.0, c: 975.0, v: 90000 }, // pierces SELL target without touching SL
+    ]);
+    const targetEv = evaluateIntradayStrategy(targetHitFixture, 'gap_fill_reversion');
+    assert.equal(targetEv.signals.length, 1);
+    assert.equal(targetEv.signals[0].status, 'TARGET', 'Meeting target must settle immediately as TARGET');
+    assert.equal(targetEv.signals[0].exitPrice, targetEv.signals[0].target);
+    assert.ok(targetEv.signals[0].pnlPct > 0);
+    assert.equal(targetEv.activePosition, 'FLAT');
+
+    // 3. Trade book builder scopes each day cleanly, matches engine status/exit, and describes every settlement outcome
+    const { isTradeTargetMet, describeTradeSettlement } = await import('../src/utils/intradayStrategies.js');
+    assert.equal(describeTradeSettlement({ signal: 'BUY', status: 'TARGET', target: 1050, exitPrice: 1050, exitTimeIst: '11:20', pnlPct: 2.2 }).badge, 'TARGET HIT');
+    assert.equal(describeTradeSettlement({ signal: 'BUY', status: 'STOP', stopLoss: 990, exitPrice: 990, exitTimeIst: '10:15', pnlPct: -0.9 }).badge, 'SL HIT');
+    assert.equal(describeTradeSettlement({ signal: 'BUY', status: 'TRAIL', exitPrice: 1020, exitTimeIst: '13:05', pnlPct: 1.1 }).badge, 'TRAIL SL');
+    assert.equal(describeTradeSettlement({ signal: 'SELL', status: 'CLOSED', exitPrice: 1008, exitTimeIst: '15:20', pnlPct: 0.22 }).badge, 'AUTO-SETTLED 15:20');
+    assert.equal(describeTradeSettlement({ signal: 'BUY', status: 'OPEN', exitPrice: 1004, exitTimeIst: '11:00', pnlPct: 0.4 }).badge, 'OPEN');
     const tbDay3 = buildTradeBookEntriesForDay('RELIANCE', pruned.candles, 'alpha_consensus', '2026-12-23');
     assert.ok(tbDay3.length >= 1, 'Alpha consensus should emit >=1 entry on Day 3 gap/swing fixture');
     assert.ok(INTRADAY_TRADE_STATUSES.includes(tbDay3[0].status));
