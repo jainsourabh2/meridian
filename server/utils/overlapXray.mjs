@@ -81,7 +81,7 @@ let basketsCache = { ts: 0, key: '', baskets: null };
 function getCachedBaskets() {
   const inSt = store.getIndexStatus();
   const usSt = store.getUsIndexStatus();
-  const key = `${inSt.updatedAt || ''}:${inSt.pricesUpdatedAt || ''}:${inSt.total || 0}:${usSt.updatedAt || ''}:${usSt.pricesUpdatedAt || ''}:${usSt.total || 0}`;
+  const key = `${store.getDbVersionToken()}:${inSt.updatedAt || ''}:${inSt.pricesUpdatedAt || ''}:${inSt.total || 0}:${usSt.updatedAt || ''}:${usSt.pricesUpdatedAt || ''}:${usSt.total || 0}`;
   if (basketsCache.baskets && basketsCache.key === key && Date.now() - basketsCache.ts < 300_000) {
     return basketsCache.baskets;
   }
@@ -184,7 +184,7 @@ export function computeStockFundOverlap(sub) {
   const usSt = store.getUsIndexStatus();
   const hSig = holdings.map((h) => `${h.market || ''}:${h.sym}:${h.cur}:${h.sector || ''}`).join(',');
   const aSig = otherAssets.map((a) => `${a.id}:${a.category}:${a.name}:${a.current}`).join(',');
-  const cacheKey = `${sub}|${portMeta?.pricesUpdatedAt || ''}|${inSt.updatedAt || ''}:${inSt.pricesUpdatedAt || ''}:${inSt.total || 0}|${usSt.updatedAt || ''}:${usSt.pricesUpdatedAt || ''}:${usSt.total || 0}|${hSig}|${aSig}`;
+  const cacheKey = `${store.getDbVersionToken()}|${sub}|${portMeta?.pricesUpdatedAt || ''}|${inSt.updatedAt || ''}:${inSt.pricesUpdatedAt || ''}:${inSt.total || 0}|${usSt.updatedAt || ''}:${usSt.pricesUpdatedAt || ''}:${usSt.total || 0}|${hSig}|${aSig}`;
   const cached = overlapCache.get(sub);
   if (cached && cached.key === cacheKey && Date.now() - cached.ts < OVERLAP_CACHE_TTL_MS) {
     return cached.data;

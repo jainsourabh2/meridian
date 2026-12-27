@@ -110,7 +110,7 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
         r.reason,
       ];
     });
-    const csv = [headers.map(csvCell).join(','), ...rows.map((row) => row.map(csvCell).join(','))].join('\n');
+    const csv = [headers.map((v) => csvCell(v)).join(','), ...rows.map((row) => row.map((v) => csvCell(v)).join(','))].join('\n');
     downloadFile(`meridian-intraday-tradebook-${activeSessionDate || 'session'}.csv`, csv, 'text/csv;charset=utf-8;');
   };
 

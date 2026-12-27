@@ -66,6 +66,12 @@ export function clearUserBrowserStorage({ keepSub = '' } = {}) {
     try { ls?.removeItem(key); } catch {}
     try { ss?.removeItem(key); } catch {}
   }
+  if (!keepSub) {
+    for (const key of ['kitedesk_us_ccy', 'meridian_price_interval_min', 'meridian_chart_type', 'meridian_theme', 'meridian_accent']) {
+      try { ls?.removeItem(key); } catch {}
+      try { ss?.removeItem(key); } catch {}
+    }
+  }
   purgePrefixedKeys(ls, ['meridian_compare_syms']);
   purgePrefixedKeys(ss, ['meridian_compare_syms']);
   const keepLearnKey = keepSub ? `meridian_learn_done:${keepSub}` : '';
@@ -146,6 +152,10 @@ export function useAuthLifecycle() {
     d.resetWorkspaceData?.();
     d.setUserState?.(EMPTY_STATE);
     d.setWatchlist?.({ updatedAt: null, items: [] });
+    d.setMarketFilter?.('ALL');
+    d.setUsCurrency?.('USD');
+    d.setPriceIntervalMin?.(5);
+    d.setAutoRefreshPaused?.(false);
     d.resetStockSelection?.();
     d.resetNavState?.();
     if (reason === 'unauthorized') {

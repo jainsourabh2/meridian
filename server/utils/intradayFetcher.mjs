@@ -33,7 +33,7 @@ import {
   parseKite5mCandles,
   scheduleKiteHistoricalSlot,
 } from './kiteConnect.mjs';
-import { onIntradayWsFlush } from './intradayWsEngine.mjs';
+import { onIntradayWsFlush, reconcileIntradayWsFromRest } from './intradayWsEngine.mjs';
 import { getKiteTickerStatus, isKiteIntradayWsStreaming } from './kiteTicker.mjs';
 
 const MAX_CHART_BYTES = 1536 * 1024;
@@ -41,6 +41,7 @@ const CONCURRENCY = 8;
 const MIN_AUTO_PULL_GAP_MS = 105_000; // ~1m45s floor for 2-minute auto-pulls
 const MIN_MANUAL_PULL_GAP_MS = 60_000;
 const AUTO_FAIL_COOLDOWN_MS = 90_000;
+const BACKFILL_COOLDOWN_MS = 15 * 60_000; // Prevent unbounded backfill storms when upstream retains < 10 days
 
 const FALLBACK_NIFTY50 = [
   'RELIANCE', 'HDFCBANK', 'BHARTIARTL', 'ICICIBANK', 'SBIN', 'TCS', 'BAJFINANCE', 'LT',
@@ -55,6 +56,7 @@ const FALLBACK_NIFTY50 = [
 let inflightPull = null;
 let lastAutoFailAt = 0;
 let lastAutoFailError = '';
+let lastBackfillAttemptAt = 0;
 let didStartupSanitize = false;
 
 let intradayEvalCache = {
@@ -246,14 +248,14 @@ function roundArr(arr, dp = 2) {
   return out;
 }
 
-function getSelectedStockPayload(row, strategyId, cache) {
+function getSelectedStockPayload(row, strategyId, cache, nowDate = new Date()) {
   if (!row) return null;
   const key = `${row.sym}|${strategyId}`;
   const hit = cache.selectedStockCache.get(key);
   if (hit) return hit;
   const ind = cache.indicatorsBySym.get(row.sym) || null;
   const evalRes = cache.evalByStrategy.get(strategyId)?.get(row.sym)
-    || evaluateIntradayStrategy(row.candles, strategyId, ind, cache.marketBreadthByTs);
+    || evaluateIntradayStrategy(row.candles, strategyId, ind, cache.marketBreadthByTs, { nowDate });
   const selectedStock = {
     sym: row.sym,
     name: row.name,
@@ -452,11 +454,12 @@ export async function pullNifty50IntradayCandles({ triggerSource = 'manual', for
   const isAuto = triggerSource !== 'manual';
   const meta = store.getIntradayPullMeta();
 
-  const needsHistoryBackfill = (meta.retainedDays?.length || 0) < Math.min(10, INTRADAY_MAX_DAYS);
+  const rawNeedsBackfill = (meta.retainedDays?.length || 0) < Math.min(10, INTRADAY_MAX_DAYS);
+  const backfillReady = rawNeedsBackfill && (Date.now() - lastBackfillAttemptAt >= BACKFILL_COOLDOWN_MS);
 
   // Off-hours guard: block non-forced pulls (auto & non-admin manual) overnight / weekends when DB is already populated
   if (force !== true && meta.stockCount >= 40 && !isNseIntradayLiveNow()) {
-    if (!(triggerSource === 'auto_init' && needsHistoryBackfill)) {
+    if (!(triggerSource === 'auto_init' && backfillReady)) {
       return { ok: true, cached: true, marketClosed: true, meta };
     }
   }
@@ -469,12 +472,16 @@ export async function pullNifty50IntradayCandles({ triggerSource = 'manual', for
     };
   }
 
-  if (force !== true && meta.lastPulledAt && meta.stockCount >= 40 && !needsHistoryBackfill) {
+  if (force !== true && meta.lastPulledAt && meta.stockCount >= 40 && !backfillReady) {
     const ageMs = Date.now() - Date.parse(meta.lastPulledAt);
     const minGap = isAuto ? MIN_AUTO_PULL_GAP_MS : MIN_MANUAL_PULL_GAP_MS;
     if (Number.isFinite(ageMs) && ageMs >= 0 && ageMs < minGap) {
       return { ok: true, cached: true, meta };
     }
+  }
+
+  if (rawNeedsBackfill) {
+    lastBackfillAttemptAt = Date.now();
   }
 
   inflightPull = (async () => {
@@ -596,6 +603,7 @@ export async function pullNifty50IntradayCandles({ triggerSource = 'manual', for
         source: feedSource,
         stampPullMeta: healthy,
       });
+      reconcileIntradayWsFromRest(results);
       invalidateIntradayCache();
 
       return {
@@ -625,7 +633,10 @@ export async function pullNifty50IntradayCandles({ triggerSource = 'manual', for
 export function isIntradayPullDue(nowMs = Date.now()) {
   if (inflightPull) return false;
   const meta = store.getIntradayPullMeta();
-  if (!meta.lastPulledAt || meta.stockCount < 40 || (meta.retainedDays?.length || 0) < Math.min(10, INTRADAY_MAX_DAYS)) return true;
+  const backfillDue =
+    (meta.retainedDays?.length || 0) < Math.min(10, INTRADAY_MAX_DAYS) &&
+    (nowMs - lastBackfillAttemptAt >= BACKFILL_COOLDOWN_MS);
+  if (!meta.lastPulledAt || meta.stockCount < 40 || backfillDue) return true;
   const age = nowMs - Date.parse(meta.lastPulledAt);
   const gap = isKiteIntradayWsStreaming() ? INTRADAY_WS_RECONCILE_MS : (INTRADAY_PULL_INTERVAL_MS - 5_000);
   return !Number.isFinite(age) || age < 0 || age >= gap;
@@ -756,10 +767,20 @@ export function buildIntradayWorkspacePayload(
     null;
 
   const stocks = stocksByStrategy.get(strategy.id) || [];
-  const selectedStock = getSelectedStockPayload(chosenRow, strategy.id, cache);
+  const selectedStock = getSelectedStockPayload(chosenRow, strategy.id, cache, nowDate);
   const tbItems = tbRes.items || [];
   const activeStrategyEnriched = enrichedStrategies.find((s) => s.id === strategy.id) || enrichedStrategies[0];
   const wsStatus = getKiteTickerStatus({ isAdmin: false });
+  const breadthSeries = [];
+  for (const [ts, b] of marketBreadthByTs.entries()) {
+    if (!b) continue;
+    breadthSeries.push([
+      ts,
+      b.aboveVwapPct ?? 50,
+      b.niftyGapPct ?? 0,
+      b.nifty15mMomPct ?? 0,
+    ]);
+  }
 
   return {
     ok: true,
@@ -775,6 +796,7 @@ export function buildIntradayWorkspacePayload(
       wsStreaming: Boolean(wsStatus.intradayRealtimeActive),
       latestBreadth: latestBreadth || null,
       breadthPoints: marketBreadthByTs.size,
+      breadthSeries,
     },
     strategies: enrichedStrategies,
     activeStrategy: activeStrategyEnriched,

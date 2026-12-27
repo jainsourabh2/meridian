@@ -64,7 +64,10 @@ def main():
     ap.add_argument("--db", default="", help="Optional path to meridian.db")
     args = ap.parse_args()
 
-    payload = load_json(args.file, {})
+    try:
+        payload = load_json(args.file, {}, missing_ok=False)
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        raise SystemExit(f"Failed to read --file: {exc}") from exc
     if isinstance(payload, list):
         payload = {"items": payload}
     elif not isinstance(payload, dict):

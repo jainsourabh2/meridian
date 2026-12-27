@@ -99,7 +99,7 @@ function serializeBoundedSnapshot(snap, maxBytes = MAX_GEMINI_SNAP_BYTES) {
 function getCachedAssistantIndices(fxRate) {
   const inSt = store.getIndexStatus();
   const usSt = store.getUsIndexStatus();
-  const key = `${inSt.pricesUpdatedAt || inSt.updatedAt || ''}:${usSt.pricesUpdatedAt || usSt.updatedAt || ''}:${Math.round(fxRate * 100)}`;
+  const key = `${store.getDbVersionToken()}:${inSt.pricesUpdatedAt || inSt.updatedAt || ''}:${usSt.pricesUpdatedAt || usSt.updatedAt || ''}:${Math.round(fxRate * 100)}`;
   if (assistantIdxCache.key === key && Date.now() - assistantIdxCache.ts < 60_000) {
     return assistantIdxCache;
   }

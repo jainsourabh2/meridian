@@ -776,24 +776,45 @@ export function saveWatchlist(sub, items, { enforceVerifiedReady = false } = {})
   }
   return withWriteTx(() => {
     // Capture prior watchlist + holding ownership so legacy untagged bare charts get stamped with their true original owner when a colliding peer is added
-    const prevWlRows = db.prepare('SELECT sym, market, exch, status FROM watchlist_items WHERE sub = ?').all(sub);
-    const prevStatusByKey = new Map();
+    const prevWlRows = db.prepare('SELECT sym, market, exch, status, data_json FROM watchlist_items WHERE sub = ?').all(sub);
+    const prevRowByKey = new Map();
     for (const r of prevWlRows) {
       const s = String(r.sym || '').toUpperCase();
       const isUsR = /\.US$/i.test(s) ? true : (/\.(?:IN|NS|BO)$/i.test(s) ? false : (r.market === 'US' || US_EXCHANGES.has(String(r.exch || '').trim().toUpperCase())));
       const mktR = isUsR ? 'US' : 'IN';
       const symR = s.replace(/\.(?:US|IN|NS|BO)$/i, '');
-      if (symR) prevStatusByKey.set(`${mktR}:${symR}`, r.status || 'pending_fetch');
+      if (symR) {
+        const parsedPrev = parseJsonSafe(r.data_json, null);
+        prevRowByKey.set(`${mktR}:${symR}`, {
+          status: r.status || 'pending_fetch',
+          data: parsedPrev && typeof parsedPrev === 'object' ? parsedPrev : null,
+        });
+      }
     }
     if (enforceVerifiedReady) {
+      const SERVER_MANAGED_WL_KEYS = [
+        'fetchedAt', 'ltp', 'ltpUsd', 'close', 'closeUsd', 'dayChg', 'dayChgUsd', 'dayPct',
+        'mcapCr', 'mcapUsd', 'tier', 'fundScore', 'techScore', 'score', 'signal', 'signalReason',
+        'scoreBreakdown', 'fundamentals', 'tech', 'patterns', 'conversationId', 'error',
+      ];
       for (const it of list) {
         const key = `${it.market}:${it.sym}`;
-        const prevSt = prevStatusByKey.get(key);
-        if (it.status === 'ready' && prevSt !== 'ready') {
-          it.status = 'pending_fetch';
+        const prev = prevRowByKey.get(key) || null;
+        const prevSt = prev?.status || null;
+        const prevData = prev?.data || null;
+        if (prevSt === 'ready' && prevData) {
+          it.status = 'ready';
+          if (prevData.name) it.name = prevData.name;
+          if (prevData.sector) it.sector = prevData.sector;
+          if (prevData.token != null) it.token = prevData.token;
+          for (const k of SERVER_MANAGED_WL_KEYS) {
+            if (Object.hasOwn(prevData, k) && prevData[k] !== undefined) it[k] = prevData[k];
+            else delete it[k];
+          }
+        } else {
+          it.status = it.status === 'fetching' && prevSt === 'fetching' ? 'fetching' : 'pending_fetch';
+          for (const k of SERVER_MANAGED_WL_KEYS) delete it[k];
           it.fetchedAt = null;
-        } else if (it.status === 'fetching' && prevSt !== 'fetching') {
-          it.status = 'pending_fetch';
         }
       }
     }

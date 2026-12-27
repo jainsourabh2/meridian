@@ -13,7 +13,7 @@ let rotationCache = { ts: 0, key: '', data: null };
  */
 export function computeSectorRotation(sub, getCachedIndexChartsAndBench) {
   const status = store.getIndexStatus();
-  const cacheKey = `${status.updatedAt || ''}:${status.pricesUpdatedAt || ''}:${status.total || 0}`;
+  const cacheKey = `${store.getDbVersionToken()}:${status.updatedAt || ''}:${status.pricesUpdatedAt || ''}:${status.total || 0}`;
 
   if (!rotationCache.data || rotationCache.key !== cacheKey || Date.now() - rotationCache.ts > 300_000) {
     const n500 = store.getIndexStocks('NIFTY500');

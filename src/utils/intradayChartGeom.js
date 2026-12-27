@@ -81,20 +81,37 @@ export function buildSegmentedSuperTrendPaths(stLine, stDir, xOf, yOf, days) {
   return segs;
 }
 
-export function buildBandAreaPath(upArr, loArr, xOf, yOf) {
-  const topPts = [];
-  const botPts = [];
+export function buildBandAreaPath(upArr, loArr, xOf, yOf, dayArr = null) {
+  let out = '';
+  let topPts = [];
+  let botPts = [];
+  let prevDay = null;
+  const flush = () => {
+    if (topPts.length >= 2) {
+      out += `M${topPts.join('L')}L${botPts.reverse().join('L')}Z`;
+    }
+    topPts = [];
+    botPts = [];
+  };
   for (let i = 0; i < upArr.length; i += 1) {
     const u = upArr[i];
     const l = loArr[i];
+    const day = dayArr ? dayArr[i] : null;
+    if (dayArr && prevDay != null && day !== prevDay) {
+      flush();
+    }
     if (u != null && l != null && Number.isFinite(u) && Number.isFinite(l)) {
       const x = xOf(i).toFixed(1);
       topPts.push(`${x},${yOf(u).toFixed(1)}`);
       botPts.push(`${x},${yOf(l).toFixed(1)}`);
+      prevDay = day;
+    } else {
+      flush();
+      prevDay = null;
     }
   }
-  if (topPts.length < 2) return '';
-  return `M${topPts.join('L')}L${botPts.reverse().join('L')}Z`;
+  flush();
+  return out;
 }
 
 /**
@@ -379,7 +396,7 @@ export function computeIntradayChartGeometry(
     ema9Path: showEma ? buildLinePath(ema9Arr, xOf, yOf) : '',
     ema21Path: showEma ? buildLinePath(ema21Arr, xOf, yOf) : '',
     ema200Path: showEma200 ? buildLinePath(ema200Arr, xOf, yOf) : '',
-    cprArea: showCpr ? buildBandAreaPath(cprTcArr, cprBcArr, xOf, yOf) : '',
+    cprArea: showCpr ? buildBandAreaPath(cprTcArr, cprBcArr, xOf, yOf, dayArr) : '',
     cprTcPath: showCpr ? buildLinePath(cprTcArr, xOf, yOf, dayArr) : '',
     cprBcPath: showCpr ? buildLinePath(cprBcArr, xOf, yOf, dayArr) : '',
     stSegs: showSuperTrend ? buildSegmentedSuperTrendPaths(stLineArr, stDirArr, xOf, yOf, dayArr) : [],

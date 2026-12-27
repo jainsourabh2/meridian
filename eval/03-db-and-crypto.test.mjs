@@ -5473,6 +5473,31 @@ describe('Consolidated Security Audit backend & DB regressions (H1, H3, H4, M1-M
           assert.equal(store.updateOtherAssetNav(wlSub12, navAsset27, { nav: 2e9, navDate: '2026-12-26' }), false);
           db.prepare("INSERT OR REPLACE INTO ipos (id, name, market, status, open_date, close_date, listing_date) VALUES ('us-flip-27', 'US Flip 27', 'US', 'upcoming', '2020-01-01', NULL, '2020-01-15')").run();
           assert.equal(store.pruneExpiredIpos(14, { force: true }).flipped, 1);
+
+          // Security audit regressions: enforceVerifiedReady strips forged market fields, parseCookies first-wins, prompts avoid inline cash/fx, WS engine fail-closed & rollover preservation
+          store.saveWatchlist(wlSub12, [{ sym: 'SECWL28', market: 'IN', exch: 'NSE', status: 'ready', ltp: 1500, signal: 'Buy', score: 75, tech: { rsi: 55 } }]);
+          const forgedWl = store.saveWatchlist(wlSub12, [
+            { sym: 'SECWL28', market: 'IN', exch: 'NSE', status: 'ready', ltp: 99999, signal: 'Strong Buy', score: 99, targetBuy: 1400, tech: { rsi: 10 } },
+            { sym: 'NEWFORGE28', market: 'IN', exch: 'NSE', status: 'ready', ltp: 88888, signal: 'Strong Buy', score: 99 },
+          ], { enforceVerifiedReady: true });
+          const kept28 = forgedWl.items.find((x) => x.sym === 'SECWL28');
+          const new28 = forgedWl.items.find((x) => x.sym === 'NEWFORGE28');
+          assert.equal(kept28.ltp, 1500, 'enforceVerifiedReady must preserve DB ltp on ready watchlist item');
+          assert.equal(kept28.targetBuy, 1400, 'enforceVerifiedReady must still allow user-editable targetBuy');
+          assert.equal(new28.status, 'pending_fetch');
+          assert.equal(new28.ltp, undefined, 'enforceVerifiedReady must strip forged market fields on new watchlist items');
+          const { parseCookies: pc28 } = await import('../server/security.mjs');
+          assert.equal(pc28({ headers: { cookie: 'kitedesk_session=first; kitedesk_session=tossed' } }).kitedesk_session, 'first', 'parseCookies must follow RFC 6265 first-cookie-wins');
+          const { buildZerodhaSyncPrompt: bz28, buildIndmoneySyncPrompt: bi28 } = await import('../server/prompts.mjs');
+          const zp28 = bz28('eval_u28', 'u@example.com', { allocateTemp: false });
+          const ip28 = bi28('eval_u28', 'u@example.com', { allocateTemp: false });
+          assert.ok(!zp28.includes('--cash <') && !ip28.includes('--usd-inr <'), 'Sync prompts must pass cash/usd_inr via --meta-file instead of inline shell flags');
+          assert.throws(() => bz28('', 'u@example.com', { allocateTemp: false }), /Invalid userSub/);
+          const { ingestKiteTickBatch: ikb28, resetIntradayWsEngine: rwe28 } = await import('../server/utils/intradayWsEngine.mjs');
+          rwe28();
+          const emptyFilt28 = ikb28([{ sym: 'PRIVSYM28', ltp: 500, ts: Date.parse('2026-12-24T10:05:00+05:30') }], { allowedNiftySyms: new Set(), persist: false });
+          assert.equal(emptyFilt28.updated, 0, 'ingestKiteTickBatch must fail closed when allowedNiftySyms is an empty Set');
+          rwe28();
         } finally {
           store.deleteUserAccount(wlSub12);
         }

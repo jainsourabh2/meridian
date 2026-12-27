@@ -418,10 +418,14 @@ export function fmtDateTime(iso) {
 }
 
 export function csvCell(val, { quoteAll = true, allowSignedNumber = false } = {}) {
-  const raw = val == null || typeof val === 'symbol' || (typeof val === 'number' && !Number.isFinite(val)) ? '' : String(val);
-  const isFormula = allowSignedNumber
-    ? (/^[\s\uFEFF\x00-\x1f]*[=@|]|^[\t\r\n]/.test(raw) || (/^[\s\uFEFF\x00-\x1f]*[+-]/.test(raw) && !/^[+-]\s*[₹$]?[\d,]+(\.\d+)?%?$/.test(raw.trim())))
-    : /^[\s\uFEFF\x00-\x1f]*[=+\-@|]|^[\t\r\n]/.test(raw);
+  const isFiniteNum = typeof val === 'number' && Number.isFinite(val);
+  const raw = val == null || typeof val === 'symbol' || (typeof val === 'number' && !isFiniteNum) ? '' : String(val);
+  const isPureNumeric = isFiniteNum || /^-?\d+(?:\.\d+)?$/.test(raw);
+  const isFormula = isPureNumeric
+    ? false
+    : allowSignedNumber
+      ? (/^[\s\uFEFF\x00-\x1f]*[=@|]|^[\t\r\n]/.test(raw) || (/^[\s\uFEFF\x00-\x1f]*[+-]/.test(raw) && !/^[+-]\d[\d,]*(?:\.\d+)?%?$/.test(raw)))
+      : /^[\s\uFEFF\x00-\x1f]*[=+\-@|]|^[\t\r\n]/.test(raw);
   const safe = isFormula ? `'${raw}` : raw;
   return quoteAll || /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }

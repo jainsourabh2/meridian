@@ -215,8 +215,9 @@ function projectOverviewStock(st) {
 }
 
 function getOrComputeBaseUniverse(rawItems, cacheKey = '') {
-  if (cacheKey) {
-    const hit = baseUniverseCache.get(cacheKey);
+  const versionedKey = cacheKey ? `${store.getDbVersionToken()}|${cacheKey}` : '';
+  if (versionedKey) {
+    const hit = baseUniverseCache.get(versionedKey);
     if (hit) return hit;
   }
   let advances = 0;
@@ -289,11 +290,11 @@ function getOrComputeBaseUniverse(rawItems, cacheKey = '') {
     },
     overviewItems: null,
   };
-  if (cacheKey) {
+  if (versionedKey) {
     if (baseUniverseCache.size >= MAX_BASE_UNIVERSE_CACHE) {
       baseUniverseCache.delete(baseUniverseCache.keys().next().value);
     }
-    baseUniverseCache.set(cacheKey, base);
+    baseUniverseCache.set(versionedKey, base);
   }
   return base;
 }

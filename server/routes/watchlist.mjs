@@ -11,6 +11,7 @@ import {
   unlinkTempFiles,
 } from '../security.mjs';
 import { isPlainObject, parseOptionalMarket, sendJson } from '../utils/http.mjs';
+import { refreshKiteTickerSubscriptions } from '../utils/kiteTicker.mjs';
 
 export async function handleWatchlistRoutes(req, res, url, { session, sub }) {
   if (req.method === 'POST' && url.pathname === '/api/watchlist/fetch') {
@@ -163,6 +164,7 @@ export async function handleWatchlistRoutes(req, res, url, { session, sub }) {
       [...nextMembers].some((k) => !prevMembers.has(k));
     if (membershipChanged) {
       patternsCache.delete(sub);
+      refreshKiteTickerSubscriptions();
     }
     return sendJson(res, saved);
   }

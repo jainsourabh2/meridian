@@ -2,6 +2,7 @@
 """Update live LTP and prev-close prices across a user's Meridian portfolio and watchlist in SQLite."""
 import argparse
 import os
+import re
 import sys
 from datetime import datetime, timezone
 
@@ -35,7 +36,10 @@ def _num_or(val, default=0.0):
 
 def parse_kite_ohlc(path):
     """Parse raw kite MCP market(mode='ohlc'|'quote'|'ltp') output into {sym: {ltp, close}}, preferring NSE over BSE."""
-    raw = load_json(path, {})
+    try:
+        raw = load_json(path, {}, missing_ok=False)
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        raise SystemExit(f"Failed to read --kite-ohlc-file: {exc}") from exc
     data = raw.get("data", raw) if isinstance(raw, dict) else {}
     out = {}
     seen_exch = {}
@@ -72,7 +76,10 @@ def _strip_market_suffix(raw_sym):
 
 def parse_ind_us(path):
     """Parse raw indmoney MCP get_us_stocks_details output into {sym: {ltp_usd, close_usd}}."""
-    raw = load_json(path, {})
+    try:
+        raw = load_json(path, {}, missing_ok=False)
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        raise SystemExit(f"Failed to read --ind-us-file: {exc}") from exc
     if not isinstance(raw, dict):
         return {}
     out = {}
@@ -96,7 +103,10 @@ def load_all_quotes(kite_path, ind_us_path, generic_path):
     in_quotes = parse_kite_ohlc(kite_path) if kite_path else {}
     us_quotes = parse_ind_us(ind_us_path) if ind_us_path else {}
     if generic_path:
-        gen = load_json(generic_path, {})
+        try:
+            gen = load_json(generic_path, {}, missing_ok=False)
+        except (FileNotFoundError, ValueError, OSError) as exc:
+            raise SystemExit(f"Failed to read --quotes-file: {exc}") from exc
         if isinstance(gen, dict):
             for sym, q in gen.items():
                 if not isinstance(q, dict):
@@ -488,11 +498,11 @@ def main():
     ap.add_argument("--error", default="")
     args = ap.parse_args()
 
-    sub = (args.user_sub or "").strip()
+    sub = re.sub(r"[\x00-\x1f\x7f]+", "", (args.user_sub or "")).strip()
     if not sub and args.user_dir:
-        sub = os.path.basename(os.path.normpath(os.path.abspath(args.user_dir)))
-    if not sub:
-        raise SystemExit("Either --user-sub or --user-dir is required.")
+        sub = re.sub(r"[\x00-\x1f\x7f]+", "", os.path.basename(os.path.normpath(os.path.abspath(args.user_dir)))).strip()
+    if not sub or sub == "data":
+        raise SystemExit("Either --user-sub or --user-dir (pointing to a user folder) is required.")
 
     now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     today = datetime.now(IST).strftime("%Y-%m-%d")

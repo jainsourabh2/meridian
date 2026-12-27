@@ -27,11 +27,11 @@ def load_meta_file(path):
 
 
 def resolve_user_sub(args):
-    sub = (args.user_sub or "").strip()
+    sub = re.sub(r"[\x00-\x1f\x7f]+", "", (args.user_sub or "")).strip()
     if not sub and args.user_dir:
-        sub = os.path.basename(os.path.normpath(os.path.abspath(args.user_dir)))
-    if not sub:
-        raise SystemExit("Either --user-sub or --user-dir is required.")
+        sub = re.sub(r"[\x00-\x1f\x7f]+", "", os.path.basename(os.path.normpath(os.path.abspath(args.user_dir)))).strip()
+    if not sub or sub == "data":
+        raise SystemExit("Either --user-sub or --user-dir (pointing to a user folder) is required.")
     return sub
 
 
@@ -164,10 +164,17 @@ def normalize_raw_holdings(raw_h, by_sym, usd_inr=86.0):
             market = "IN"
             token = int(parse_num(item.get("instrument_token") or item.get("token") or (inst["token"] if inst else 0), 0))
 
-        isin = str(item.get("isin") or "")
+        def _clean_text(val, fallback="", max_len=160):
+            if val is None or isinstance(val, (dict, list, bool)):
+                return fallback
+            s = re.sub(r"[\x00-\x1f\x7f]+", " ", str(val)).strip()
+            return s[:max_len] if s else fallback
+
+        isin = _clean_text(item.get("isin"), "", 32)
         avg = max(0.0, parse_num(_first_present(item, ("average_price", "avg")), 0.0))
-        ltp = max(0.0, parse_num(_first_present(item, ("last_price", "ltp")), avg))
-        raw_close = max(0.0, parse_num(_first_present(item, ("close_price", "close")), ltp))
+        raw_ltp = max(0.0, parse_num(_first_present(item, ("last_price", "ltp")), avg))
+        raw_close = max(0.0, parse_num(_first_present(item, ("close_price", "close")), raw_ltp))
+        ltp = raw_ltp if raw_ltp > 0 else (raw_close if raw_close > 0 else avg)
         close = raw_close if raw_close > 0 else ltp
         raw_fx = parse_num(item.get("usd_inr"), 0.0)
         fx = raw_fx if raw_fx > 0 else fx_default
@@ -192,8 +199,8 @@ def normalize_raw_holdings(raw_h, by_sym, usd_inr=86.0):
         pnl = (ltp - avg) * qty
         if not math.isfinite(pnl):
             pnl = 0.0
-        name = item.get("name") or (inst["name"] if inst else sym)
-        sector = item.get("sector") or ("US Equities" if is_us else "")
+        name = _clean_text(item.get("name"), (inst["name"] if inst else sym), 160)
+        sector = _clean_text(item.get("sector"), ("US Equities" if is_us else ""), 120)
         out.append({
             "sym": sym, "name": name, "exch": exch, "market": market,
             "currency": "USD" if is_us else "INR",
@@ -324,8 +331,8 @@ def main():
     ap.add_argument("--error", default="")
     ap.add_argument("--holdings-file", default="")
     ap.add_argument("--csv-file", default="")
-    ap.add_argument("--cash", type=float, default=0.0)
-    ap.add_argument("--usd-inr", type=float, default=0.0, help="USD to INR FX rate for converting US stock prices (default 86.0)")
+    ap.add_argument("--cash", type=float, default=None)
+    ap.add_argument("--usd-inr", type=float, default=None, help="USD to INR FX rate for converting US stock prices (default 86.0)")
     ap.add_argument("--user-id", default="")
     ap.add_argument("--user-name", default="")
     ap.add_argument("--file-name", default="")
@@ -340,12 +347,20 @@ def main():
     login_url = str(args.login_url or meta.get("login_url") or meta.get("loginUrl") or "").strip()
     error_msg = str(args.error or meta.get("error") or "").strip()[:500]
     file_name = str(args.file_name or meta.get("file_name") or meta.get("fileName") or "").strip()[:160]
-    cli_cash = args.cash if (math.isfinite(args.cash) and args.cash >= 0) else 0.0
     meta_cash = safe_float(meta.get("cash"))
-    cash_val = cli_cash if (cli_cash != 0.0 or meta_cash is None or meta_cash < 0) else meta_cash
-    cli_fx = args.usd_inr if (math.isfinite(args.usd_inr) and args.usd_inr > 0) else 0.0
+    if args.cash is not None:
+        cash_val = args.cash if (math.isfinite(args.cash) and args.cash >= 0) else 0.0
+    elif meta_cash is not None and meta_cash >= 0:
+        cash_val = meta_cash
+    else:
+        cash_val = 0.0
     meta_fx = safe_float(meta.get("usd_inr") if meta.get("usd_inr") is not None else meta.get("usdInr"))
-    usd_inr_val = cli_fx if (cli_fx != 0.0 or meta_fx is None or meta_fx <= 0) else meta_fx
+    if args.usd_inr is not None:
+        usd_inr_val = args.usd_inr if (math.isfinite(args.usd_inr) and args.usd_inr > 0) else 0.0
+    elif meta_fx is not None and meta_fx > 0:
+        usd_inr_val = meta_fx
+    else:
+        usd_inr_val = 0.0
 
     sub = resolve_user_sub(args)
     broker_id = re.sub(r"[^a-z0-9_-]+", "", args.broker.lower()) or "custom"
@@ -390,7 +405,10 @@ def main():
             items = normalize_raw_holdings(parse_holdings_csv(args.csv_file, by_sym, by_name), by_sym, usd_inr=eff_usd_inr)
             method = "csv"
         elif args.holdings_file:
-            raw_h = load_json(args.holdings_file, [])
+            try:
+                raw_h = load_json(args.holdings_file, [], missing_ok=False)
+            except (FileNotFoundError, ValueError, OSError) as exc:
+                raise SystemExit(f"Failed to read --holdings-file: {exc}") from exc
             if isinstance(raw_h, dict):
                 raw_h = raw_h.get("data") or raw_h.get("holdings") or []
             items = normalize_raw_holdings(raw_h, by_sym, usd_inr=eff_usd_inr)
@@ -399,7 +417,13 @@ def main():
             raise SystemExit("--holdings-file or --csv-file is required when --status=ready")
 
         dedup_items = aggregate_broker_items(items)
-        raw_fund_map = load_json(args.fundamentals_file, {}) if args.fundamentals_file else {}
+        if args.fundamentals_file:
+            try:
+                raw_fund_map = load_json(args.fundamentals_file, {}, missing_ok=False)
+            except (FileNotFoundError, ValueError, OSError) as exc:
+                raise SystemExit(f"Failed to read --fundamentals-file: {exc}") from exc
+        else:
+            raw_fund_map = {}
         fund_map = raw_fund_map if isinstance(raw_fund_map, dict) else {}
         port = _persist_broker_holdings(
             conn, sub, broker_id, dedup_items, args, label, method, now, by_sym, fund_map,

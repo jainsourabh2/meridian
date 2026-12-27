@@ -491,7 +491,7 @@ export function syncIntradayTradeBookForUser(
   const selectScopeRowsStmt = db.prepare(
     'SELECT id, candle_ts, signal FROM intraday_trade_book WHERE sub = ? AND trade_date = ? AND symbol = ? AND strategy_id = ? AND candle_ts >= ?'
   );
-  const delByIdStmt = db.prepare('DELETE FROM intraday_trade_book WHERE id = ?');
+  const delByIdStmt = db.prepare('DELETE FROM intraday_trade_book WHERE id = ? AND sub = ?');
 
   let count = 0;
   return withWriteTx(() => {
@@ -535,7 +535,7 @@ export function syncIntradayTradeBookForUser(
         for (const row of existingScopeRows) {
           const k = `${scope.tradeDate}|${cleanScopeSym}|${scope.strategyId}|${row.candle_ts}|${row.signal}`;
           if (!validKeySet.has(k)) {
-            delByIdStmt.run(row.id);
+            delByIdStmt.run(row.id, sub);
           }
         }
       }

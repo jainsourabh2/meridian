@@ -78,13 +78,42 @@ DEFAULT_DB = os.path.join(PROJ, "data", "meridian.db")
 from db_schema import SCHEMA_SQL  # noqa: E402,F401
 
 
+DB_MIGRATION_VERSION = 2
+
+
+def _tighten_db_perms(path):
+    for suf in ("", "-wal", "-shm"):
+        p_sib = path + suf
+        if os.path.exists(p_sib) and not os.path.islink(p_sib):
+            try:
+                os.chmod(p_sib, 0o600)
+            except OSError:
+                pass
+
+
 def get_conn(db_path=None):
     path = os.path.abspath(db_path or os.environ.get("MERIDIAN_DB") or DEFAULT_DB)
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    db_dir = os.path.dirname(path)
+    os.makedirs(db_dir, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(db_dir, 0o700)
+    except OSError:
+        pass
+    for suf in ("", "-wal", "-shm"):
+        p_sib = path + suf
+        if os.path.islink(p_sib):
+            raise RuntimeError(f"Refusing to open symlinked SQLite file: {p_sib}")
+    if not os.path.exists(path):
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+            os.close(fd)
+        except FileExistsError:
+            pass
     conn = sqlite3.connect(path, timeout=15.0)
     conn.row_factory = sqlite3.Row
     try:
         conn.executescript(SCHEMA_SQL)
+        cur_ver = int(conn.execute("PRAGMA user_version").fetchone()[0] or 0)
         wl_cols = {r["name"] for r in conn.execute("PRAGMA table_info(watchlist_items)").fetchall()}
         if "market" not in wl_cols:
             with write_tx(conn):
@@ -129,10 +158,14 @@ def get_conn(db_path=None):
         ts_row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'trailing_stops'").fetchone()
         if ts_row and ts_row["sql"] and not re.search(r"UNIQUE\s*\(\s*sub\s*,\s*sym\s*,\s*market\s*\)", ts_row["sql"], re.I):
             with write_tx(conn):
+                has_orphan_ts = conn.execute(
+                    "SELECT 1 FROM trailing_stops WHERE sub NOT IN (SELECT sub FROM users) LIMIT 1"
+                ).fetchone() is not None
+                sub_col_def = "sub TEXT NOT NULL," if has_orphan_ts else "sub TEXT NOT NULL REFERENCES users(sub) ON DELETE CASCADE,"
                 conn.execute(
-                    """CREATE TABLE trailing_stops_new (
+                    f"""CREATE TABLE trailing_stops_new (
                       id TEXT PRIMARY KEY,
-                      sub TEXT NOT NULL,
+                      {sub_col_def}
                       sym TEXT NOT NULL,
                       market TEXT NOT NULL DEFAULT '',
                       mode TEXT NOT NULL DEFAULT 'pct',
@@ -156,7 +189,12 @@ def get_conn(db_path=None):
                 conn.execute("ALTER TABLE trailing_stops_new RENAME TO trailing_stops")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_trailing_stops_sub ON trailing_stops(sub)")
         if conn.execute(
-            "SELECT 1 FROM trailing_stops WHERE market = '' OR sym != UPPER(sym) OR UPPER(sym) LIKE '%.US' OR UPPER(sym) LIKE '%.IN' OR UPPER(sym) LIKE '%.NS' OR UPPER(sym) LIKE '%.BO' LIMIT 1"
+            """SELECT 1 FROM trailing_stops
+               WHERE TRIM(sym) != '' AND (
+                 market = ''
+                 OR sym != UPPER(sym)
+                 OR (LENGTH(sym) > 3 AND (UPPER(sym) LIKE '%.US' OR UPPER(sym) LIKE '%.IN' OR UPPER(sym) LIKE '%.NS' OR UPPER(sym) LIKE '%.BO'))
+               ) LIMIT 1"""
         ).fetchone():
             with write_tx(conn):
                 all_ts = conn.execute("SELECT rowid, id, sub, sym, market, updated_at, created_at FROM trailing_stops").fetchall()
@@ -227,7 +265,36 @@ def get_conn(db_path=None):
         if "market" not in uc_cols:
             with write_tx(conn):
                 conn.execute("ALTER TABLE user_charts ADD COLUMN market TEXT NOT NULL DEFAULT ''")
-        if conn.execute("SELECT 1 FROM user_charts WHERE market = '' LIMIT 1").fetchone():
+        if conn.execute(
+            """SELECT 1 FROM user_charts uc
+               WHERE uc.market = '' AND (
+                 UPPER(uc.sym) LIKE '%.US' OR UPPER(uc.sym) LIKE '%.IN'
+                 OR EXISTS (
+                   SELECT 1 FROM holdings h
+                   WHERE h.sub = uc.sub AND UPPER(h.sym) = UPPER(uc.sym)
+                     AND NOT EXISTS (
+                       SELECT 1 FROM user_charts u2
+                       WHERE u2.sub = uc.sub
+                         AND UPPER(u2.sym) = UPPER(uc.sym) || '.' || (
+                           CASE WHEN h.market = 'US' OR UPPER(COALESCE(h.exch, '')) IN ('NASDAQ','NYSE','AMEX','ARCA','BATS','US','OTC','NMS','NYQ') THEN 'US' ELSE 'IN' END
+                         )
+                     )
+                 )
+                 OR (
+                   (SELECT COUNT(DISTINCT w.market) FROM watchlist_items w WHERE w.sub = uc.sub AND UPPER(w.sym) = UPPER(uc.sym)) = 1
+                   AND NOT EXISTS (
+                     SELECT 1 FROM user_charts u2
+                     WHERE u2.sub = uc.sub
+                       AND UPPER(u2.sym) = UPPER(uc.sym) || '.' || (
+                         SELECT w2.market FROM watchlist_items w2
+                         WHERE w2.sub = uc.sub AND UPPER(w2.sym) = UPPER(uc.sym)
+                         LIMIT 1
+                       )
+                   )
+                 )
+               )
+               LIMIT 1"""
+        ).fetchone():
             with write_tx(conn):
                 conn.execute("UPDATE user_charts SET market = 'US' WHERE market = '' AND UPPER(sym) LIKE '%.US'")
                 conn.execute("UPDATE user_charts SET market = 'IN' WHERE market = '' AND UPPER(sym) LIKE '%.IN'")
@@ -262,16 +329,14 @@ def get_conn(db_path=None):
                        )
                        WHERE market = ''"""
                 )
+        if cur_ver < DB_MIGRATION_VERSION:
+            with write_tx(conn):
+                conn.execute(f"PRAGMA user_version = {DB_MIGRATION_VERSION}")
     except Exception:
         conn.close()
+        _tighten_db_perms(path)
         raise
-    for suf in ("", "-wal", "-shm"):
-        p_sib = path + suf
-        if os.path.exists(p_sib) and not os.path.islink(p_sib):
-            try:
-                os.chmod(p_sib, 0o600)
-            except OSError:
-                pass
+    _tighten_db_perms(path)
     return conn
 
 
@@ -321,8 +386,15 @@ def load_admin_emails():
                         if not ln or ln.startswith("#") or "=" not in ln:
                             continue
                         k, v = ln.split("=", 1)
-                        if k.strip() == "ADMIN_EMAILS":
-                            raw_emails = v.strip().strip('"').strip("'")
+                        key_clean = re.sub(r"^export\s+", "", k.strip()).strip()
+                        if key_clean == "ADMIN_EMAILS":
+                            val_clean = v.strip()
+                            if val_clean and val_clean[0] in ('"', "'"):
+                                q = val_clean[0]
+                                end_q = val_clean.find(q, 1)
+                                raw_emails = val_clean[1:end_q] if end_q > 0 else val_clean[1:]
+                            else:
+                                raw_emails = val_clean.split("#", 1)[0].strip()
                             break
             except OSError:
                 pass

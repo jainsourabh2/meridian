@@ -3109,7 +3109,8 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
     assert.equal(clock1520Ev.signals[0].exitPrice, 1008.5);
     assert.equal(clock1520Ev.activePosition, 'FLAT');
 
-    //  c) 15:20 IST bar auto-settles open trades at current bar price IRRESPECTIVE of profit or loss
+    //  c) 15:20 IST bar auto-settles open trades at the 15:20:00 open price (b.o) IRRESPECTIVE of profit or loss
+    //     and BEFORE post-15:20 intra-bar high/low so live 15:20 clock auto-settlement never flips retroactively.
     const autoSettleProfitFixture = pre1520Fixture.concat([
       { ts: gd2 + 73 * 300, o: 1008.5, h: 1009.0, l: 1007.5, c: 1008.0, v: 50000 }, // 15:20 IST bar (in profit on SELL @ 1010.2)
     ]);
@@ -3117,20 +3118,20 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
     assert.equal(settleProfEv.signals.length, 1);
     assert.equal(settleProfEv.signals[0].status, 'CLOSED', 'Open profitable leg must auto-settle cleanly at 15:20 IST');
     assert.equal(settleProfEv.signals[0].exitTimeIst, '15:20');
-    assert.equal(settleProfEv.signals[0].exitPrice, 1008.0);
+    assert.equal(settleProfEv.signals[0].exitPrice, 1008.5);
     assert.ok(settleProfEv.signals[0].pnlPct > 0);
     assert.ok(/15:20|pre-close/i.test(settleProfEv.signals[0].exitReason || ''));
     assert.equal(settleProfEv.activePosition, 'FLAT');
     assert.equal(settleProfEv.sessionBias, 'SELL');
 
     const autoSettleLossFixture = pre1520Fixture.concat([
-      { ts: gd2 + 73 * 300, o: 1011.0, h: 1014.0, l: 1010.5, c: 1013.5, v: 50000 }, // 15:20 IST bar (in loss on SELL @ 1010.2, below SL)
+      { ts: gd2 + 73 * 300, o: 1011.0, h: 1025.0, l: 1010.5, c: 1013.5, v: 50000 }, // 15:20 IST bar (in loss on SELL @ 1010.2; post-15:20 spike must NOT flip CLOSED->STOP)
     ]);
     const settleLossEv = evaluateIntradayStrategy(autoSettleLossFixture, 'gap_fill_reversion');
     assert.equal(settleLossEv.signals.length, 1);
-    assert.equal(settleLossEv.signals[0].status, 'CLOSED', 'Open losing leg must also auto-settle cleanly at 15:20 IST');
+    assert.equal(settleLossEv.signals[0].status, 'CLOSED', 'Open losing leg must also auto-settle cleanly at 15:20 IST without post-15:20 SL flip');
     assert.equal(settleLossEv.signals[0].exitTimeIst, '15:20');
-    assert.equal(settleLossEv.signals[0].exitPrice, 1013.5);
+    assert.equal(settleLossEv.signals[0].exitPrice, 1011.0);
     assert.ok(settleLossEv.signals[0].pnlPct < 0);
     assert.equal(settleLossEv.activePosition, 'FLAT');
 
@@ -4008,6 +4009,24 @@ describe('Consolidated Security Audit frontend regressions (M5, M6, M9, L1)', ()
     assert.equal(nextIntra.selectedStock.candles[1].c, 1250);
     assert.equal(nextIntra.selectedStock.strategyEval.latestSnapshot.close, 1250, 'Live WebSocket tick must re-evaluate strategyEval snapshot in real time');
     assert.equal(nextIntra.selectedStock.strategyEval.overlays.vwap.length, 2, 'Live overlays must match live candle length');
+
+    // Security & data-integrity regressions: non-positive srvBar OHLC ignored, stale ticks skipped, quote-aware screener AND, numeric csvCell
+    const badBarIntra = applyLiveTicksToIntraday(intra, {
+      RELIANCE: { ltp: 1255, ts: Date.parse('2026-12-24T10:07:35+05:30'), bar: { ts: t1005, o: 0, h: 0, l: 0, c: 0, v: 6000 } },
+    }, { isNseOpen: true, strategyId: 'alpha_consensus', nowMs: Date.parse('2026-12-24T10:07:35+05:30') });
+    assert.ok(badBarIntra.selectedStock.candles[1].l > 0 && badBarIntra.selectedStock.candles[1].c === 1255, 'Non-positive srvBar OHLC must never corrupt live 5m bar');
+    const stalePort = applyLiveTicksToPortfolio(
+      { pricesUpdatedAt: '2026-12-24T05:00:00Z', holdings: [{ sym: 'RELIANCE', exch: 'NSE', qty: 10, ltp: 1300, close: 1280, inv: 10000, cur: 13000 }], summary: {}, sectors: [] },
+      { RELIANCE: { ltp: 1100, ts: Date.parse('2026-12-24T04:55:00Z') } }
+    );
+    assert.equal(stalePort.holdings[0].ltp, 1300, 'Stale WS tick older than pricesUpdatedAt must not overwrite newer REST price');
+    const quotedAnd = parseScreenerExpression('SECTOR == "Automobile and Auto Components" AND SCORE >= 50');
+    assert.equal(quotedAnd.error, null);
+    assert.equal(quotedAnd.rules.length, 2);
+    assert.equal(quotedAnd.rules[0].value, 'Automobile and Auto Components');
+    assert.ok(parseScreenerExpression('SECTOR == "Unclosed').error);
+    assert.equal(csvCell(-45000), '"-45000"', 'Pure finite negative number must stay numeric for Excel SUM()');
+    assert.ok(csvCell('+₹1,234', { allowSignedNumber: true }).startsWith('"\''), 'Currency-prefixed +₹ must be neutralized in CSV');
   });
 
   it('Wave F edge cases: negative-zero formatting, parseMetricNum, US/IN HAL profile & IPO stub, scoring weights, US DST clock, liveTickOverlay ALL-mode sectors, intraday forming/trailing-stop/geom, pivots & guides', async () => {

@@ -220,7 +220,7 @@ def fetch_us_benchmarks(timeout=12):
 
 def _fetch_stock_detail(sym, from_date, mcap_usd=None, timeout=10, yahoo_sess=None, yahoo_crumb="", base_ratios=None, need_summary=True):
     """Fetch split-adjusted 1Y daily OHLCV and TTM fundamentals via authenticated Yahoo session."""
-    if not sym or ".." in sym or not re.match(r"^[A-Z0-9][A-Z0-9.-]{0,12}$", sym):
+    if not isinstance(sym, str) or not sym or ".." in sym or not re.fullmatch(r"[A-Z0-9][A-Z0-9.-]{0,12}", sym):
         return sym, [], {}
     candles = []
     ratios = dict(base_ratios or {})
@@ -435,6 +435,7 @@ def full_sync(conn, detail_limit=520):
                 yahoo_sess.close()
             except Exception:
                 pass
+        isc.close_thread_sessions()
 
 
 def refresh_us_prices_fast(conn, us_quotes=None, fetch_remote=True):

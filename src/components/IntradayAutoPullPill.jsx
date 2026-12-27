@@ -30,7 +30,7 @@ const IntradayAutoPullPill = memo(function IntradayAutoPullPill({
   const intervalSec = Math.max(1, Math.round(effIntervalMs / 1000));
   const [countdownSec, setCountdownSec] = useState(intervalSec);
   const nextPullAtRef = useRef(Date.now() + effIntervalMs);
-  const lastBarBucketRef = useRef(Math.floor(Date.now() / 300_000));
+  const lastBarBucketRef = useRef(Math.floor((Date.now() - 4_000) / 300_000));
   const onAutoPullRef = useRef(onAutoPull);
   onAutoPullRef.current = onAutoPull;
   const onBarCloseSyncRef = useRef(onBarCloseSync);
@@ -39,7 +39,7 @@ const IntradayAutoPullPill = memo(function IntradayAutoPullPill({
   useEffect(() => {
     if (!autoPull || !isNseOpen) return undefined;
     nextPullAtRef.current = Date.now() + effIntervalMs;
-    lastBarBucketRef.current = Math.floor(Date.now() / 300_000);
+    lastBarBucketRef.current = Math.floor((Date.now() - 4_000) / 300_000);
     setCountdownSec(intervalSec);
     const tick = () => {
       if (document.visibilityState !== 'visible') return;
@@ -80,7 +80,11 @@ const IntradayAutoPullPill = memo(function IntradayAutoPullPill({
     : 'idle';
 
   const livePillText = wsLive
-    ? (isNseOpen ? 'WS Live · Realtime 5m' : isNsePreOpen ? 'WS Live · Pre-Market (09:00–09:15)' : 'WS Connected · Ready for NSE Open')
+    ? (isNseOpen
+        ? (autoPull ? 'WS Live · Realtime 5m' : 'WS Live · Sync Paused')
+        : isNsePreOpen
+        ? 'WS Live · Pre-Market (09:00–09:15)'
+        : 'WS Connected · Ready for NSE Open')
     : wsConnecting
     ? 'WS Connecting...'
     : !autoPull

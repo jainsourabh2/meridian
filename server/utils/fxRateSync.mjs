@@ -191,7 +191,18 @@ export async function refreshUsdInrRate({ triggerSource = 'manual', force = fals
       }
       return prevRes || { ok: false, error: 'USD/INR refresh failed.' };
     } else {
-      return inflightFxRefresh;
+      const joinedScope = inflightFxScope;
+      const prevRes = await inflightFxRefresh.catch(() => null);
+      if (cleanOnlySub && joinedScope === 'all') {
+        if (!prevRes) return { ok: false, error: 'USD/INR refresh failed.' };
+        return {
+          ok: Boolean(prevRes.ok),
+          cached: true,
+          fx: prevRes.fx || null,
+          ...(prevRes.error ? { error: prevRes.error } : {}),
+        };
+      }
+      return prevRes || { ok: false, error: 'USD/INR refresh failed.' };
     }
   }
 

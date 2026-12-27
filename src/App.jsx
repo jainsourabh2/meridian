@@ -192,7 +192,7 @@ function WorkspaceApp() {
     livePortfolio,
     liveLosers,
     holdingsMap,
-  } = useLivePortfolioOverlay({ portfolio, losers, liveStreamEnabled, liveTicks });
+  } = useLivePortfolioOverlay({ portfolio, losers, liveStreamEnabled, liveStreamStatus, liveTicks });
 
   const {
     watchlist,
@@ -214,8 +214,10 @@ function WorkspaceApp() {
   watchlistMutationSeqRef.current = getWatchlistMutationSeq;
 
   const liveWatchlist = useMemo(
-    () => (liveStreamEnabled ? applyLiveTicksToWatchlist(watchlist, liveTicks) : watchlist),
-    [watchlist, liveStreamEnabled, liveTicks]
+    () => (liveStreamEnabled && liveStreamStatus?.state === 'connected'
+      ? applyLiveTicksToWatchlist(watchlist, liveTicks, { pricesUpdatedAt })
+      : watchlist),
+    [watchlist, liveStreamEnabled, liveStreamStatus?.state, liveTicks, pricesUpdatedAt]
   );
 
   const {
@@ -364,9 +366,13 @@ function WorkspaceApp() {
     resetWorkspaceData,
     setUserState,
     setWatchlist,
+    setMarketFilter,
+    setUsCurrency,
+    setPriceIntervalMin,
+    setAutoRefreshPaused,
     resetStockSelection,
     resetNavState,
-  }), [settingsAppliedRef, setPricesRefreshing, stopIndicatorPoll, showToast, resetWorkspaceData, setUserState, setWatchlist, resetStockSelection, resetNavState]);
+  }), [settingsAppliedRef, setPricesRefreshing, stopIndicatorPoll, showToast, resetWorkspaceData, setUserState, setWatchlist, setMarketFilter, setUsCurrency, setPriceIntervalMin, setAutoRefreshPaused, resetStockSelection, resetNavState]);
 
   useEffect(() => {
     registerSessionTeardown(sessionTeardownDeps);

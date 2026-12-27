@@ -205,17 +205,39 @@ function getSessionSecret() {
   if (envSecret.length > 0) {
     console.warn('[security] SESSION_SECRET is shorter than 32 characters; ignoring weak value and using a 32-byte generated secret.');
   }
-  if (fs.existsSync(SECRET_FILE)) {
-    const existing = fs.readFileSync(SECRET_FILE, 'utf-8').trim();
-    if (existing.length >= 32) {
-      try { fs.chmodSync(SECRET_FILE, 0o600); } catch {}
-      return existing;
+  try {
+    if (fs.existsSync(SECRET_FILE)) {
+      const st = fs.lstatSync(SECRET_FILE);
+      if (st.isFile() && !st.isSymbolicLink()) {
+        const existing = fs.readFileSync(SECRET_FILE, 'utf-8').trim();
+        if (existing.length >= 32) {
+          try { fs.chmodSync(SECRET_FILE, 0o600); } catch {}
+          return existing;
+        }
+      }
     }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.mkdirSync(path.dirname(SECRET_FILE), { recursive: true, mode: 0o700 });
+    const fd = fs.openSync(SECRET_FILE, 'wx', 0o600);
+    try {
+      fs.writeSync(fd, generated + '\n', null, 'utf-8');
+    } finally {
+      fs.closeSync(fd);
+    }
+    try { fs.chmodSync(SECRET_FILE, 0o600); } catch {}
+    return generated;
+  } catch {
+    try {
+      if (fs.existsSync(SECRET_FILE)) {
+        const st = fs.lstatSync(SECRET_FILE);
+        if (st.isFile() && !st.isSymbolicLink()) {
+          const existing = fs.readFileSync(SECRET_FILE, 'utf-8').trim();
+          if (existing.length >= 32) return existing;
+        }
+      }
+    } catch {}
+    return crypto.randomBytes(32).toString('hex');
   }
-  const generated = crypto.randomBytes(32).toString('hex');
-  fs.writeFileSync(SECRET_FILE, generated + '\n', { mode: 0o600 });
-  try { fs.chmodSync(SECRET_FILE, 0o600); } catch {}
-  return generated;
 }
 const SESSION_SECRET = getSessionSecret();
 

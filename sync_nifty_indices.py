@@ -5,6 +5,7 @@ import csv
 import io
 import json
 import os
+import re
 import sys
 import time
 import zipfile
@@ -81,48 +82,54 @@ def fetch_constituents(timeout=15):
         rows = []
         for row in csv.DictReader(io.StringIO(text)):
             sym = str(row.get("Symbol") or "").strip().upper()
-            if not sym or sym.startswith("DUMMY"):
+            if not sym or sym.startswith("DUMMY") or ".." in sym or not re.fullmatch(r"[A-Z0-9][A-Z0-9&._-]{0,23}", sym):
                 continue
+            name_clean = re.sub(r"[\x00-\x1f\x7f]+", " ", str(row.get("Company Name") or sym)).strip()[:160] or sym
+            sec_clean = re.sub(r"[\x00-\x1f\x7f]+", " ", str(row.get("Industry") or "Other")).strip()[:100] or "Other"
+            isin_clean = re.sub(r"[\x00-\x1f\x7f]+", "", str(row.get("ISIN Code") or "")).strip()[:32]
             rows.append({
                 "sym": sym,
-                "name": str(row.get("Company Name") or sym).strip(),
-                "sector": str(row.get("Industry") or "Other").strip() or "Other",
-                "isin": str(row.get("ISIN Code") or "").strip(),
+                "name": name_clean,
+                "sector": sec_clean,
+                "isin": isin_clean,
             })
         return code, rows
 
     min_expected = {"NIFTY50": 40, "NIFTY100": 80, "NIFTY500": 400}
-    with ThreadPoolExecutor(max_workers=3) as ex:
-        futs = [ex.submit(_get, code, url) for code, url in CONSTITUENT_URLS.items()]
-        for fut in as_completed(futs):
-            code, rows = fut.result()
-            if len(rows) < min_expected.get(code, 1):
-                raise RuntimeError(f"Incomplete NSE constituent list for {code}: got {len(rows)} rows")
-            for it in rows:
-                entry = stocks.setdefault(it["sym"], {
-                    "sym": it["sym"],
-                    "name": it["name"],
-                    "sector": it["sector"],
-                    "isin": it["isin"],
-                    "in_nifty50": 0,
-                    "in_nifty100": 0,
-                    "in_nifty500": 0,
-                })
-                if not entry["name"] or entry["name"] == it["sym"]:
-                    entry["name"] = it["name"]
-                if not entry["isin"] and it["isin"]:
-                    entry["isin"] = it["isin"]
-                if entry["sector"] == "Other" and it["sector"] != "Other":
-                    entry["sector"] = it["sector"]
-                if code == "NIFTY50":
-                    entry["in_nifty50"] = 1
-                    entry["in_nifty100"] = 1
-                    entry["in_nifty500"] = 1
-                elif code == "NIFTY100":
-                    entry["in_nifty100"] = 1
-                    entry["in_nifty500"] = 1
-                else:
-                    entry["in_nifty500"] = 1
+    try:
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            futs = [ex.submit(_get, code, url) for code, url in CONSTITUENT_URLS.items()]
+            for fut in as_completed(futs):
+                code, rows = fut.result()
+                if len(rows) < min_expected.get(code, 1):
+                    raise RuntimeError(f"Incomplete NSE constituent list for {code}: got {len(rows)} rows")
+                for it in rows:
+                    entry = stocks.setdefault(it["sym"], {
+                        "sym": it["sym"],
+                        "name": it["name"],
+                        "sector": it["sector"],
+                        "isin": it["isin"],
+                        "in_nifty50": 0,
+                        "in_nifty100": 0,
+                        "in_nifty500": 0,
+                    })
+                    if not entry["name"] or entry["name"] == it["sym"]:
+                        entry["name"] = it["name"]
+                    if not entry["isin"] and it["isin"]:
+                        entry["isin"] = it["isin"]
+                    if entry["sector"] == "Other" and it["sector"] != "Other":
+                        entry["sector"] = it["sector"]
+                    if code == "NIFTY50":
+                        entry["in_nifty50"] = 1
+                        entry["in_nifty100"] = 1
+                        entry["in_nifty500"] = 1
+                    elif code == "NIFTY100":
+                        entry["in_nifty100"] = 1
+                        entry["in_nifty500"] = 1
+                    else:
+                        entry["in_nifty500"] = 1
+    finally:
+        isc.close_thread_sessions()
     return stocks
 
 
@@ -194,27 +201,37 @@ def fetch_tickertape_snapshot(max_stocks=2500, timeout=15):
             try:
                 data_obj = None
                 for attempt in range(2):
-                    wall_deadline = time.monotonic() + max(15.0, float(timeout) * 2.5)
-                    with sess.post(TT_URL, headers=headers, json=payload, timeout=timeout, stream=True, allow_redirects=False, verify=True) as r:
-                        if r.status_code == 429 and attempt == 0:
-                            time.sleep(1.5)
-                            continue
-                        if r.status_code != 200:
-                            break
-                        raw_body = isc.read_bounded_response(r, MAX_CSV_BYTES, deadline=wall_deadline)
-                        if raw_body is None:
-                            break
-                        data_obj = json.loads(raw_body.decode("utf-8", errors="replace"))
+                    status_tt, raw_body = isc.request_bounded(
+                        "POST",
+                        TT_URL,
+                        ALLOWED_HOSTS,
+                        headers=headers,
+                        json_body=payload,
+                        max_bytes=MAX_CSV_BYTES,
+                        timeout=timeout,
+                        max_redirects=0,
+                        sess=sess,
+                    )
+                    if status_tt == 429 and attempt == 0:
+                        time.sleep(1.5)
+                        continue
+                    if status_tt != 200 or raw_body is None:
                         break
+                    data_obj = json.loads(raw_body.decode("utf-8", errors="replace"))
+                    break
                 if not isinstance(data_obj, dict):
                     break
                 results = (data_obj.get("data") or {}).get("results") or []
                 if not results:
                     break
                 for item in results:
-                    st = item.get("stock") or {}
-                    info = st.get("info") or {}
-                    ar = st.get("advancedRatios") or {}
+                    if not isinstance(item, dict):
+                        continue
+                    st = item.get("stock")
+                    if not isinstance(st, dict):
+                        continue
+                    info = st.get("info") if isinstance(st.get("info"), dict) else {}
+                    ar = st.get("advancedRatios") if isinstance(st.get("advancedRatios"), dict) else {}
                     sym = str(info.get("ticker") or "").strip().upper()
                     if not sym:
                         continue
@@ -303,12 +320,15 @@ def fetch_bhavcopy_history(sym_set, calendar_days=375, max_workers=14):
             weekdays.append(d.strftime("%Y-%m-%d"))
 
     per_day = {}
-    with ThreadPoolExecutor(max_workers=max_workers) as ex:
-        futs = [ex.submit(_download_bhav_day, iso, sym_set) for iso in weekdays]
-        for fut in as_completed(futs):
-            day_iso, rows = fut.result()
-            if rows:
-                per_day[day_iso] = rows
+    try:
+        with ThreadPoolExecutor(max_workers=max_workers) as ex:
+            futs = [ex.submit(_download_bhav_day, iso, sym_set) for iso in weekdays]
+            for fut in as_completed(futs):
+                day_iso, rows = fut.result()
+                if rows:
+                    per_day[day_iso] = rows
+    finally:
+        isc.close_thread_sessions()
 
     sorted_days = sorted(per_day.keys())
     candles_by_sym = {s: [] for s in sym_set}

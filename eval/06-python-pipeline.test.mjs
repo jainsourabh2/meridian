@@ -3158,9 +3158,21 @@ with tempfile.TemporaryDirectory() as td_wf:
                VALUES ('KITEIDX11', 'Kite Index 11', 'NSE', 'IT', 1, 1, 1, 1000.0, 990.0, 10.0, 1.01, 50000.0, 50, 'Hold', ?, ?, '2026-12-24T00:00:00Z', '2026-12-24T00:00:00Z')""",
             (json.dumps(prev_good_f), json.dumps({"bars": 250, "rsi": 42.0, "t_score": 12, "techSub": {"trend": 6, "momentum": 6}, "lastDate": "2026-12-24", "source": "NSE Bhavcopy"})),
         )
+        # Non-admin holding must NOT poison shared index_stocks / market_instruments when an admin exists
         p3c.execute(
             """INSERT OR REPLACE INTO holdings (sub, sym, market, exch, currency, token, isin, name, sector, tier, qty, avg, ltp, close, inv, cur, pnl, pnl_pct, day_chg, day_pct, wt, fund_score, tech_score, score, signal, fundamentals_json, tech_json)
                VALUES ('p11_kite_u', 'KITEIDX11', 'IN', 'NSE', 'INR', 0, '', 'Kite Index 11', 'IT', 'B', 10, 900.0, 1000.0, 990.0, 9000.0, 10000.0, 1000.0, 11.11, 100.0, 1.01, 100.0, 35, 28, 63, 'Buy', ?, ?)""",
+            (json.dumps(prev_good_f), json.dumps({**kite_tech11, "rsi": 99.9})),
+        )
+        p3c.commit()
+        ci.backfill_canonical_from_db(p3c)
+        idx_t11_na = json.loads(p3c.execute("SELECT tech_json FROM index_stocks WHERE sym='KITEIDX11'").fetchone()["tech_json"])
+        assert idx_t11_na.get("rsi") == 42.0, f"Non-admin holding must NOT poison index_stocks via backfill: {idx_t11_na}"
+
+        # Authoritative admin_local holding DOES promote Kite 1D holding technicals onto index_stocks & canonical
+        p3c.execute(
+            """INSERT OR REPLACE INTO holdings (sub, sym, market, exch, currency, token, isin, name, sector, tier, qty, avg, ltp, close, inv, cur, pnl, pnl_pct, day_chg, day_pct, wt, fund_score, tech_score, score, signal, fundamentals_json, tech_json)
+               VALUES ('admin_local', 'KITEIDX11', 'IN', 'NSE', 'INR', 0, '', 'Kite Index 11', 'IT', 'B', 10, 900.0, 1000.0, 990.0, 9000.0, 10000.0, 1000.0, 11.11, 100.0, 1.01, 100.0, 35, 28, 63, 'Buy', ?, ?)""",
             (json.dumps(prev_good_f), json.dumps(kite_tech11)),
         )
         p3c.commit()
@@ -3168,6 +3180,20 @@ with tempfile.TemporaryDirectory() as td_wf:
         idx_t11 = json.loads(p3c.execute("SELECT tech_json FROM index_stocks WHERE sym='KITEIDX11'").fetchone()["tech_json"])
         can_t11 = json.loads(p3c.execute("SELECT tech_json FROM market_instruments WHERE market='IN' AND sym='KITEIDX11'").fetchone()["tech_json"])
         assert idx_t11.get("rsi") == 61.5 and can_t11.get("rsi") == 61.5, f"backfill must promote authoritative Kite 1D holding technicals onto index_stocks & canonical: idx={idx_t11}, can={can_t11}"
+
+        # Security audit regressions: Screener ReDoS linear-time guard, save_watchlist_item @file/candlesFile block, missing holdings-file non-zero exit
+        import time as _tsec
+        import screener_fundamentals as _sfsec
+        t0_redos = _tsec.monotonic()
+        _sfsec._parse_top_ratios('<ul id="top-ratios"><li><span class="name">' + (" " * 5000) + 'x</li></ul>')
+        assert (_tsec.monotonic() - t0_redos) < 0.25, "Screener _parse_top_ratios regressed into catastrophic backtracking"
+        bad_meta = os.path.join(td_wf, "bad_meta_sec.json")
+        with open(bad_meta, "w", encoding="utf-8") as fbm:
+            json.dump({"sym": "SECWL", "exch": "NSE", "ltp": 100, "prevClose": 99, "fundamentals": "@/etc/hosts", "candles": [{"date": "2026-12-24", "open": 99, "high": 101, "low": 98, "close": 100, "volume": 1000}]}, fbm)
+        bad_wl_res = _sp.run([_sys.executable, "save_watchlist_item.py", "--user-sub", "p11_kite_u", "--meta-file", bad_meta, "--db", p3_db], capture_output=True, text=True)
+        assert bad_wl_res.returncode != 0, "save_watchlist_item must reject @file reference embedded inside --meta-file"
+        miss_sync = _sp.run([_sys.executable, "sync_user_portfolio.py", "--user-sub", "p11_kite_u", "--status", "ready", "--holdings-file", os.path.join(td_wf, "does_not_exist.json"), "--db", p3_db], capture_output=True, text=True)
+        assert miss_sync.returncode != 0, "sync_user_portfolio must fail non-zero on missing --holdings-file instead of wiping holdings"
 
         # 20. Pass 12 Python regressions:
         # (a) US negative-equity preserves US 'Neg. Eq.' labels in validate_candidate_update(market='US')

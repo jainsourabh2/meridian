@@ -37,6 +37,8 @@ function computeRiskAndBackcast(sub) {
   const holdingSeries = new Map();
   const dateSet = new Set();
   for (const h of holdings) {
+    const qty = optNum(h.qty);
+    if (qty == null || qty <= 0) continue;
     const mkt = holdingMarket(h);
     const hk = holdingKey(h);
     const s = store.resolveUserChartForMarket(sub, h.sym, mkt, chartCtx);
@@ -48,9 +50,11 @@ function computeRiskAndBackcast(sub) {
   }
   const allDates = [...dateSet].sort();
 
-  // Build lookup: `${market}:${sym}` -> Map(date -> closeInr)
+  // Build lookup: `${market}:${sym}` -> Map(date -> closeInr) for positive-qty holdings only
   const priceByKey = new Map();
   for (const h of holdings) {
+    const qty = optNum(h.qty);
+    if (qty == null || qty <= 0) continue;
     const s = holdingSeries.get(holdingKey(h));
     if (!s) continue;
     const isUs = isUsHolding(h);
@@ -74,28 +78,52 @@ function computeRiskAndBackcast(sub) {
     priceByKey.set(holdingKey(h), m);
   }
 
-  // Backcast daily portfolio value using constant current qty (forward-filled close)
+  // Chain-linked daily portfolio NAV (eliminates phantom seam jumps when shorter-history/IPO holdings enter mid-series)
   const lastKnown = new Map();
-  const backcast = [];
+  const navPoints = [];
+  let prevDayKnown = null;
+  let nav = 1;
+  let endTotal = 0;
   for (const d of allDates) {
     let total = 0;
     let covered = 0;
+    let prevOverlapVal = 0;
+    let curOverlapVal = 0;
+    const curSnapshot = new Map();
     for (const h of holdings) {
       const hk = holdingKey(h);
       const m = priceByKey.get(hk);
       const qty = optNum(h.qty);
-      if (qty == null || qty <= 0) continue;
-      if (m && m.has(d)) lastKnown.set(hk, m.get(d));
+      if (!m || qty == null || qty <= 0) continue;
+      if (m.has(d)) lastKnown.set(hk, m.get(d));
       const px = lastKnown.get(hk);
       if (px != null) {
+        curSnapshot.set(hk, px);
         total += px * qty;
         covered += 1;
+        if (prevDayKnown && prevDayKnown.has(hk)) {
+          prevOverlapVal += prevDayKnown.get(hk) * qty;
+          curOverlapVal += px * qty;
+        }
       }
     }
     if (covered >= Math.max(1, Math.floor(priceByKey.size * 0.5)) && total > 0) {
-      backcast.push({ day: d, value: Math.round(total) });
+      if (navPoints.length > 0 && prevOverlapVal > 0 && curOverlapVal > 0) {
+        const dayRet = (curOverlapVal - prevOverlapVal) / prevOverlapVal;
+        if (Number.isFinite(dayRet) && dayRet > -0.99) {
+          nav *= 1 + dayRet;
+        }
+      }
+      navPoints.push({ day: d, nav });
+      endTotal = total;
+      prevDayKnown = curSnapshot;
     }
   }
+  const endNav = navPoints.length ? navPoints[navPoints.length - 1].nav : 1;
+  const backcast = navPoints.map((pt) => ({
+    day: pt.day,
+    value: Math.max(1, Math.round(endNav > 0 ? endTotal * (pt.nav / endNav) : endTotal)),
+  }));
 
   // Daily returns, max drawdown, volatility, Sharpe, Sortino
   const rets = [];
@@ -127,20 +155,23 @@ function computeRiskAndBackcast(sub) {
   let sharpe = null;
   let sortino = null;
   if (rets.length >= 20) {
+    const rf = 0.065;
+    const rfDaily = rf / 252;
     const mean = rets.reduce((a, b) => a + b, 0) / rets.length;
     const variance = rets.reduce((a, b) => a + (b - mean) ** 2, 0) / (rets.length - 1);
     const std = Math.sqrt(variance);
-    const downRets = rets.filter((r) => r < 0);
-    const downVar = downRets.length > 1 ? downRets.reduce((a, b) => a + b * b, 0) / downRets.length : 0;
-    const downStd = Math.sqrt(downVar);
+    // Standard Sortino downside deviation over all N observations relative to daily risk-free MAR
+    const downSqSum = rets.reduce((acc, r) => {
+      const d = Math.min(0, r - rfDaily);
+      return acc + d * d;
+    }, 0);
+    const downStd = Math.sqrt(downSqSum / rets.length);
     const rawAnnVol = std * Math.sqrt(252) * 100;
     annVol = Number.isFinite(rawAnnVol) ? (Number(rawAnnVol.toFixed(2)) || 0) : null;
     const totalMult = backcast[backcast.length - 1].value / backcast[0].value;
     const years = Math.max(0.08, rets.length / 252);
     const rawAnn = (Math.pow(totalMult, 1 / years) - 1) * 100;
     annRet = Number.isFinite(rawAnn) ? (Number(rawAnn.toFixed(2)) || 0) : null;
-    const rf = 0.065;
-    const rfDaily = rf / 252;
     if (std > 0 && Number.isFinite(std)) {
       const rawSharpe = ((mean - rfDaily) / std) * Math.sqrt(252);
       if (Number.isFinite(rawSharpe)) sharpe = Number(rawSharpe.toFixed(2)) || 0;

@@ -461,12 +461,16 @@ async function dispatchUserScheduleEntry(entry, { day, hhmm, dow, isWeekday, isN
     await runScheduledTaskForUser(sub, 'auto_snapshot', { isScheduledTick: true });
   }
   if (isWeekday && config.evaluateAlerts && isDueWithinWindow(hhmm, config.preMarketTime) && !ranToday('eval_pre')) {
-    await runScheduledTaskForUser(sub, 'evaluate_alerts', { isScheduledTick: true });
-    store.recordScheduleRun(sub, 'eval_pre', { ok: true, scheduled: true, day });
+    const evalRes = await runScheduledTaskForUser(sub, 'evaluate_alerts', { isScheduledTick: true });
+    const evalOk = Boolean(evalRes?.ok);
+    const evalFatal = !evalOk && /\b(401|403|unauth|invalid token|not configured)\b/i.test(evalRes?.error || '');
+    store.recordScheduleRun(sub, 'eval_pre', { ok: evalOk, scheduled: true, day, ...(evalFatal ? { fatal: true } : {}) });
   }
   if (isWeekday && config.evaluateAlerts && isDueWithinWindow(hhmm, config.postCloseTime) && !ranToday('eval_post')) {
-    await runScheduledTaskForUser(sub, 'evaluate_alerts', { isScheduledTick: true });
-    store.recordScheduleRun(sub, 'eval_post', { ok: true, scheduled: true, day });
+    const evalRes = await runScheduledTaskForUser(sub, 'evaluate_alerts', { isScheduledTick: true });
+    const evalOk = Boolean(evalRes?.ok);
+    const evalFatal = !evalOk && /\b(401|403|unauth|invalid token|not configured)\b/i.test(evalRes?.error || '');
+    store.recordScheduleRun(sub, 'eval_post', { ok: evalOk, scheduled: true, day, ...(evalFatal ? { fatal: true } : {}) });
   }
   if (isWeekday && config.preMarketDigest && isDueWithinWindow(hhmm, config.preMarketTime) && !ranToday('pre_market')) {
     await runScheduledTaskForUser(sub, 'pre_market', { isScheduledTick: true });

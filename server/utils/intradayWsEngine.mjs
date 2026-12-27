@@ -11,8 +11,10 @@ import { optNum } from '../../src/utils/safePrimitives.js';
 const FLUSH_INTERVAL_MS = 10_000;
 const MIN_UNIX_SEC = 946_684_800;
 const MAX_UNIX_SEC = 4_102_444_800;
+const MAX_TRACKED_SYMS = 100;
+const MAX_COMPLETED_BARS_PER_SYM = 50;
 
-const barStateBySym = new Map(); // sym -> { bar, day, lastCumVol, prevClose, name, sector, dirty }
+const barStateBySym = new Map(); // sym -> { bar, completedBars, day, lastCumVol, prevClose, name, sector, dirty }
 const flushListeners = new Set();
 let flushTimer = null;
 let lastFlushedAt = null;
@@ -43,6 +45,7 @@ function resolveTickSec(tick, nowMs) {
 function seedFromDbIfNeeded(sym, fallbackMeta = null) {
   let st = barStateBySym.get(sym);
   if (st) return st;
+  if (barStateBySym.size >= MAX_TRACKED_SYMS) return null;
   let dbRow = null;
   try {
     dbRow = typeof store.getIntradayCandleRow === 'function' ? store.getIntradayCandleRow(sym) : null;
@@ -50,6 +53,7 @@ function seedFromDbIfNeeded(sym, fallbackMeta = null) {
   const lastCandle = dbRow?.candles?.length ? dbRow.candles[dbRow.candles.length - 1] : null;
   st = {
     bar: lastCandle ? { ...lastCandle } : null,
+    completedBars: [],
     day: lastCandle?.istDate || '',
     lastCumVol: null,
     prevClose: optNum(dbRow?.prevClose) ?? optNum(fallbackMeta?.close) ?? 0,
@@ -72,14 +76,18 @@ function scheduleFlush() {
 
 /**
  * Ingest a batch of live Kite WebSocket ticks into exact NSE 5-minute OHLCV buckets (`09:15–15:25 IST`).
+ * - Fail-closed when `allowedNiftySyms` is provided as an empty Set so non-Nifty-50 user stocks never leak into shared candles.
  * - Updates the single forming 5m candle in place (zero interim partial bars).
+ * - Preserves completed prior 5m bars across bucket rollovers so the final seconds of a bar are never lost.
+ * - Ignores stale/out-of-order ticks BEFORE mutating cumulative volume or prevClose.
  * - Folds `15:30:00–15:30:59` closing-bell ticks into the final `15:25` candle.
- * - Computes incremental per-5m-candle volume deltas from Kite's cumulative session volume.
- * - Attaches authoritative `bar` onto each matching Nifty 50 tick object for SSE broadcast.
  */
 export function ingestKiteTickBatch(tickItems, { allowedNiftySyms = null, nowMs = Date.now(), persist = true } = {}) {
   if (!Array.isArray(tickItems) || !tickItems.length) return { updated: 0, rolledOver: false };
-  const hasFilter = allowedNiftySyms && typeof allowedNiftySyms.has === 'function' && allowedNiftySyms.size > 0;
+  const filterProvided = allowedNiftySyms != null && typeof allowedNiftySyms.has === 'function';
+  if (filterProvided && allowedNiftySyms.size === 0) {
+    return { updated: 0, rolledOver: false };
+  }
   let updated = 0;
   let rolledOver = false;
 
@@ -87,7 +95,7 @@ export function ingestKiteTickBatch(tickItems, { allowedNiftySyms = null, nowMs 
     const tick = tickItems[i];
     if (!tick || typeof tick !== 'object') continue;
     const sym = String(tick.sym || '').trim().toUpperCase().replace(/\.(?:IN|NS|BO)$/i, '');
-    if (!sym || (hasFilter && !allowedNiftySyms.has(sym))) continue;
+    if (!sym || (filterProvided && !allowedNiftySyms.has(sym))) continue;
     const ltp = optNum(tick.ltp);
     if (ltp == null || ltp <= 0) continue;
 
@@ -104,8 +112,16 @@ export function ingestKiteTickBatch(tickItems, { allowedNiftySyms = null, nowMs 
     if (parts.istTime < INTRADAY_FIRST_BAR_HHMM || parts.istTime > INTRADAY_LAST_BAR_HHMM) continue;
 
     const st = seedFromDbIfNeeded(sym, tick);
+    if (!st) continue;
+
+    // Ignore stale/out-of-order ticks BEFORE mutating prevClose or cumulative volume state
+    if (st.bar && bucketTs < st.bar.ts) {
+      continue;
+    }
+
     const tickClose = optNum(tick.close);
-    if (tickClose != null && tickClose > 0 && st.prevClose <= 0) {
+    const isNewDay = Boolean(st.day && st.day !== parts.istDate);
+    if (tickClose != null && tickClose > 0 && (st.prevClose <= 0 || isNewDay)) {
       st.prevClose = tickClose;
     }
 
@@ -113,7 +129,7 @@ export function ingestKiteTickBatch(tickItems, { allowedNiftySyms = null, nowMs 
     const cumVol = optNum(tick.volume);
     let volDelta = 0;
     if (cumVol != null && cumVol >= 0) {
-      if (st.day !== parts.istDate) {
+      if (isNewDay || st.day !== parts.istDate) {
         st.lastCumVol = cumVol;
       } else if (st.lastCumVol == null) {
         // First WS tick observed mid-session: anchor cumulative baseline without attributing full morning volume to this 5m bar
@@ -142,9 +158,6 @@ export function ingestKiteTickBatch(tickItems, { allowedNiftySyms = null, nowMs 
       st.dirty = true;
       updated += 1;
       wsTicksAggregated += 1;
-    } else if (bucketTs < st.bar.ts) {
-      // Stale/out-of-order tick older than active 5m bar: ignore bar mutation
-      continue;
     } else if (bucketTs === st.bar.ts) {
       const nextH = Math.max(st.bar.h, px);
       const nextL = Math.min(st.bar.l, px);
@@ -162,7 +175,13 @@ export function ingestKiteTickBatch(tickItems, { allowedNiftySyms = null, nowMs 
       }
       wsTicksAggregated += 1;
     } else {
-      // New 5-minute bucket rollover (e.g., 10:05 -> 10:10): start fresh bar cleanly
+      // Preserve dirty completed bar before rolling over to the new 5m bucket
+      if (st.dirty && st.bar) {
+        st.completedBars.push({ ...st.bar });
+        if (st.completedBars.length > MAX_COMPLETED_BARS_PER_SYM) {
+          st.completedBars.splice(0, st.completedBars.length - MAX_COMPLETED_BARS_PER_SYM);
+        }
+      }
       st.bar = {
         ts: bucketTs,
         istDate: parts.istDate,
@@ -195,6 +214,47 @@ export function ingestKiteTickBatch(tickItems, { allowedNiftySyms = null, nowMs 
 }
 
 /**
+ * Reconcile in-memory WebSocket forming bars against authoritative REST 5m candles
+ * after a 15-minute reconciliation pull so incomplete mid-bar WS state never overwrites REST OHLCV.
+ */
+export function reconcileIntradayWsFromRest(rows) {
+  if (!Array.isArray(rows) || !rows.length || !barStateBySym.size) return;
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (!row || !row.sym || !Array.isArray(row.candles) || !row.candles.length) continue;
+    const sym = String(row.sym).trim().toUpperCase().replace(/\.(?:IN|NS|BO)$/i, '');
+    const st = barStateBySym.get(sym);
+    if (!st) continue;
+    const restLast = row.candles[row.candles.length - 1];
+    if (!restLast || !Number.isFinite(restLast.ts)) continue;
+
+    if (optNum(row.prevClose) > 0) st.prevClose = optNum(row.prevClose);
+    if (row.name) st.name = row.name;
+    if (row.sector) st.sector = row.sector;
+
+    // Drop queued completed bars superseded by authoritative REST candles
+    if (st.completedBars.length) {
+      st.completedBars = st.completedBars.filter((b) => b.ts > restLast.ts);
+    }
+
+    if (!st.bar || restLast.ts > st.bar.ts) {
+      st.bar = { ...restLast };
+      st.day = restLast.istDate || st.day;
+      st.dirty = false;
+    } else if (restLast.ts === st.bar.ts) {
+      st.bar = {
+        ...st.bar,
+        o: optNum(restLast.o) > 0 ? restLast.o : st.bar.o,
+        h: Math.max(optNum(restLast.h) || 0, optNum(st.bar.h) || 0) || st.bar.h,
+        l: Math.min(optNum(restLast.l) || Infinity, optNum(st.bar.l) || Infinity),
+        v: Math.max(optNum(restLast.v) || 0, optNum(st.bar.v) || 0),
+      };
+      if (!Number.isFinite(st.bar.l) || st.bar.l <= 0) st.bar.l = restLast.l || st.bar.c;
+    }
+  }
+}
+
+/**
  * Flush dirty live WebSocket 5-minute candles into SQLite `intraday_candles` and invalidate eval caches.
  */
 export function flushIntradayWsBarsNow() {
@@ -203,15 +263,21 @@ export function flushIntradayWsBarsNow() {
     flushTimer = null;
   }
   const batch = [];
+  const snapshotForRetry = [];
   for (const [sym, st] of barStateBySym.entries()) {
-    if (!st.dirty || !st.bar) continue;
-    st.dirty = false;
+    const pendingCompleted = st.completedBars.length ? st.completedBars.splice(0, st.completedBars.length) : [];
+    const hasCurrentDirty = Boolean(st.dirty && st.bar);
+    if (!pendingCompleted.length && !hasCurrentDirty) continue;
+    if (hasCurrentDirty) st.dirty = false;
+    const candles = [...pendingCompleted, ...(hasCurrentDirty ? [{ ...st.bar }] : [])];
+    const latestBar = candles[candles.length - 1];
+    snapshotForRetry.push({ sym, pendingCompleted, hadCurrentDirty: hasCurrentDirty });
     batch.push({
       sym,
       name: st.name,
       sector: st.sector,
-      candles: [{ ...st.bar }],
-      ltp: st.bar.c,
+      candles,
+      ltp: latestBar.c,
       prevClose: st.prevClose || 0,
     });
   }
@@ -230,10 +296,14 @@ export function flushIntradayWsBarsNow() {
     notifyFlushed();
     return { flushed: batch.length };
   } catch (err) {
-    // Re-mark dirty so next flush retries
-    for (const item of batch) {
-      const st = barStateBySym.get(item.sym);
-      if (st) st.dirty = true;
+    // Restore queued completed bars + dirty flag so next flush retries without data loss
+    for (const snap of snapshotForRetry) {
+      const st = barStateBySym.get(snap.sym);
+      if (!st) continue;
+      if (snap.pendingCompleted.length) {
+        st.completedBars = [...snap.pendingCompleted, ...st.completedBars].slice(-MAX_COMPLETED_BARS_PER_SYM);
+      }
+      if (snap.hadCurrentDirty) st.dirty = true;
     }
     console.error('[intraday:ws-flush]', err?.message || err);
     return { flushed: 0, error: err?.message || 'flush failed' };

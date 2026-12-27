@@ -453,9 +453,12 @@ def refresh_user_holdings(
     allow_user_propagation=True,
     shared_feeds=None,
     prefer_local_index=None,
+    allow_canonical_writes=True,
 ):
     # Never allow non-admin users or --no-user-propagation runs to mutate shared index tables or enrichment_cache
     if not allow_user_propagation or not _is_admin_sub(conn, sub):
+        write_shared_cache = False
+    if not allow_canonical_writes:
         write_shared_cache = False
     if prefer_local_index is None:
         prefer_local_index = not write_shared_cache
@@ -1060,11 +1063,11 @@ def refresh_user_holdings(
             _propagate_to_index_tables(conn, in_index_sync, us_index_sync, now) if write_shared_cache else (0, 0, [])
         )
         kite_extra_canon = []
-        if not write_shared_cache and is_admin and kite_official_sync:
+        if allow_canonical_writes and not write_shared_cache and is_admin and kite_official_sync:
             k_cnt, kite_extra_canon = _sync_kite_official_to_index(conn, kite_official_sync, now)
             in_idx_synced += k_cnt
 
-        if (fresh_holdings or kite_extra_canon or prop_idx_canon) and (write_shared_cache or is_admin):
+        if allow_canonical_writes and (fresh_holdings or kite_extra_canon or prop_idx_canon) and (write_shared_cache or is_admin):
             canon_by_key = {}
             for rec in _build_canonical_records_for_holdings(
                 conn, fresh_holdings, scoped_keys, holding_kite_used_syms, sc_map, fresh_fx, now, write_shared_cache
@@ -1163,6 +1166,7 @@ def main():
                     allow_user_propagation=not args.no_user_propagation,
                     shared_feeds=shared_feeds,
                     prefer_local_index=not can_write_shared,
+                    allow_canonical_writes=not args.no_shared_cache,
                 )
             print(db.safe_json_dumps({"ok": True, "market": args.market, "results": results}))
         finally:

@@ -1055,10 +1055,11 @@ describe('Static security & UI contract invariants', () => {
     assert.ok(ipoPy.includes('u.scheme == "https"') && ipoPy.includes('not u.username'), 'save_ipos.py must validate applyUrl via urlparse');
     const niftyPy = fs.readFileSync(path.join(ROOT, 'sync_nifty_indices.py'), 'utf8');
     assert.ok(
-      (niftyPy.includes('sess.post(TT_URL,') || niftyPy.includes('.post(TT_URL,')) &&
-        niftyPy.includes('trust_env = False') &&
-        niftyPy.includes('stream=True'),
-      'sync_nifty_indices.py must use a trust_env=False session and bound TickerTape POST response size'
+      niftyPy.includes('isc.request_bounded(') &&
+        niftyPy.includes('TT_URL') &&
+        niftyPy.includes('max_bytes=MAX_CSV_BYTES') &&
+        niftyPy.includes('trust_env = False'),
+      'sync_nifty_indices.py must route TickerTape POST through IP-pinned isc.request_bounded with trust_env=False and bounded size'
     );
   });
 

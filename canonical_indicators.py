@@ -722,9 +722,26 @@ def backfill_canonical_from_db(conn):
                 if dt > user_chart_dates.get(uk, ""):
                     user_chart_dates[uk] = dt
 
-        # Pre-index official Kite 1D holding technicals (>=200 bars) so indexed holdings promote Kite parity onto index_stocks & canonical
+        # Determine admin boundary before promoting holdings onto shared index/canonical tables
+        admin_emails = db.load_admin_emails()
+        all_users_rows = conn.execute("SELECT sub, email FROM users").fetchall()
+        adm_sub_cache = {
+            ur["sub"]: (
+                1 if (ur["sub"] == "admin_local" or (admin_emails and str(ur["email"] or "").strip().lower() in admin_emails)) else 0
+            )
+            for ur in all_users_rows
+        }
+        has_configured_admin = any(adm_sub_cache.values())
+
+        # Pre-index official Kite 1D holding technicals (>=200 bars) from admin accounts only when an admin exists
         kite_in_holdings_tech = {}
         for hr in conn.execute("SELECT sub, sym, market, exch, tech_json FROM holdings").fetchall():
+            hr_sub = hr["sub"]
+            if hr_sub not in adm_sub_cache:
+                adm_sub_cache[hr_sub] = 1 if db.is_admin_sub(conn, hr_sub) else 0
+            is_adm_hr = adm_sub_cache[hr_sub]
+            if has_configured_admin and not is_adm_hr:
+                continue
             hmkt = "US" if (hr["market"] == "US" or str(hr["exch"] or "").upper() in db.US_EXCH) else "IN"
             if hmkt != "IN":
                 continue
@@ -735,13 +752,13 @@ def backfill_canonical_from_db(conn):
             if ht_obj.get("techSource") != "kite" or (ht_obj.get("bars") or 0) < 200:
                 continue
             hrank = (
-                1 if db.is_admin_sub(conn, hr["sub"]) else 0,
+                1 if is_adm_hr else 0,
                 str(ht_obj.get("lastDate") or "").strip()[:10],
                 int(ht_obj.get("bars") or 0),
             )
             prev_k = kite_in_holdings_tech.get(hsym)
             if prev_k is None or hrank > prev_k[0]:
-                kite_in_holdings_tech[hsym] = (hrank, ht_obj, hr["sub"], hr["sym"])
+                kite_in_holdings_tech[hsym] = (hrank, ht_obj, hr_sub, hr["sym"])
 
         idx_chart_cache = {}
         us_idx_chart_cache = {}
@@ -878,15 +895,6 @@ def backfill_canonical_from_db(conn):
 
         # 3. Non-index portfolio holdings — honor admin-only canonical boundary when an admin exists; otherwise pick richest row
         best_non_idx = {}
-        admin_emails = db.load_admin_emails()
-        all_users_rows = conn.execute("SELECT sub, email FROM users").fetchall()
-        adm_sub_cache = {
-            ur["sub"]: (
-                1 if (ur["sub"] == "admin_local" or (admin_emails and str(ur["email"] or "").strip().lower() in admin_emails)) else 0
-            )
-            for ur in all_users_rows
-        }
-        has_configured_admin = any(adm_sub_cache.values())
         for r in conn.execute("SELECT * FROM holdings").fetchall():
             mkt = "US" if (r["market"] == "US" or str(r["exch"] or "").upper() in db.US_EXCH) else "IN"
             sym = normalize_canonical_sym(r["sym"], mkt)
@@ -917,6 +925,9 @@ def backfill_canonical_from_db(conn):
             sb_obj = db._safe_json(r["score_breakdown_json"], {})
             tier = str(r["tier"] or (f_obj or {}).get("tier") or "B")
             is_etf_h = tier == "D" or (isinstance(f_obj, dict) and str(f_obj.get("pe") or "").strip().lower() == "etf")
+            prev_f_src = str(((f_obj.get("_typed") or {}).get("fundSource") if isinstance(f_obj, dict) else "") or "").strip()
+            valid_us_f_srcs = {"nasdaq", "yahoo", "watchlist"}
+            valid_in_f_srcs = {"screener", "tickertape", "yahoo", "watchlist"}
             if mkt == "US":
                 ltp_usd = db._safe_opt_float(r["ltp_usd"])
                 ltp_inr = db._safe_opt_float(r["ltp"])
@@ -924,13 +935,13 @@ def backfill_canonical_from_db(conn):
                 canon_ltp = ltp_usd if ltp_usd else (round(ltp_inr / eff_fx, 4) if ltp_inr else 0.0)
                 canon_close = round((db._safe_opt_float(r["close"]) or ltp_inr or 0.0) / eff_fx, 4)
                 canon_tech = _scale_tech_to_usd(t_obj, eff_fx)
-                f_src = "etf" if is_etf_h else "yahoo"
+                f_src = "etf" if is_etf_h else (prev_f_src if prev_f_src in valid_us_f_srcs else "yahoo")
                 t_src = "yahoo"
             else:
                 canon_ltp = db._safe_opt_float(r["ltp"]) or 0.0
                 canon_close = db._safe_opt_float(r["close"]) or canon_ltp
                 canon_tech = t_obj
-                f_src = "etf" if is_etf_h else "screener"
+                f_src = "etf" if is_etf_h else (prev_f_src if prev_f_src in valid_in_f_srcs else "screener")
                 t_src = "kite" if (t_obj or {}).get("techSource") == "kite" else "bhavcopy"
             non_idx_flags = ((f_obj.get("_typed") or {}).get("flags") or []) if isinstance(f_obj, dict) else []
             non_idx_extra = [

@@ -258,7 +258,7 @@ function parseCookies(req) {
     const idx = part.indexOf('=');
     if (idx <= 0) continue;
     const k = part.slice(0, idx).trim();
-    if (!k) continue;
+    if (!k || Object.hasOwn(out, k)) continue;
     const v = part.slice(idx + 1).trim();
     try {
       out[k] = decodeURIComponent(v);
@@ -338,7 +338,34 @@ function getSessionUser(req) {
     isAdminFlag: Boolean(payload.isAdmin),
     pwv: payload.pwv || '',
     iat: Number.isFinite(payload.iat) ? payload.iat : 0,
+    exp: Number.isFinite(payload.exp) ? payload.exp : 0,
   };
+}
+
+function isSessionStillValid(session, { expectedAdmin = null } = {}) {
+  if (!session || !session.sub) return false;
+  if (!Number.isFinite(session.exp) || Date.now() / 1000 > session.exp) return false;
+  if (session.sub === 'admin_local' || Boolean(session.isAdminFlag)) {
+    if (
+      session.sub !== 'admin_local' ||
+      !ADMIN_PASSWORD_ENABLED ||
+      !Boolean(session.isAdminFlag) ||
+      !safeEqualStr(String(session.pwv || ''), adminPwVersion())
+    ) {
+      return false;
+    }
+  }
+  const revokedAt = store.getUserSessionRevokedAt(session.sub);
+  if (revokedAt > 0 && (!Number.isFinite(session.iat) || session.iat <= revokedAt)) {
+    return false;
+  }
+  const profile = store.readUserProfile(session.sub);
+  if (!profile) return false;
+  if (expectedAdmin !== null) {
+    const liveIsAdmin = isAdminSession({ ...session, profile });
+    if (liveIsAdmin !== Boolean(expectedAdmin)) return false;
+  }
+  return true;
 }
 
 function isAdminSession(session) {
@@ -490,6 +517,7 @@ export {
   isSecureOrigin,
   adminPwVersion,
   getSessionUser,
+  isSessionStillValid,
   isAdminSession,
   verifyScryptHash,
   verifyAdminPassword,

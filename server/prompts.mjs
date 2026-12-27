@@ -1,5 +1,5 @@
 import { getIstDay } from '../db/connection.mjs';
-import { AGY_CSRF_TOKEN, AGY_LS_ADDRESS, AGY_PROJECT_ID, ROOT } from './config.mjs';
+import { AGY_CSRF_TOKEN, AGY_LS_ADDRESS, AGY_PROJECT_ID, ROOT, isUsExchange } from './config.mjs';
 import {
   UNTRUSTED_DATA_GUARD,
   fetchWithTimeout,
@@ -19,28 +19,53 @@ const trackTemp = (tempFiles, p, created) => {
 
 function buildWatchlistPrompt(symbols, userSub, { allocateTemp = isBridgeConfigured(), tempFiles = null } = {}) {
   const safeSub = sanitizeSub(userSub);
-  const list = symbols
-    .map((s) => ({ sym: sanitizeSym(s?.sym), exch: sanitizeExch(s?.exch, 'NSE') }))
-    .filter((s) => s.sym)
-    .map((s) => `${s.exch}:${s.sym}`)
-    .join(', ');
+  if (!safeSub) throw new Error('Invalid userSub');
+  const capped = (Array.isArray(symbols) ? symbols : []).slice(0, 50);
+  const parsedSyms = capped
+    .map((s) => {
+      const rawSym = sanitizeSym(s?.sym);
+      const isUs = /\.US$/i.test(rawSym) || String(s?.market || '').toUpperCase() === 'US' || isUsExchange(s?.exch);
+      const exch = isUs
+        ? (isUsExchange(s?.exch) ? sanitizeExch(s?.exch, 'NASDAQ') : 'NASDAQ')
+        : sanitizeExch(s?.exch, 'NSE');
+      const sym = rawSym.replace(/\.(?:US|IN|NS|BO)$/i, '');
+      return { sym, exch, market: isUs ? 'US' : 'IN' };
+    })
+    .filter((s) => s.sym);
+  const inSyms = parsedSyms.filter((s) => s.market === 'IN');
+  const usSyms = parsedSyms.filter((s) => s.market === 'US');
+  const list = parsedSyms.map((s) => `${s.exch}:${s.sym}`).join(', ');
   const today = getIstDay();
   const yearAgo = getIstDay(new Date(Date.now() - 366 * 86400000));
   const metaTmp = trackTemp(tempFiles, makeTempJsonPath('meridian-wl-meta', { create: allocateTemp }), allocateTemp);
   const fundTmp = trackTemp(tempFiles, makeTempJsonPath('meridian-wl-fund', { create: allocateTemp }), allocateTemp);
   const candlesTmp = trackTemp(tempFiles, makeTempJsonPath('meridian-wl-candles', { create: allocateTemp }), allocateTemp);
-  const cleanupSuffix = symbols.length <= 1 ? `; rm -f "${metaTmp}" "${fundTmp}" "${candlesTmp}"` : '';
+  const cleanupSuffix = parsedSyms.length <= 1 ? `; rm -f "${metaTmp}" "${fundTmp}" "${candlesTmp}"` : '';
+  const fetchSteps = [];
+  if (inSyms.length) {
+    fetchSteps.push(
+      `- For Indian stocks (${inSyms.map((s) => `${s.exch}:${s.sym}`).join(', ')}):`,
+      `  a) Use the "kite" MCP server tool "market" with mode="search", search_mode="get_by_id", id="<EXCH>:<SYM>", include_live_quote=true to get instrument_token, name, last_price, and ohlc.close.`,
+      `  b) Use "kite" MCP "market" with mode="historical", instrument_token=<token>, interval="day", from_date="${yearAgo}", to_date="${today}". Write the OHLCV JSON to "${candlesTmp}" (mode 0600, or pass the MCP tool's saved output file path to --candles-file).`,
+      `  c) Use search_web for current Screener.in / latest FY26-FY27 fundamentals (P/E, P/B, ROE, ROCE, Debt-to-Equity, Dividend Yield, OPM, Promoter Holding, Revenue Growth, PAT Growth, Market Cap, summary, bull, bear) and write JSON to "${fundTmp}" (mode 0600).`,
+    );
+  }
+  if (usSyms.length) {
+    fetchSteps.push(
+      `- For US stocks (${usSyms.map((s) => `${s.exch}:${s.sym}`).join(', ')}):`,
+      `  a) Use the "indmoney" MCP server tools \`get_us_stocks_details\` and \`get_us_stocks_ohlc\` (1-year daily OHLCV, ${yearAgo} to ${today}) to get name, USD prices, and daily candles. Write the OHLCV JSON to "${candlesTmp}" (mode 0600).`,
+      `  b) Use \`get_us_stocks_details\` / search_web for latest SEC / Yahoo TTM fundamentals (P/E, P/B, ROE, Debt-to-Equity, Dividend Yield, OPM, Revenue Growth, PAT Growth, Market Cap, summary, bull, bear) and write JSON to "${fundTmp}" (mode 0600).`,
+    );
+  }
   return [
     `Fetch full fundamental and technical data for these Meridian watchlist stocks: ${list}.`,
     '',
     'For each stock:',
-    `1. Use the "kite" MCP server tool "market" with mode="search", search_mode="get_by_id", id="<EXCH>:<SYM>", include_live_quote=true to get instrument_token, name, last_price, and ohlc.close.`,
-    `2. Use "kite" MCP "market" with mode="historical", instrument_token=<token>, interval="day", from_date="${yearAgo}", to_date="${today}". Write the OHLCV JSON to "${candlesTmp}" (mode 0600, or pass the MCP tool's saved output file path to --candles-file).`,
-    `3. Use search_web to get current Screener.in / latest FY26-FY27 fundamentals: P/E, P/B, ROE, ROCE, Debt-to-Equity, Dividend Yield, OPM, Promoter Holding, Revenue Growth, PAT Growth, Market Cap, plus a 2-sentence summary and 1-sentence bull/bear point. Pick tier A (strong), B (rich/capex/cyclical), C (weak/red flag), or D (ETF). Write the fundamentals JSON object to "${fundTmp}" (mode 0600).`,
-    `4. Write the stock metadata JSON { "sym": "<SYM>", "exch": "<EXCH>", "token": <TOKEN>, "name": "<NAME>", "sector": "<SECTOR>", "tier": "<A|B|C|D>", "ltp": <LTP>, "prevClose": <PREV_CLOSE> } to "${metaTmp}" (mode 0600). Never pass untrusted company names, sectors, or JSON inline as shell arguments.`,
+    ...fetchSteps,
+    `4. Write the stock metadata JSON { "sym": "<SYM>", "market": "<IN|US>", "exch": "<EXCH>", "token": <TOKEN_OR_0>, "name": "<NAME>", "sector": "<SECTOR>", "tier": "<A|B|C|D>", "ltp": <LTP>, "prevClose": <PREV_CLOSE> } to "${metaTmp}" (mode 0600). Never pass untrusted company names, sectors, or JSON inline as shell arguments.`,
     `5. Run:`,
     `   python3 "${ROOT}/save_watchlist_item.py" --user-sub "${safeSub}" --candles-file "${candlesTmp}" --meta-file "${metaTmp}" --fund-json "@${fundTmp}"${cleanupSuffix}`,
-    ...(symbols.length > 1
+    ...(parsedSyms.length > 1
       ? [
           '6. After all stocks finish (even if any command fails), unconditionally delete the temporary files:',
           `   rm -f "${metaTmp}" "${fundTmp}" "${candlesTmp}"`,
@@ -54,6 +79,7 @@ function buildWatchlistPrompt(symbols, userSub, { allocateTemp = isBridgeConfigu
 
 function buildZerodhaSyncPrompt(userSub, userEmail, { allocateTemp = isBridgeConfigured(), tempFiles = null } = {}) {
   const safeSub = sanitizeSub(userSub);
+  if (!safeSub) throw new Error('Invalid userSub');
   const safeEmail = sanitizeEmailLabel(userEmail) || 'current account';
   const metaTmp = trackTemp(tempFiles, makeTempJsonPath('meridian-zerodha-meta', { create: allocateTemp }), allocateTemp);
   const holdingsTmp = trackTemp(tempFiles, makeTempJsonPath('meridian-zerodha-holdings', { create: allocateTemp }), allocateTemp);
@@ -66,8 +92,8 @@ function buildZerodhaSyncPrompt(userSub, userEmail, { allocateTemp = isBridgeCon
     `     python3 "${ROOT}/sync_user_portfolio.py" --user-sub "${safeSub}" --status needs_login --meta-file "${metaTmp}"; rm -f "${metaTmp}" "${holdingsTmp}"`,
     '     and stop with a short note so the user can sign in from the Meridian UI and click retry.',
     '2. Once authenticated, fetch equity holdings using `kite` MCP `portfolio` (`mode="holdings"`) and available cash using `portfolio` (`mode="margins"`).',
-    `3. Write the raw holdings JSON array to "${holdingsTmp}" and write { "user_id": "<KITE_USER_ID>", "user_name": "<KITE_USER_NAME>" } to "${metaTmp}" (both mode 0600; never pass untrusted profile strings inline on the command line), then run:`,
-    `   python3 "${ROOT}/sync_user_portfolio.py" --user-sub "${safeSub}" --status ready --holdings-file "${holdingsTmp}" --meta-file "${metaTmp}" --cash <AVAILABLE_CASH_NUM>; rm -f "${metaTmp}" "${holdingsTmp}"`,
+    `3. Write the raw holdings JSON array to "${holdingsTmp}" and write { "user_id": "<KITE_USER_ID>", "user_name": "<KITE_USER_NAME>", "cash": <AVAILABLE_CASH_NUM> } to "${metaTmp}" (both mode 0600; never pass untrusted profile strings or numeric values inline on the command line), then run:`,
+    `   python3 "${ROOT}/sync_user_portfolio.py" --user-sub "${safeSub}" --status ready --holdings-file "${holdingsTmp}" --meta-file "${metaTmp}"; rm -f "${metaTmp}" "${holdingsTmp}"`,
     `4. If any error occurs, write { "error": "<SHORT_REASON>" } to "${metaTmp}" (mode 0600) and record it with:`,
     `   python3 "${ROOT}/sync_user_portfolio.py" --user-sub "${safeSub}" --status error --meta-file "${metaTmp}"; rm -f "${metaTmp}" "${holdingsTmp}"`,
     '',
@@ -78,6 +104,7 @@ function buildZerodhaSyncPrompt(userSub, userEmail, { allocateTemp = isBridgeCon
 
 function buildIndmoneySyncPrompt(userSub, userEmail, { allocateTemp = isBridgeConfigured(), tempFiles = null } = {}) {
   const safeSub = sanitizeSub(userSub);
+  if (!safeSub) throw new Error('Invalid userSub');
   const safeEmail = sanitizeEmailLabel(userEmail) || 'current account';
   const metaTmp = trackTemp(tempFiles, makeTempJsonPath('meridian-indmoney-meta', { create: allocateTemp }), allocateTemp);
   const holdingsTmp = trackTemp(tempFiles, makeTempJsonPath('meridian-indmoney-holdings', { create: allocateTemp }), allocateTemp);
@@ -101,8 +128,8 @@ function buildIndmoneySyncPrompt(userSub, userEmail, { allocateTemp = isBridgeCo
     '   - Indian stock: { "tradingsymbol": "<SYM>", "exchange": "NSE"|"BSE", "market": "IN", "currency": "INR", "name": "<company>", "isin": "<isin>", "quantity": <num>, "average_price": <inr>, "last_price": <inr>, "close_price": <inr>, "sector": "<sector if known>" }',
     '   - US stock (pass USD prices — sync script converts to INR): { "tradingsymbol": "<TICKER e.g. AAPL>", "exchange": "NASDAQ"|"NYSE"|"US", "market": "US", "currency": "USD", "name": "<company>", "quantity": <fractional num>, "average_price": <usd>, "last_price": <usd>, "close_price": <usd>, "sector": "US Equities" }',
     '   (If INDmoney returns INR-already-converted prices for a US stock, set "currency": "INR", "market": "US", and also include "avg_usd" and "ltp_usd".)',
-    '4. Run:',
-    `   python3 "${ROOT}/sync_user_portfolio.py" --user-sub "${safeSub}" --broker indmoney --label "INDmoney" --method mcp --status ready --holdings-file "${holdingsTmp}" --cash <CASH_INR> --usd-inr <USD_INR_RATE>; rm -f "${metaTmp}" "${holdingsTmp}"`,
+    `4. Write { "cash": <CASH_INR>, "usd_inr": <USD_INR_RATE> } to "${metaTmp}" (mode 0600; never interpolate externally fetched numeric values inline on the shell command line), then run:`,
+    `   python3 "${ROOT}/sync_user_portfolio.py" --user-sub "${safeSub}" --broker indmoney --label "INDmoney" --method mcp --status ready --holdings-file "${holdingsTmp}" --meta-file "${metaTmp}"; rm -f "${metaTmp}" "${holdingsTmp}"`,
     `5. If any other error occurs, write { "error": "<SHORT_REASON>" } to "${metaTmp}" (mode 0600) and record it with:`,
     `   python3 "${ROOT}/sync_user_portfolio.py" --user-sub "${safeSub}" --broker indmoney --status error --meta-file "${metaTmp}"; rm -f "${metaTmp}" "${holdingsTmp}"`,
     '',
@@ -113,6 +140,7 @@ function buildIndmoneySyncPrompt(userSub, userEmail, { allocateTemp = isBridgeCo
 
 function buildGenericBrokerSyncPrompt(meta, userSub, userEmail, { allocateTemp = isBridgeConfigured(), tempFiles = null } = {}) {
   const safeSub = sanitizeSub(userSub);
+  if (!safeSub) throw new Error('Invalid userSub');
   const safeEmail = sanitizeEmailLabel(userEmail) || 'current account';
   const metaTmp = trackTemp(tempFiles, makeTempJsonPath(`meridian-${meta.id}-meta`, { create: allocateTemp }), allocateTemp);
   const holdingsTmp = trackTemp(tempFiles, makeTempJsonPath(`meridian-${meta.id}-holdings`, { create: allocateTemp }), allocateTemp);
@@ -133,8 +161,8 @@ function buildGenericBrokerSyncPrompt(meta, userSub, userEmail, { allocateTemp =
     '     and stop.',
     '2. Extract all equity & ETF holdings with positive quantity (skip mutual funds, F&O positions, FDs, or zero-quantity rows). Read available INR cash/margin balance if available (else 0).',
     `3. Write a JSON array to "${holdingsTmp}" (mode 0600) where each item has: { "tradingsymbol": "<NSE/BSE symbol>", "exchange": "NSE"|"BSE", "market": "IN", "currency": "INR", "name": "<company>", "isin": "<isin if any>", "quantity": <num>, "average_price": <num>, "last_price": <num>, "close_price": <num> }.`,
-    '4. Run:',
-    `   python3 "${ROOT}/sync_user_portfolio.py" --user-sub "${safeSub}" --broker ${meta.id} --label "${meta.label}" --method mcp --status ready --holdings-file "${holdingsTmp}" --cash <CASH_INR>; rm -f "${metaTmp}" "${holdingsTmp}"`,
+    `4. Write { "cash": <CASH_INR> } to "${metaTmp}" (mode 0600; never interpolate externally fetched values inline on the command line), then run:`,
+    `   python3 "${ROOT}/sync_user_portfolio.py" --user-sub "${safeSub}" --broker ${meta.id} --label "${meta.label}" --method mcp --status ready --holdings-file "${holdingsTmp}" --meta-file "${metaTmp}"; rm -f "${metaTmp}" "${holdingsTmp}"`,
     `5. If any other error occurs, write { "error": "<SHORT_REASON>" } to "${metaTmp}" (mode 0600) and record it with:`,
     `   python3 "${ROOT}/sync_user_portfolio.py" --user-sub "${safeSub}" --broker ${meta.id} --label "${meta.label}" --status error --meta-file "${metaTmp}"; rm -f "${metaTmp}" "${holdingsTmp}"`,
     '',
@@ -151,6 +179,7 @@ function buildBrokerSyncPrompt(meta, userSub, userEmail, opts = {}) {
 
 function buildFullRepullPrompt({ brokerMetas, userSub, userEmail, clearCache, clearCorporateActions, watchlistSyms, allocateTemp = isBridgeConfigured(), tempFiles = null }) {
   const safeSub = sanitizeSub(userSub);
+  if (!safeSub) throw new Error('Invalid userSub');
   const safeEmail = sanitizeEmailLabel(userEmail) || 'current account';
   const today = getIstDay();
   const plus90 = getIstDay(new Date(Date.now() + 95 * 86400000));

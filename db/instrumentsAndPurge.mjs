@@ -179,8 +179,9 @@ export function getDataStats(sub) {
 }
 
 export function purgeAllData(sub, opts = {}) {
-  const clearCache = Boolean(opts.clearCache);
-  const clearCorporateActions = Boolean(opts.clearCorporateActions);
+  const allowGlobal = opts.allowGlobal === true;
+  const clearCache = allowGlobal && Boolean(opts.clearCache);
+  const clearCorporateActions = allowGlobal && Boolean(opts.clearCorporateActions);
   const clearWatchlist = Boolean(opts.clearWatchlist);
   const clearState = Boolean(opts.clearState);
   if (!sub || typeof sub !== 'string') {

@@ -352,7 +352,7 @@ CREATE INDEX IF NOT EXISTS idx_market_instruments_market_asof ON market_instrume
 
 CREATE TABLE IF NOT EXISTS trailing_stops (
   id TEXT PRIMARY KEY,
-  sub TEXT NOT NULL,
+  sub TEXT NOT NULL REFERENCES users(sub) ON DELETE CASCADE,
   sym TEXT NOT NULL,
   market TEXT NOT NULL DEFAULT '',
   mode TEXT NOT NULL DEFAULT 'pct',
@@ -389,7 +389,7 @@ CREATE TABLE IF NOT EXISTS intraday_candles (
 
 CREATE TABLE IF NOT EXISTS intraday_trade_book (
   id TEXT PRIMARY KEY,
-  sub TEXT NOT NULL,
+  sub TEXT NOT NULL REFERENCES users(sub) ON DELETE CASCADE,
   trade_date TEXT NOT NULL,
   symbol TEXT NOT NULL,
   strategy_id TEXT NOT NULL,

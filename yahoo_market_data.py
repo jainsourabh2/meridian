@@ -105,6 +105,9 @@ def adjust_unadjusted_splits(candles):
             vol = _sf(b.get("volume"))
             if vol is not None and vol > 0:
                 b["volume"] = round(vol * factor, 2)
+        cur_prev = _sf(cur_bar.get("prev"))
+        if cur_prev is not None and cur_prev > 0 and abs(cur_prev - prev_c) / prev_c <= 0.05:
+            cur_bar["prev"] = round(cur_prev / factor, 4)
     return out
 
 
@@ -115,10 +118,11 @@ def _normalize_yahoo_sym(sym, suffix=""):
         return ""
     y_sym = clean
     if suffix in (".NS", ".BO"):
+        if y_sym.endswith((".NS", ".BO")):
+            y_sym = y_sym[:-3]
         if y_sym.endswith("-BE"):
             y_sym = y_sym[:-3]
-        if not y_sym.endswith(".NS") and not y_sym.endswith(".BO"):
-            y_sym = f"{y_sym}{suffix}"
+        y_sym = f"{y_sym}{suffix}"
     else:
         y_sym = y_sym.replace(".", "-")
     return y_sym
@@ -190,16 +194,20 @@ def create_yahoo_crumb_session(timeout=10):
     return sess, ""
 
 
+ALLOWED_YAHOO_RANGES = frozenset({"1d", "5d", "1mo", "3mo", "6mo", "1y", "2y", "5y", "10y", "ytd", "max"})
+
+
 def fetch_yahoo_candles(sym, suffix="", range_str="1y", timeout=10, sess=None, crumb=""):
     """Fetch split-adjusted daily OHLCV candles and quote metadata from Yahoo Finance v8 chart API."""
     y_sym = _normalize_yahoo_sym(sym, suffix)
-    if not y_sym:
+    safe_range = str(range_str or "1y").strip().lower()
+    if not y_sym or safe_range not in ALLOWED_YAHOO_RANGES:
         return [], {}
     api_sym = quote(y_sym, safe=".")
     crumb_q = f"&crumb={quote(crumb, safe='')}" if crumb else ""
 
     for host in YAHOO_HOSTS:
-        url = f"https://{host}/v8/finance/chart/{api_sym}?range={range_str}&interval=1d&events=splits{crumb_q}"
+        url = f"https://{host}/v8/finance/chart/{api_sym}?range={quote(safe_range, safe='')}&interval=1d&events=splits{crumb_q}"
         raw = None
         for attempt in range(2):
             try:

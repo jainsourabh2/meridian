@@ -1,4 +1,5 @@
 import React, { memo } from 'react';
+import { isTradeTargetMet } from '../utils/intradayConstants';
 import { optNum } from '../utils/safePrimitives';
 
 const IntradayChartStaticLayers = memo(function IntradayChartStaticLayers({
@@ -222,8 +223,9 @@ const IntradayChartStaticLayers = memo(function IntradayChartStaticLayers({
         const exX = hasExitMarker ? geom.xOf(sig.exitRelIdx) : null;
         const exY = hasExitMarker ? Math.max(pad.top + 10, Math.min(pad.top + priceH - 10, geom.yOf(exitPx))) : null;
         const pnlNum = optNum(sig.pnlPct);
-        const isProfit = pnlNum == null ? sig.status === 'TARGET' || sig.status === 'TRAIL' : pnlNum >= 0;
-        const exCol = sig.status === 'TARGET'
+        const targetMet = isTradeTargetMet(sig);
+        const isProfit = pnlNum == null ? targetMet || sig.status === 'TRAIL' : pnlNum >= 0;
+        const exCol = targetMet
           ? '#047857'
           : sig.status === 'TRAIL'
           ? '#0d9488'
@@ -232,7 +234,7 @@ const IntradayChartStaticLayers = memo(function IntradayChartStaticLayers({
           : sig.status === 'REVERSED' || sig.status === 'REVERSAL'
           ? '#d97706'
           : (isProfit ? '#0f766e' : '#b91c1c');
-        const exGlyph = sig.status === 'TARGET'
+        const exGlyph = targetMet
           ? '✓'
           : sig.status === 'STOP'
           ? '✕'
@@ -269,21 +271,24 @@ const IntradayChartStaticLayers = memo(function IntradayChartStaticLayers({
             >
               {isBuy ? 'B' : 'S'}
             </text>
-            {hasExitMarker && exX != null && exY != null && (
-              <g>
-                <circle
-                  cx={exX}
-                  cy={exY}
-                  r="6"
-                  fill={sig.status === 'CLOSED' ? '#1e293b' : exCol}
-                  stroke={sig.status === 'CLOSED' ? (isProfit ? '#10b981' : '#ef4444') : '#ffffff'}
-                  strokeWidth={sig.status === 'CLOSED' ? '1.6' : '1.1'}
-                />
-                <text x={exX} y={exY + 3} textAnchor="middle" fill="#ffffff" fontSize="7.5" fontWeight="800">
-                  {exGlyph}
-                </text>
-              </g>
-            )}
+            {hasExitMarker && exX != null && exY != null && (() => {
+              const isPlainAutoClose = sig.status === 'CLOSED' && !targetMet;
+              return (
+                <g>
+                  <circle
+                    cx={exX}
+                    cy={exY}
+                    r="6"
+                    fill={isPlainAutoClose ? '#1e293b' : exCol}
+                    stroke={isPlainAutoClose ? (isProfit ? '#10b981' : '#ef4444') : '#ffffff'}
+                    strokeWidth={isPlainAutoClose ? '1.6' : '1.1'}
+                  />
+                  <text x={exX} y={exY + 3} textAnchor="middle" fill="#ffffff" fontSize="7.5" fontWeight="800">
+                    {exGlyph}
+                  </text>
+                </g>
+              );
+            })()}
           </g>
         );
       })}

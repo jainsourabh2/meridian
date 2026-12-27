@@ -599,40 +599,44 @@ export function evaluateIntradayStrategy(
         ? (isBuy ? Math.max(pos.stopLoss, pos.trailSl) : Math.min(pos.stopLoss, pos.trailSl))
         : pos.stopLoss;
 
-      // Conservative ordering: Stop-Loss / Trailing Stop ALWAYS checked BEFORE Take-Profit if both fall in bar [l, h]
-      const slHit = isBuy ? b.l <= activeSl : b.h >= activeSl;
-      const tgtHit = isBuy ? b.h >= pos.target : b.l <= pos.target;
+      // Auto-settle any still-open trade at 15:20 IST (10 mins before 15:30 NSE close) at the 15:20 open price
+      // BEFORE evaluating post-15:20 intra-bar high/low so live 15:20 clock auto-settlement and bar replay always agree.
+      if (b.istTime >= MIS_SQUARE_OFF_HHMM) {
+        closeOpenPos(b.o, b, i, 'CLOSED', 'AUTO_SETTLE_1520');
+      } else {
+        // Conservative ordering: Stop-Loss / Trailing Stop ALWAYS checked BEFORE Take-Profit if both fall in bar [l, h]
+        const slHit = isBuy ? b.l <= activeSl : b.h >= activeSl;
+        const tgtHit = isBuy ? b.h >= pos.target : b.l <= pos.target;
 
-      if (slHit) {
-        const fill = isBuy ? Math.min(b.o, activeSl) : Math.max(b.o, activeSl);
-        closeOpenPos(fill, b, i, pos.trailActive ? 'TRAIL' : 'STOP');
-      } else if (tgtHit) {
-        closeOpenPos(pos.target, b, i, 'TARGET');
-      } else if (b.istTime >= MIS_SQUARE_OFF_HHMM) {
-        closeOpenPos(b.c, b, i, 'CLOSED', 'AUTO_SETTLE_1520');
-      } else if (posRp.trailActAtr != null) {
-        const rawBarAtr = ind.atr14[i] ?? ind.atr10[i];
-        const barAtr = rawBarAtr != null && rawBarAtr > 0 ? rawBarAtr : Math.max(b.c * 0.004, 0.05);
-        const actDist = Math.max(posRp.trailActAtr * pos.entryAtr, pos.price * 0.0055);
-        const trailDist = Math.max(posRp.trailDistAtr * barAtr, pos.price * 0.0035);
-        if (isBuy) {
-          if (b.h > pos.peak) pos.peak = b.h;
-          if (pos.peak - pos.price >= actDist) {
-            const rawCand = Math.max(pos.price * 1.001, pos.peak - trailDist);
-            const cand = Math.min(rawCand, b.c);
-            if (cand >= pos.price * 1.001) {
-              pos.trailActive = true;
-              pos.trailSl = pos.trailSl == null ? cand : Math.max(pos.trailSl, cand);
+        if (slHit) {
+          const fill = isBuy ? Math.min(b.o, activeSl) : Math.max(b.o, activeSl);
+          closeOpenPos(fill, b, i, pos.trailActive ? 'TRAIL' : 'STOP');
+        } else if (tgtHit) {
+          closeOpenPos(pos.target, b, i, 'TARGET');
+        } else if (posRp.trailActAtr != null) {
+          const rawBarAtr = ind.atr14[i] ?? ind.atr10[i];
+          const barAtr = rawBarAtr != null && rawBarAtr > 0 ? rawBarAtr : Math.max(b.c * 0.004, 0.05);
+          const actDist = Math.max(posRp.trailActAtr * pos.entryAtr, pos.price * 0.0055);
+          const trailDist = Math.max(posRp.trailDistAtr * barAtr, pos.price * 0.0035);
+          if (isBuy) {
+            if (b.h > pos.peak) pos.peak = b.h;
+            if (pos.peak - pos.price >= actDist) {
+              const rawCand = Math.max(pos.price * 1.001, pos.peak - trailDist);
+              const cand = Math.min(rawCand, b.c);
+              if (cand >= pos.price * 1.001) {
+                pos.trailActive = true;
+                pos.trailSl = pos.trailSl == null ? cand : Math.max(pos.trailSl, cand);
+              }
             }
-          }
-        } else {
-          if (b.l < pos.peak) pos.peak = b.l;
-          if (pos.price - pos.peak >= actDist) {
-            const rawCand = Math.min(pos.price * 0.999, pos.peak + trailDist);
-            const cand = Math.max(rawCand, b.c);
-            if (cand <= pos.price * 0.999) {
-              pos.trailActive = true;
-              pos.trailSl = pos.trailSl == null ? cand : Math.min(pos.trailSl, cand);
+          } else {
+            if (b.l < pos.peak) pos.peak = b.l;
+            if (pos.price - pos.peak >= actDist) {
+              const rawCand = Math.min(pos.price * 0.999, pos.peak + trailDist);
+              const cand = Math.max(rawCand, b.c);
+              if (cand <= pos.price * 0.999) {
+                pos.trailActive = true;
+                pos.trailSl = pos.trailSl == null ? cand : Math.min(pos.trailSl, cand);
+              }
             }
           }
         }

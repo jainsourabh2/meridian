@@ -27,28 +27,37 @@ def _is_admin_sub(conn, sub):
     return db.is_admin_sub(conn, sub)
 
 
+def _clean_fund_scalar(val, max_len=600):
+    if val is None or isinstance(val, (dict, list, bool)):
+        return None
+    s = re.sub(r"[\x00-\x1f\x7f]+", " ", str(val)).strip()
+    return s[:max_len] if s else None
+
+
 def _normalize_fund_dict(fund, name, tier):
     if not isinstance(fund, dict):
-        fund = {}
+        src = {}
     else:
-        fund = dict(fund)
-    if not str(fund.get("name") or "").strip():
-        fund["name"] = name
-    if not str(fund.get("tier") or "").strip():
-        fund["tier"] = tier
+        src = fund
+    out = {
+        "name": _clean_fund_scalar(src.get("name"), 160) or name,
+        "tier": _clean_fund_scalar(src.get("tier"), 8) or tier,
+    }
     for k in FUND_KEYS:
-        val = fund.get(k)
-        if val is None or (isinstance(val, str) and not val.strip()):
-            fund[k] = "N/A"
-    return fund
+        cleaned = _clean_fund_scalar(src.get(k), 600 if k in ("summary", "bull", "bear") else 80)
+        out[k] = cleaned if cleaned is not None else "N/A"
+    return out
 
 
-def load_fund_json(raw_arg, name, tier):
-    """Parse fundamentals JSON string or @file path with bounded byte size, no-symlink open, and default fields."""
+def load_fund_json(raw_arg, name, tier, allow_file_ref=False):
+    """Parse fundamentals JSON string or CLI @file path with bounded byte size, no-symlink open, and scalar validation."""
+    is_file_ref = isinstance(raw_arg, str) and raw_arg.startswith("@")
     try:
         if isinstance(raw_arg, dict):
             fund = raw_arg
-        elif isinstance(raw_arg, str) and raw_arg.startswith("@"):
+        elif is_file_ref:
+            if not allow_file_ref:
+                raise ValueError("File reference (@path) is only allowed via --fund-json CLI argument.")
             raw_bytes = read_regular_bytes_nofollow(raw_arg[1:], MAX_JSON_BYTES)
             fund = json.loads(raw_bytes.decode(encoding="utf-8"))
         elif isinstance(raw_arg, str) and raw_arg.strip():
@@ -57,7 +66,11 @@ def load_fund_json(raw_arg, name, tier):
             fund = json.loads(raw_arg)
         else:
             fund = {}
-    except (ValueError, TypeError, OSError):
+        if not isinstance(fund, dict):
+            raise ValueError("Fund JSON must decode to a JSON object.")
+    except (ValueError, TypeError, OSError) as exc:
+        if is_file_ref:
+            raise SystemExit(f"Invalid --fund-json file: {exc}") from exc
         fund = {}
     return _normalize_fund_dict(fund, name, tier)
 
@@ -322,6 +335,7 @@ def main():
         raise SystemExit("Either --user-sub or --data-dir (pointing to a user folder) is required.")
 
     raw_fund_src = args.fund_json
+    from_cli_fund = bool(raw_fund_src)
     if not raw_fund_src:
         if meta.get("fundamentals") is not None:
             raw_fund_src = meta.get("fundamentals")
@@ -329,15 +343,16 @@ def main():
             raw_fund_src = meta.get("fund")
         elif not args.meta_file:
             raise SystemExit("--fund-json is required.")
-    fund = load_fund_json(raw_fund_src, name_val, tier_val)
+    fund = load_fund_json(raw_fund_src, name_val, tier_val, allow_file_ref=from_cli_fund)
 
-    candles_path = args.candles_file or str(meta.get("candlesFile") or meta.get("candles_file") or "").strip()
+    # Never read arbitrary filesystem paths embedded in untrusted --meta-file JSON
+    candles_path = args.candles_file
     if candles_path:
         candles = load_candles_file(candles_path)
     elif isinstance(meta.get("candles"), list):
         candles = metrics.clean_candles(meta.get("candles"))
     else:
-        raise SystemExit("--candles-file (or candlesFile/candles in --meta-file) is required.")
+        raise SystemExit("--candles-file (or inline candles array in --meta-file) is required.")
 
     exch = exch_pre
     is_us = exch in db.US_EXCH

@@ -30,6 +30,7 @@ export function useKiteStream({ authenticated = false, marketStatus = null, sess
   const manualOffDayRef = useRef('');
   const autoActivatedRef = useRef(false);
   const prevWsAutoWindowRef = useRef(null);
+  const prevMarketDayRef = useRef('');
   const onToastRef = useRef(onToast);
   onToastRef.current = onToast;
   const statusSeqRef = useRef(0);
@@ -48,6 +49,7 @@ export function useKiteStream({ authenticated = false, marketStatus = null, sess
       manualOffDayRef.current = '';
       autoActivatedRef.current = false;
       prevWsAutoWindowRef.current = null;
+      prevMarketDayRef.current = '';
     },
   });
 
@@ -97,15 +99,27 @@ export function useKiteStream({ authenticated = false, marketStatus = null, sess
   }, [authenticated, refreshKiteStatus]);
 
   // Automatically enable Kite WebSocket when NSE pre-market begins (09:00 IST) through 15:35 IST close buffer,
-  // and cleanly disconnect auto-started sessions after 15:35 IST so idle tabs re-arm for the next morning.
+  // and cleanly reset prior-day error/auto state across session boundaries so next morning 09:00 IST always re-arms.
   useEffect(() => {
     if (!authenticated) return;
     const prevWin = prevWsAutoWindowRef.current;
+    const prevDay = prevMarketDayRef.current;
     prevWsAutoWindowRef.current = wsAutoWindow;
+    if (marketDayIst) prevMarketDayRef.current = marketDayIst;
+
+    // Clear stale error/auto latch whenever a new IST trading day starts
+    const isNewDay = Boolean(marketDayIst && prevDay && prevDay !== marketDayIst);
+    if (isNewDay) {
+      autoActivatedRef.current = false;
+      if (streamStateRef.current === 'error') {
+        streamStateRef.current = EMPTY_STREAM.state;
+        setStreamStatus(EMPTY_STREAM);
+      }
+    }
 
     if (wsAutoWindow) {
-      if (prevWin === false && !kiteSessionActive) {
-        // Tab stayed open across 09:00 IST pre-market start — re-check if Kite session was activated elsewhere
+      if ((prevWin === false || isNewDay) && !kiteSessionActive) {
+        // Tab stayed open or woke across 09:00 IST / new trading day — re-check if Kite session was activated elsewhere
         refreshKiteStatus();
         return;
       }
@@ -125,11 +139,17 @@ export function useKiteStream({ authenticated = false, marketStatus = null, sess
       return;
     }
 
-    if (prevWin === true && liveEnabledRef.current && autoActivatedRef.current) {
+    if (prevWin === true) {
+      const wasAutoLive = liveEnabledRef.current && autoActivatedRef.current;
       autoActivatedRef.current = false;
-      setLiveEnabled(false);
-      setLiveTicks({});
-      setStreamStatus(EMPTY_STREAM);
+      if (wasAutoLive) {
+        setLiveEnabled(false);
+        setLiveTicks({});
+        setStreamStatus(EMPTY_STREAM);
+      } else if (streamStateRef.current === 'error') {
+        streamStateRef.current = EMPTY_STREAM.state;
+        setStreamStatus(EMPTY_STREAM);
+      }
     }
   }, [authenticated, kiteSessionActive, wsAutoWindow, marketDayIst, marketState, refreshKiteStatus]);
 

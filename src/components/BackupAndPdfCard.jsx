@@ -75,9 +75,12 @@ export default function BackupAndPdfCard({ portfolio, user, onRestored, onToast 
   };
 
   const handlePdfReport = () => {
+    const privacyOn = typeof document !== 'undefined' && document.documentElement?.dataset?.privacy === 'true';
+    const maskAmt = (s) => (privacyOn ? '••••' : s);
     const summ = portfolio?.summary || {};
     const holdings = [...(portfolio?.holdings || [])].sort((a, b) => (b.cur || 0) - (a.cur || 0));
     const sectors = portfolio?.sectors || [];
+    const userLabel = privacyOn ? 'Private Account' : `${user?.name || ''} (${user?.email || ''})`;
     const html = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; object-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none';"><title>Meridian Portfolio Report</title>
       <style>
         body{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;color:#0f172a;margin:28px;font-size:12px}
@@ -91,38 +94,50 @@ export default function BackupAndPdfCard({ portfolio, user, onRestored, onToast 
         @media print{body{margin:12px}}
       </style></head><body>
       <h1>Meridian Portfolio Report</h1>
-      <div class="muted">${esc(user?.name || '')} (${esc(user?.email || '')}) · As of ${esc(portfolio?.asOf || new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10))}</div>
+      <div class="muted">${esc(userLabel)} · As of ${esc(portfolio?.asOf || new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10))}${privacyOn ? ' · Privacy Mode (amounts masked)' : ''}</div>
       <div class="kpis">
-        <div class="kpi"><span class="muted">Invested</span><strong>${esc(fmtLakh(summ.invested))}</strong></div>
-        <div class="kpi"><span class="muted">Current value</span><strong>${esc(fmtLakh(summ.current))}</strong></div>
-        <div class="kpi"><span class="muted">Unrealized P&amp;L</span><strong class="${(summ.pnl || 0) >= 0 ? 'pos' : 'neg'}">${esc(fmtLakh(summ.pnl, true))} (${esc(fmtPct(summ.pnlPct))})</strong></div>
+        <div class="kpi"><span class="muted">Invested</span><strong>${esc(maskAmt(fmtLakh(summ.invested)))}</strong></div>
+        <div class="kpi"><span class="muted">Current value</span><strong>${esc(maskAmt(fmtLakh(summ.current)))}</strong></div>
+        <div class="kpi"><span class="muted">Unrealized P&amp;L</span><strong class="${(summ.pnl || 0) >= 0 ? 'pos' : 'neg'}">${esc(maskAmt(fmtLakh(summ.pnl, true)))} (${esc(fmtPct(summ.pnlPct))})</strong></div>
         <div class="kpi"><span class="muted">Holdings</span><strong>${esc(summ.count || 0)} (${esc(summ.winnersCount || 0)} up / ${esc(summ.losersCount || 0)} down)</strong></div>
       </div>
       <h3>Top sectors</h3>
       <table><thead><tr><th>Sector</th><th class="r">Count</th><th class="r">Value</th><th class="r">Weight</th><th class="r">Return</th></tr></thead><tbody>
-        ${sectors.slice(0, 12).map((s) => `<tr><td>${esc(s.sector)}</td><td class="r">${esc(s.count)}</td><td class="r">${esc(fmtLakh(s.cur))}</td><td class="r">${esc(s.wt != null && s.wt !== '' && typeof s.wt !== 'boolean' && Number.isFinite(Number(s.wt)) ? Number(s.wt).toFixed(1) : '0.0')}%</td><td class="r ${(s.retPct || 0) >= 0 ? 'pos' : 'neg'}">${esc(fmtPct(s.retPct))}</td></tr>`).join('')}
+        ${sectors.slice(0, 12).map((s) => `<tr><td>${esc(s.sector)}</td><td class="r">${esc(s.count)}</td><td class="r">${esc(maskAmt(fmtLakh(s.cur)))}</td><td class="r">${esc(s.wt != null && s.wt !== '' && typeof s.wt !== 'boolean' && Number.isFinite(Number(s.wt)) ? Number(s.wt).toFixed(1) : '0.0')}%</td><td class="r ${(s.retPct || 0) >= 0 ? 'pos' : 'neg'}">${esc(fmtPct(s.retPct))}</td></tr>`).join('')}
       </tbody></table>
       <h3 style="margin-top:18px">Top 30 holdings by value</h3>
       <table><thead><tr><th>Stock</th><th>Market</th><th class="r">Qty</th><th class="r">Avg</th><th class="r">LTP</th><th class="r">Current</th><th class="r">P&amp;L %</th><th>Signal</th></tr></thead><tbody>
-        ${holdings.slice(0, 30).map((h) => `<tr><td><strong>${esc(h.sym)}</strong></td><td>${esc(isUsHolding(h) ? 'US' : 'IN')}</td><td class="r">${esc(h.qty)}</td><td class="r">${esc(fmtPrice(h.avg))}</td><td class="r">${esc(fmtPrice(h.ltp))}</td><td class="r">${esc(fmtInr(h.cur))}</td><td class="r ${(h.pnlPct || 0) >= 0 ? 'pos' : 'neg'}">${esc(fmtPct(h.pnlPct))}</td><td>${esc(h.signal || '-')}</td></tr>`).join('')}
+        ${holdings.slice(0, 30).map((h) => `<tr><td><strong>${esc(h.sym)}</strong></td><td>${esc(isUsHolding(h) ? 'US' : 'IN')}</td><td class="r">${esc(maskAmt(h.qty))}</td><td class="r">${esc(fmtPrice(h.avg))}</td><td class="r">${esc(fmtPrice(h.ltp))}</td><td class="r">${esc(maskAmt(fmtInr(h.cur)))}</td><td class="r ${(h.pnlPct || 0) >= 0 ? 'pos' : 'neg'}">${esc(fmtPct(h.pnlPct))}</td><td>${esc(h.signal || '-')}</td></tr>`).join('')}
       </tbody></table>
       <p class="muted" style="margin-top:16px">For personal analytics and educational use only, not SEBI-registered investment advice.</p>
       </body></html>`;
-    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const w = window.open(url, '_blank');
-    if (w) {
-      w.opener = null;
-      const fallbackRevoke = setTimeout(() => URL.revokeObjectURL(url), 120_000);
-      w.addEventListener('load', () => {
-        try { w.print(); } catch {}
-        clearTimeout(fallbackRevoke);
-        setTimeout(() => URL.revokeObjectURL(url), 60_000);
-      });
-    } else {
-      URL.revokeObjectURL(url);
-      onToast?.('Allow pop-ups to open the printable PDF report');
-    }
+    // Print via an isolated sandboxed iframe (no blob: URL lifetime, no window.opener exposure, no load-event race)
+    const iframe = document.createElement('iframe');
+    iframe.setAttribute('sandbox', 'allow-modals allow-same-origin');
+    iframe.setAttribute('aria-hidden', 'true');
+    iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;';
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      try { iframe.remove(); } catch {}
+    };
+    const triggerPrint = () => {
+      try {
+        const w = iframe.contentWindow;
+        if (!w) { cleanup(); return; }
+        w.addEventListener('afterprint', cleanup, { once: true });
+        w.focus();
+        w.print();
+      } catch {
+        onToast?.('Could not open print dialog for PDF report');
+      } finally {
+        setTimeout(cleanup, 60_000);
+      }
+    };
+    iframe.addEventListener('load', triggerPrint, { once: true });
+    iframe.srcdoc = html;
+    document.body.appendChild(iframe);
   };
 
   return (

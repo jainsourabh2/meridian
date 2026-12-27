@@ -8,17 +8,18 @@ import { deriveLosersFromPortfolio } from './useWorkspaceData';
  * and symbol lookup maps so every downstream view (including StockDrawer & modals)
  * reads consistent live prices.
  */
-export function useLivePortfolioOverlay({ portfolio, losers, liveStreamEnabled, liveTicks }) {
+export function useLivePortfolioOverlay({ portfolio, losers, liveStreamEnabled, liveStreamStatus, liveTicks }) {
+  const wsConnected = Boolean(liveStreamEnabled && (!liveStreamStatus || liveStreamStatus.state === 'connected'));
   const livePortfolio = useMemo(
-    () => (liveStreamEnabled ? applyLiveTicksToPortfolio(portfolio, liveTicks) : portfolio),
-    [portfolio, liveStreamEnabled, liveTicks]
+    () => (wsConnected ? applyLiveTicksToPortfolio(portfolio, liveTicks) : portfolio),
+    [portfolio, wsConnected, liveTicks]
   );
 
   const liveLosers = useMemo(
-    () => (liveStreamEnabled && livePortfolio && livePortfolio !== portfolio
+    () => (wsConnected && livePortfolio && livePortfolio !== portfolio
       ? deriveLosersFromPortfolio(livePortfolio)
       : losers),
-    [liveStreamEnabled, livePortfolio, portfolio, losers]
+    [wsConnected, livePortfolio, portfolio, losers]
   );
 
   const holdingsMap = useMemo(() => {

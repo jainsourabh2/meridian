@@ -13,6 +13,7 @@ import {
   checkRateLimit,
   ensurePrivateTempDir,
   isAdminSession,
+  isSessionStillValid,
   makeTempJsonPath,
   patternsCache,
   readBody,
@@ -403,7 +404,11 @@ export async function handleBrokerRoutes(req, res, url, { session, sub }) {
           res.end(JSON.stringify({ ok: false, error: 'Too many live stream connection attempts. Please wait a minute.' }));
           return true;
         }
-        attachKiteSseClient(req, res, sub, { isAdmin: isAdminSession(session) });
+        const isAdmin = isAdminSession(session);
+        attachKiteSseClient(req, res, sub, {
+          isAdmin,
+          validateSession: () => isSessionStillValid(session, { expectedAdmin: isAdmin }),
+        });
         return true;
       }
 

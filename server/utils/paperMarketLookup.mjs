@@ -9,6 +9,7 @@ const ACTIONABLE_SIGNALS = new Set(['Strong Buy', 'Buy', 'Sell', 'Strong Sell'])
  * Nifty 500, and US index caches for paper-trade valuation and checkpoint scoring.
  */
 export function buildMarketSnapshotLookup(sub, port, fxRate) {
+  const safeFx = optNum(fxRate) > 0 ? optNum(fxRate) : 86;
   const wl = store.getWatchlist(sub);
   const snapMap = new Map();
   const chartCache = new Map();
@@ -19,7 +20,7 @@ export function buildMarketSnapshotLookup(sub, port, fxRate) {
     const rawInr = optNum(item?.ltp);
     if (isUs) {
       if (rawUsd != null && rawUsd > 0) return rawUsd;
-      return rawInr != null && rawInr > 0 ? rawInr / fxRate : 0;
+      return rawInr != null && rawInr > 0 ? rawInr / safeFx : 0;
     }
     return rawInr != null && rawInr > 0 ? rawInr : 0;
   };
@@ -27,7 +28,7 @@ export function buildMarketSnapshotLookup(sub, port, fxRate) {
   const toNativeLevel = (val, isUs) => {
     const n = optNum(val);
     if (n == null || n <= 0) return null;
-    return Number((isUs ? n / fxRate : n).toFixed(2));
+    return Number((isUs ? n / safeFx : n).toFixed(2));
   };
 
   const indexItem = (item, overwrite) => {
@@ -54,7 +55,9 @@ export function buildMarketSnapshotLookup(sub, port, fxRate) {
   };
 
   for (const h of port?.holdings || []) indexItem(h, true);
-  for (const w of wl?.items || []) indexItem(w, false);
+  for (const w of wl?.items || []) {
+    if (w && w.status === 'ready') indexItem(w, false);
+  }
 
   const canonKey = (sym, market) => {
     const raw = String(sym || '').trim().toUpperCase();
@@ -104,7 +107,23 @@ export function buildMarketSnapshotLookup(sub, port, fxRate) {
           wlItems: wl?.items || [],
         });
         if (Array.isArray(userSeries) && userSeries.length) {
-          out = { series: userSeries, seriesPriceDivisor: fxRate };
+          let lastClose = 0;
+          for (let i = userSeries.length - 1; i >= 0; i -= 1) {
+            const c = optNum(userSeries[i]?.[1]);
+            if (c != null && c > 0) { lastClose = c; break; }
+          }
+          const matchedItem = (port?.holdings || []).find((h) => {
+            if (!isUsHolding(h)) return false;
+            return String(h.sym || '').trim().toUpperCase().replace(/\.US$/i, '') === bare;
+          }) || (wl?.items || []).find((w) => {
+            if (!w || w.status !== 'ready' || !isUsHolding(w)) return false;
+            return String(w.sym || '').trim().toUpperCase().replace(/\.US$/i, '') === bare;
+          });
+          const ltpUsdNum = optNum(matchedItem?.ltpUsd);
+          const ltpInrNum = optNum(matchedItem?.ltp);
+          const looksUsd = ltpUsdNum > 0 && ltpInrNum > 0 && lastClose > 0 &&
+            Math.abs(lastClose - ltpUsdNum) < Math.abs(lastClose - ltpInrNum);
+          out = { series: userSeries, seriesPriceDivisor: looksUsd ? 1 : safeFx };
         }
       }
     } else {
@@ -179,6 +198,7 @@ function appendIndexCandidates(rows, { market, source, buyLimit, sellLimit, pric
 }
 
 export function buildSignalCandidates(port, fxRate) {
+  const safeFx = optNum(fxRate) > 0 ? optNum(fxRate) : 86;
   const seen = new Set();
   const candidates = [];
 
@@ -199,7 +219,7 @@ export function buildSignalCandidates(port, fxRate) {
     const rawUsd = optNum(h.ltpUsd);
     const rawInr = optNum(h.ltp);
     const px = isUs
-      ? (rawUsd != null && rawUsd > 0 ? rawUsd : (rawInr != null && rawInr > 0 ? rawInr / fxRate : 0))
+      ? (rawUsd != null && rawUsd > 0 ? rawUsd : (rawInr != null && rawInr > 0 ? rawInr / safeFx : 0))
       : (rawInr != null && rawInr > 0 ? rawInr : 0);
     if (px <= 0) continue;
     const suggestedSide = h.signal === 'Sell' || h.signal === 'Strong Sell' ? 'SELL' : 'BUY';
@@ -209,7 +229,7 @@ export function buildSignalCandidates(port, fxRate) {
       h.tech?.sl ?? h.sl,
       h.tech?.s1 ?? h.s1,
       h.tech?.r1 ?? h.r1,
-      isUs ? fxRate : 1
+      isUs ? safeFx : 1
     );
     const symClean = String(h.sym || '').trim().toUpperCase().replace(/\.(?:US|IN|NS|BO)$/i, '');
     pushCand({

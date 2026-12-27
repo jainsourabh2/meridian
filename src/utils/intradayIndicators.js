@@ -586,7 +586,9 @@ export function computeIntradayIndicators(candles) {
         }
       }
     }
-    bar15Trend[i] = e15Fast != null && e15Slow != null ? (e15Fast > e15Slow ? 1 : -1) : 0;
+    bar15Trend[i] = e15Fast != null && e15Slow != null
+      ? (e15Fast > e15Slow ? 1 : e15Fast < e15Slow ? -1 : 0)
+      : 0;
 
     // Strictly causal TTM Volatility Squeeze (Bollinger(20, 2) width tighter than Keltner 3.2*ATR)
     if (bbUp[i] != null && bbLo[i] != null && atr14[i] != null && atr14[i] > 0) {

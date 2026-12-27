@@ -99,7 +99,7 @@ export default function ActionQueueTab({
         safeQueueText(q.note) || safeQueueText(q.reason),
         safeQueueText(q.createdAt),
       ]
-        .map(csvCell)
+        .map((v) => csvCell(v))
         .join(',')
     );
     downloadFile('kitedesk-actions.csv', [header, ...rows].join('\n'), 'text/csv;charset=utf-8');
@@ -114,7 +114,7 @@ export default function ActionQueueTab({
     const header = 'tradingsymbol,exchange,transaction_type,order_type,quantity,product,price,trigger_price';
     const rows = basketItems.map((o) =>
       [o.tradingsymbol, o.exchange, o.transaction_type, o.order_type, o.quantity, o.product, o.price, o.trigger_price]
-        .map(csvCell)
+        .map((v) => csvCell(v))
         .join(',')
     );
     downloadFile('meridian-kite-basket.csv', [header, ...rows].join('\n'), 'text/csv;charset=utf-8');
