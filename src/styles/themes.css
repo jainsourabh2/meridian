@@ -1,0 +1,408 @@
+/* --- Accent color palettes --- */
+:root[data-accent="emerald"] {
+  --accent: #0f766e;
+  --accent-hover: #115e59;
+  --accent-soft: #f0fdfa;
+}
+:root[data-accent="violet"] {
+  --accent: #6d28d9;
+  --accent-hover: #5b21b6;
+  --accent-soft: #f5f3ff;
+}
+:root[data-accent="slate"] {
+  --accent: #334155;
+  --accent-hover: #1e293b;
+  --accent-soft: #f1f5f9;
+}
+:root[data-accent="amber"] {
+  --accent: #a14707;
+  --accent-hover: #853a06;
+  --accent-soft: #fffbeb;
+}
+
+/* --- Dark theme --- */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0b1120;
+  --surface: #111827;
+  --surface-subtle: #1e293b;
+  --surface-2: #1e293b;
+  --border: #1f2937;
+  --border-strong: #334155;
+  --ink: #f1f5f9;
+  --ink-secondary: #cbd5e1;
+  --ink-muted: #94a3b8;
+  --accent: #60a5fa;
+  --accent-hover: #93c5fd;
+  --accent-soft: rgba(96, 165, 250, 0.14);
+  --on-accent: #0b1120;
+  --profit: #2dd4bf;
+  --profit-soft: rgba(45, 212, 191, 0.12);
+  --loss: #f87171;
+  --loss-soft: rgba(248, 113, 113, 0.10);
+  --on-loss: #0b1120;
+  --warn: #fbbf24;
+  --warn-soft: rgba(251, 191, 36, 0.14);
+  --table-head-bg: #0f172a;
+  --table-cell-bg: #111827;
+  --table-row-hover: #1e293b;
+  --table-row-selected: #172542;
+  --table-sticky-shadow: rgba(0, 0, 0, 0.42);
+}
+:root[data-theme="dark"][data-accent="emerald"] {
+  --accent: #14b8a6;
+  --accent-hover: #2dd4bf;
+  --accent-soft: rgba(20, 184, 166, 0.12);
+}
+:root[data-theme="dark"][data-accent="violet"] {
+  --accent: #b49cfa;
+  --accent-hover: #c4b5fd;
+  --accent-soft: rgba(180, 156, 250, 0.14);
+}
+:root[data-theme="dark"][data-accent="slate"] {
+  --accent: #94a3b8;
+  --accent-hover: #cbd5e1;
+  --accent-soft: rgba(148, 163, 184, 0.12);
+}
+:root[data-theme="dark"][data-accent="amber"] {
+  --accent: #f59e0b;
+  --accent-hover: #fbbf24;
+  --accent-soft: rgba(245, 158, 11, 0.16);
+}
+
+:root[data-theme="dark"] .topbar {
+  background: rgba(17, 24, 39, 0.92);
+}
+:root[data-theme="dark"] .mkt-mobile-bar {
+  background: #0f172a;
+}
+:root[data-theme="dark"] .nav-menu,
+:root[data-theme="dark"] .account-menu,
+:root[data-theme="dark"] .psearch-menu,
+:root[data-theme="dark"] .ac-list,
+:root[data-theme="dark"] .drawer,
+:root[data-theme="dark"] .modal-card,
+:root[data-theme="dark"] .chart-modal,
+:root[data-theme="dark"] .purge-modal,
+:root[data-theme="dark"] .cmd-palette {
+  background: var(--surface);
+  border-color: var(--border-strong);
+}
+:where(:root[data-theme="dark"]) .btn,
+:where(:root[data-theme="dark"]) .input,
+:where(:root[data-theme="dark"]) .select,
+:where(:root[data-theme="dark"]) .psearch-box {
+  background: #0f172a;
+  color: var(--ink);
+  border-color: var(--border-strong);
+}
+:where(:root[data-theme="dark"]) .btn:hover {
+  background: var(--surface-subtle);
+}
+:root[data-theme="dark"] .btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+:root[data-theme="dark"] .btn-primary:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: var(--on-accent);
+}
+:root[data-theme="dark"] .btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ink-secondary);
+}
+:root[data-theme="dark"] .btn-ghost:hover {
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+:root[data-theme="dark"] .segmented {
+  background: #0f172a;
+  border-color: var(--border-strong);
+}
+:root[data-theme="dark"] .seg-btn {
+  color: var(--ink-muted);
+}
+:root[data-theme="dark"] .seg-btn.active {
+  background: var(--surface-subtle);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+:root[data-theme="dark"] table thead th {
+  background: var(--table-head-bg);
+  color: var(--ink-muted);
+}
+:root[data-theme="dark"] tr.clickable:hover td {
+  background: var(--table-row-hover);
+}
+:root[data-theme="dark"] .nav-menu-item:hover,
+:root[data-theme="dark"] .psearch-item.active,
+:root[data-theme="dark"] .psearch-item:hover {
+  background: rgba(51, 65, 85, 0.45);
+}
+:root[data-theme="dark"] .nav-subchip {
+  background: rgba(30, 41, 59, 0.85);
+  border-color: var(--border-strong);
+  color: var(--ink-secondary);
+}
+:root[data-theme="dark"] .nav-subchip:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+:root[data-theme="dark"] .nav-subchip.active {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
+}
+:root[data-theme="dark"] .group-row td {
+  background: #0f172a;
+}
+:root[data-theme="dark"] .mkt-tag-in {
+  background: rgba(59, 130, 246, 0.16);
+  color: #93c5fd;
+  border-color: rgba(59, 130, 246, 0.3);
+}
+:root[data-theme="dark"] .mkt-tag-us {
+  background: rgba(167, 139, 250, 0.16);
+  color: #c4b5fd;
+  border-color: rgba(167, 139, 250, 0.3);
+}
+:root[data-theme="dark"] .mkt-open {
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+  border-color: rgba(16, 185, 129, 0.35);
+}
+:root[data-theme="dark"] .mkt-preopen {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fcd34d;
+  border-color: rgba(245, 158, 11, 0.35);
+}
+:root[data-theme="dark"] .mkt-closed {
+  background: rgba(148, 163, 184, 0.14);
+  color: #cbd5e1;
+  border-color: rgba(148, 163, 184, 0.3);
+}
+:root[data-theme="dark"] .sig-strong-buy { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
+:root[data-theme="dark"] .sig-buy { background: rgba(45, 212, 191, 0.16); color: #5eead4; }
+:root[data-theme="dark"] .sig-hold { background: rgba(148, 163, 184, 0.18); color: #e2e8f0; }
+:root[data-theme="dark"] .sig-sell { background: rgba(251, 146, 60, 0.2); color: #fdba74; }
+:root[data-theme="dark"] .sig-strong-sell { background: rgba(248, 113, 113, 0.22); color: #fca5a5; }
+:root[data-theme="dark"] .ipo-st-open { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
+:root[data-theme="dark"] .ipo-st-upcoming { background: rgba(59, 130, 246, 0.2); color: #93c5fd; }
+:root[data-theme="dark"] .ipo-st-closed { background: rgba(148, 163, 184, 0.18); color: #cbd5e1; }
+:root[data-theme="dark"] .ipo-gmp { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+:root[data-theme="dark"] .ipo-pc-pro { background: rgba(16, 185, 129, 0.1); border-color: rgba(16, 185, 129, 0.3); }
+:root[data-theme="dark"] .ipo-pc-con { background: rgba(248, 113, 113, 0.1); border-color: rgba(248, 113, 113, 0.3); }
+:root[data-theme="dark"] .ipo-pc-pro .ipo-pc-title { color: #6ee7b7; }
+:root[data-theme="dark"] .ipo-pc-con .ipo-pc-title { color: #fca5a5; }
+:root[data-theme="dark"] .sync-banner { background: rgba(59, 130, 246, 0.14); border-color: rgba(59, 130, 246, 0.35); color: #bfdbfe; }
+:root[data-theme="dark"] .purge-confirm { background: rgba(248, 113, 113, 0.12); border-color: rgba(248, 113, 113, 0.35); color: #fecaca; }
+:root[data-theme="dark"] .purge-icon { background: rgba(248, 113, 113, 0.18); color: #fca5a5; }
+:root[data-theme="dark"] .purge-broker-chip { background: #0f172a; border-color: var(--border-strong); color: var(--ink); }
+:root[data-theme="dark"] .purge-broker-chip.active { background: var(--accent-soft); border-color: var(--accent); color: #fff; }
+:root[data-theme="dark"] .chart-range-btn { background: #0f172a; border-color: var(--border-strong); color: var(--ink-muted); }
+:root[data-theme="dark"] .chart-range-btn.active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+:root[data-theme="dark"] .chart-wrap svg line[stroke="#e2e8f0"] { stroke: #1f2937; }
+:root[data-theme="dark"] .chart-wrap svg line[stroke="#cbd5e1"] { stroke: #334155; }
+:root[data-theme="dark"] .chart-wrap svg text[fill="#64748b"] { fill: #94a3b8; }
+:root[data-theme="dark"] .chart-axis-pill { fill: #334155; }
+:root[data-theme="dark"] .chart-axis-pill-text { fill: #f8fafc; }
+:root[data-theme="dark"] .candle-hover-tooltip {
+  background: #0f172a;
+  border-color: #475569;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+}
+:root[data-theme="dark"] .broker-icon-chip { background: #fff; color: #334155; }
+:root[data-theme="dark"] .notice { background: #0f172a; border-color: var(--border-strong); border-left-color: var(--warn); color: var(--ink-secondary); }
+:root[data-theme="dark"] .notice.info { background: rgba(59, 130, 246, 0.1); border-color: rgba(59, 130, 246, 0.3); border-left-color: var(--accent); color: #dbeafe; }
+:root[data-theme="dark"] .notice.neg { background: var(--loss-soft); border-color: rgba(248, 113, 113, 0.35); border-left-color: var(--loss); color: var(--loss); }
+:root[data-theme="dark"] .connect-prompt { background: #0b1120; border-color: var(--border-strong); color: var(--ink-secondary); }
+:root[data-theme="dark"] .market-card,
+:root[data-theme="dark"] .signal-box,
+:root[data-theme="dark"] .broker-card { background: var(--surface); border-color: var(--border); color: var(--ink); }
+:root[data-theme="dark"] .market-card { border-left-color: var(--accent); }
+:root[data-theme="dark"] .market-card.market-card-us { border-left-color: var(--profit); }
+:root[data-theme="dark"] .market-card:hover,
+:root[data-theme="dark"] .signal-box:hover { border-color: var(--accent); }
+:root[data-theme="dark"] .market-card.market-card-us:hover { border-color: var(--profit); border-left-color: var(--profit); }
+:root[data-theme="dark"] .psearch-kbd { background: #1e293b; border-color: #334155; color: #94a3b8; }
+
+/* --- Compact density --- */
+:root[data-density="compact"] table th,
+:root[data-density="compact"] table td {
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+:root[data-density="compact"] .kpi-cell {
+  padding: 12px 14px;
+}
+:root[data-density="compact"] .sheet-head {
+  padding: 12px 16px;
+}
+:root[data-density="compact"] .sheet-body {
+  padding: 14px 16px;
+}
+@media (max-width: 680px) {
+  :root[data-density="compact"] .kpi-cell {
+    padding: 9px 10px;
+  }
+  :root[data-density="compact"] .sheet-head,
+  :root[data-density="compact"] .sheet-body {
+    padding: 10px 12px;
+  }
+}
+
+/* --- Privacy mode (blur headline balances and monetary values until hover/tap/focus) --- */
+:root[data-privacy="true"] .kpi-value,
+:root[data-privacy="true"] .market-card-val,
+:root[data-privacy="true"] .privacy-sensitive {
+  filter: blur(7px);
+  transition: filter 0.18s ease;
+  user-select: none;
+}
+:root[data-privacy="true"] .kpi-cell:hover .kpi-value,
+:root[data-privacy="true"] .kpi-cell:active .kpi-value,
+:root[data-privacy="true"] .kpi-cell:focus-within .kpi-value,
+:root[data-privacy="true"] .kpi-cell:hover .privacy-sensitive,
+:root[data-privacy="true"] .kpi-cell:active .privacy-sensitive,
+:root[data-privacy="true"] .kpi-cell:focus-within .privacy-sensitive,
+:root[data-privacy="true"] .market-card:hover .market-card-val,
+:root[data-privacy="true"] .market-card:active .market-card-val,
+:root[data-privacy="true"] .market-card:focus-within .market-card-val,
+:root[data-privacy="true"] .market-card:hover .privacy-sensitive,
+:root[data-privacy="true"] .market-card:active .privacy-sensitive,
+:root[data-privacy="true"] .market-card:focus-within .privacy-sensitive,
+:root[data-privacy="true"] .privacy-sensitive:hover,
+:root[data-privacy="true"] .privacy-sensitive:active,
+:root[data-privacy="true"] .privacy-sensitive:focus-visible {
+  filter: none;
+}
+
+/* --- Additional dark-mode overrides for remaining light-surface panels --- */
+:where(:root[data-theme="dark"]) .toolbar,
+:where(:root[data-theme="dark"]) .summary-bar,
+:where(:root[data-theme="dark"]) .sizing-col,
+:where(:root[data-theme="dark"]) .kv-item,
+:where(:root[data-theme="dark"]) .ret-chip,
+:where(:root[data-theme="dark"]) .bb-box,
+:where(:root[data-theme="dark"]) .chart-wrap,
+:where(:root[data-theme="dark"]) .fund-metrics,
+:where(:root[data-theme="dark"]) .tech-metrics,
+:where(:root[data-theme="dark"]) .auth-setup-box,
+:where(:root[data-theme="dark"]) .connect-status-card,
+:where(:root[data-theme="dark"]) .broker-detail,
+:where(:root[data-theme="dark"]) .ca-pill-card,
+:where(:root[data-theme="dark"]) .csv-dropzone,
+:where(:root[data-theme="dark"]) .connect-danger,
+:where(:root[data-theme="dark"]) .connect-banner,
+:where(:root[data-theme="dark"]) .ipo-card,
+:where(:root[data-theme="dark"]) .ipo-metrics,
+:where(:root[data-theme="dark"]) .ipo-tl-step,
+:where(:root[data-theme="dark"]) .ipo-kpi,
+:where(:root[data-theme="dark"]) .sizing-mkt-box,
+:where(:root[data-theme="dark"]) .purge-stats,
+:where(:root[data-theme="dark"]) .purge-foot,
+:where(:root[data-theme="dark"]) .chart-modal-stats {
+  background: #0f172a;
+  color: var(--ink);
+  border-color: var(--border);
+}
+:root[data-theme="dark"] .sizing-col,
+:root[data-theme="dark"] .bb-box {
+  border-left: 3px solid var(--profit);
+}
+:root[data-theme="dark"] .sizing-col.losers,
+:root[data-theme="dark"] .bb-box.bear {
+  border-left-color: var(--loss);
+}
+:root[data-theme="dark"] .connect-banner {
+  border-left: 3px solid var(--accent);
+}
+:root[data-theme="dark"] .fund-card:hover,
+:root[data-theme="dark"] .broker-tile:hover,
+:root[data-theme="dark"] .auth-setup-toggle:hover,
+:root[data-theme="dark"] .ca-pill-card:hover {
+  background: rgba(30, 41, 59, 0.75);
+}
+:root[data-theme="dark"] .broker-tile {
+  background: var(--surface);
+  color: var(--ink);
+  border-color: var(--border);
+}
+:root[data-theme="dark"] .broker-tile.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+:root[data-theme="dark"] .btn-danger {
+  background: rgba(248, 113, 113, 0.14);
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.35);
+}
+:root[data-theme="dark"] .btn-danger:hover {
+  background: rgba(248, 113, 113, 0.24);
+  color: #fee2e2;
+}
+:root[data-theme="dark"] .ipo-st-listed {
+  background: rgba(167, 139, 250, 0.2);
+  color: #c4b5fd;
+}
+:root[data-theme="dark"] .ipo-card-open {
+  border-color: rgba(16, 185, 129, 0.4);
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.14);
+}
+:root[data-theme="dark"] .auth-alert-error {
+  border-color: rgba(248, 113, 113, 0.35);
+}
+:root[data-theme="dark"] .auth-alert-warn {
+  border-color: rgba(251, 191, 36, 0.35);
+}
+:root[data-theme="dark"] .auth-alert-ok,
+:root[data-theme="dark"] .connected-summary-bar,
+:root[data-theme="dark"] .broker-tile.connected:not(.active) {
+  border-color: rgba(45, 212, 191, 0.35);
+}
+:root[data-theme="dark"] .ipo-sub-bar,
+:root[data-theme="dark"] .ipo-tl-step.active {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.35);
+  color: var(--ink);
+}
+:root[data-theme="dark"] .ipo-board {
+  background: var(--surface-subtle);
+  border-color: var(--border-strong);
+  color: var(--ink-secondary);
+}
+:root[data-theme="dark"] .ca-div { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
+:root[data-theme="dark"] .ca-split { background: rgba(167, 139, 250, 0.2); color: #c4b5fd; }
+:root[data-theme="dark"] .ca-ern { background: rgba(59, 130, 246, 0.2); color: #93c5fd; }
+:root[data-theme="dark"] .ca-oth { background: rgba(148, 163, 184, 0.18); color: #cbd5e1; }
+:root[data-theme="dark"] .tier-A { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
+:root[data-theme="dark"] .tier-B { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+:root[data-theme="dark"] .tier-C { background: rgba(248, 113, 113, 0.2); color: #fca5a5; }
+:root[data-theme="dark"] .tier-D { background: rgba(59, 130, 246, 0.2); color: #93c5fd; }
+:root[data-theme="dark"] .account-btn:hover,
+:root[data-theme="dark"] .account-avatar-btn:hover {
+  background: var(--surface-subtle);
+}
+:root[data-theme="dark"] .toast {
+  background: #1e293b;
+  color: #f8fafc;
+  border: 1px solid var(--border-strong);
+}
+
+:root[data-theme="dark"] .cmd-backdrop {
+  background: rgba(2, 6, 23, 0.72);
+}
+:root[data-theme="dark"] .cmd-palette {
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.56);
+}
+:root[data-theme="dark"] .cmd-foot {
+  background: #0f172a;
+}
+:root[data-theme="dark"] .cmd-group {
+  background: #0f172a;
+  border-color: var(--border-strong);
+}

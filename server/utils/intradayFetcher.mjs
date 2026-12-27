@@ -1,0 +1,746 @@
+import * as store from '../../db.mjs';
+import {
+  DEFAULT_INTRADAY_STRATEGY_ID,
+  INTRADAY_BAR_SEC,
+  INTRADAY_CLOSE_TICK_HHMM,
+  INTRADAY_FIRST_BAR_HHMM,
+  INTRADAY_MAX_DAYS,
+  INTRADAY_PULL_INTERVAL_MS,
+  computeTradeBookStats,
+} from '../../src/utils/intradayConstants.js';
+import {
+  INTRADAY_STRATEGIES,
+  buildTradeBookEntriesForDay,
+  computeIntradayIndicators,
+  evaluateIntradayStrategy,
+  formatIstParts,
+  getIstDateAndHhmm,
+  getPurgeCutoffDate,
+  pruneCandlesToMaxDays,
+  resolveIntradayStrategy,
+} from '../../src/utils/intradayStrategies.js';
+import { isTradingDayIso } from '../../src/utils/marketClock.js';
+import { optNum } from '../../src/utils/safePrimitives.js';
+import { getPinnedHttpsText } from './http.mjs';
+import { resolveYahooHostTargets } from './yahooHosts.mjs';
+import {
+  fetchKiteHistoricalCandles,
+  isKiteSessionActive,
+  parseKite5mCandles,
+  scheduleKiteHistoricalSlot,
+} from './kiteConnect.mjs';
+
+const MAX_CHART_BYTES = 512 * 1024;
+const CONCURRENCY = 8;
+const MIN_AUTO_PULL_GAP_MS = 105_000; // ~1m45s floor for 2-minute auto-pulls
+const MIN_MANUAL_PULL_GAP_MS = 60_000;
+const AUTO_FAIL_COOLDOWN_MS = 90_000;
+
+const FALLBACK_NIFTY50 = [
+  'RELIANCE', 'HDFCBANK', 'BHARTIARTL', 'ICICIBANK', 'SBIN', 'TCS', 'BAJFINANCE', 'LT',
+  'SUNPHARMA', 'KOTAKBANK', 'HINDUNILVR', 'INFY', 'AXISBANK', 'MARUTI', 'TITAN', 'ADANIPORTS',
+  'M&M', 'HCLTECH', 'ITC', 'ETERNAL', 'ULTRACEMCO', 'JSWSTEEL', 'BEL', 'NTPC',
+  'ADANIENT', 'BAJAJFINSV', 'BAJAJ-AUTO', 'ONGC', 'NESTLEIND', 'POWERGRID', 'COALINDIA', 'ASIANPAINT',
+  'EICHERMOT', 'INDIGO', 'GRASIM', 'HINDALCO', 'SHRIRAMFIN', 'TATASTEEL', 'TECHM', 'SBILIFE',
+  'BSE', 'TRENT', 'JIOFIN', 'APOLLOHOSP', 'HDFCLIFE', 'CIPLA', 'TATACONSUM', 'DRREDDY',
+  'MAXHEALTH', 'TMPV',
+];
+
+let inflightPull = null;
+let lastAutoFailAt = 0;
+let lastAutoFailError = '';
+let didStartupSanitize = false;
+
+let intradayEvalCache = {
+  sig: '',
+  rows: [],
+  rowBySym: new Map(),
+  indicatorsBySym: new Map(),
+  benchById: new Map(),
+  enrichedStrategies: [],
+  evalByStrategy: new Map(),
+  stocksByStrategy: new Map(),
+  selectedStockCache: new Map(),
+  latestTradeDate: null,
+};
+
+export function invalidateIntradayCache() {
+  intradayEvalCache = {
+    sig: '',
+    rows: [],
+    rowBySym: new Map(),
+    indicatorsBySym: new Map(),
+    benchById: new Map(),
+    enrichedStrategies: [],
+    evalByStrategy: new Map(),
+    stocksByStrategy: new Map(),
+    selectedStockCache: new Map(),
+    latestTradeDate: null,
+  };
+}
+
+function getCachedIntradayEvaluation() {
+  if (!didStartupSanitize) {
+    didStartupSanitize = true;
+    try {
+      store.sanitizeStoredIntradayCandles();
+    } catch {}
+  }
+  const meta = store.getIntradayPullMeta();
+  const sig = store.getIntradayCandleCacheSig();
+  if (intradayEvalCache.sig === sig && sig) {
+    return { meta, cache: intradayEvalCache };
+  }
+
+  const rows = store.listIntradayCandleRows();
+  const rowBySym = new Map();
+  const indicatorsBySym = new Map();
+  let latestTradeDate = null;
+
+  for (const row of rows) {
+    rowBySym.set(row.sym, row);
+    if (row.candles.length) {
+      indicatorsBySym.set(row.sym, computeIntradayIndicators(row.candles));
+    }
+    if (row.days.length) {
+      const ld = row.days[row.days.length - 1];
+      if (!latestTradeDate || ld > latestTradeDate) latestTradeDate = ld;
+    }
+  }
+
+  const benchById = new Map();
+  const evalByStrategy = new Map();
+  const stocksByStrategy = new Map();
+
+  for (const s of INTRADAY_STRATEGIES) {
+    let trades = 0;
+    let wins = 0;
+    let grossProfit = 0;
+    let grossLoss = 0;
+    let netPnl = 0;
+    let targetHits = 0;
+    let trailHits = 0;
+    let stopHits = 0;
+    let reversals = 0;
+    const stratEvalMap = new Map();
+    const stratStocks = [];
+
+    for (const row of rows) {
+      const ind = indicatorsBySym.get(row.sym) || null;
+      const ev = evaluateIntradayStrategy(row.candles, s.id, ind);
+      stratEvalMap.set(row.sym, ev);
+      trades += ev.stats.completedTrades;
+      wins += ev.stats.wins;
+      grossProfit += ev.stats.grossProfitPct || 0;
+      grossLoss += ev.stats.grossLossPct || 0;
+      netPnl += ev.stats.netPnlPct || 0;
+      targetHits += ev.stats.targetHits || 0;
+      trailHits += ev.stats.trailHits || 0;
+      stopHits += ev.stats.stopHits || 0;
+      reversals += ev.stats.reversalCount || 0;
+
+      const snap = ev.latestSnapshot;
+      stratStocks.push({
+        sym: row.sym,
+        name: row.name,
+        sector: row.sector,
+        ltp: row.ltp,
+        prevClose: row.prevClose,
+        dayChg: row.dayChg,
+        dayPct: row.dayPct,
+        sessionOpen: row.sessionOpen,
+        sessionHigh: row.sessionHigh,
+        sessionLow: row.sessionLow,
+        volume: row.volume,
+        candleCount: row.candleCount,
+        days: row.days,
+        activePosition: ev.activePosition,
+        sessionBias: ev.sessionBias,
+        activeEntry: ev.activeEntry,
+        latestSignal: ev.latestSignal,
+        latestTodaySignal: ev.latestTodaySignal,
+        todaySignalCount: ev.stats.todayCount,
+        totalSignalCount: ev.stats.totalSignals,
+        winRatePct: ev.stats.winRatePct,
+        netPnlPct: ev.stats.netPnlPct,
+        profitFactor: ev.stats.profitFactor,
+        vwap: snap?.vwap ?? null,
+        rsi14: snap?.rsi14 ?? null,
+        stDir: snap?.stDir ?? 0,
+        updatedAt: row.updatedAt,
+      });
+    }
+
+    benchById.set(s.id, {
+      trades,
+      wins,
+      winRatePct: trades ? (Number(((wins / trades) * 100).toFixed(1)) || 0) : null,
+      netPnlPct: Number(netPnl.toFixed(2)) || 0,
+      avgPnlPct: trades ? (Number((netPnl / trades).toFixed(2)) || 0) : null,
+      profitFactor: grossLoss > 0 ? (Number((grossProfit / grossLoss).toFixed(2)) || 0) : (grossProfit > 0 ? 99 : null),
+      targetHits,
+      trailHits,
+      stopHits,
+      reversals,
+    });
+    evalByStrategy.set(s.id, stratEvalMap);
+    stocksByStrategy.set(s.id, stratStocks);
+  }
+
+  const enrichedStrategies = INTRADAY_STRATEGIES.map((s) => ({
+    ...s,
+    bench: benchById.get(s.id) || null,
+  }));
+
+  intradayEvalCache = {
+    sig,
+    rows,
+    rowBySym,
+    indicatorsBySym,
+    benchById,
+    enrichedStrategies,
+    evalByStrategy,
+    stocksByStrategy,
+    selectedStockCache: new Map(),
+    latestTradeDate,
+  };
+  return { meta, cache: intradayEvalCache };
+}
+
+function roundArr(arr, dp = 2) {
+  if (!Array.isArray(arr)) return [];
+  const out = new Array(arr.length);
+  for (let i = 0; i < arr.length; i += 1) {
+    const v = arr[i];
+    out[i] = v != null && Number.isFinite(v) ? (Number(v.toFixed(dp)) || 0) : null;
+  }
+  return out;
+}
+
+function getSelectedStockPayload(row, strategyId, cache) {
+  if (!row) return null;
+  const key = `${row.sym}|${strategyId}`;
+  const hit = cache.selectedStockCache.get(key);
+  if (hit) return hit;
+  const ind = cache.indicatorsBySym.get(row.sym) || null;
+  const evalRes = cache.evalByStrategy.get(strategyId)?.get(row.sym) || evaluateIntradayStrategy(row.candles, strategyId, ind);
+  const selectedStock = {
+    sym: row.sym,
+    name: row.name,
+    sector: row.sector,
+    ltp: row.ltp,
+    prevClose: row.prevClose,
+    dayChg: row.dayChg,
+    dayPct: row.dayPct,
+    sessionOpen: row.sessionOpen,
+    sessionHigh: row.sessionHigh,
+    sessionLow: row.sessionLow,
+    volume: row.volume,
+    days: row.days,
+    candles: row.candles,
+    updatedAt: row.updatedAt,
+    strategyEval: {
+      strategy: evalRes.strategy,
+      signals: evalRes.signals,
+      todaySignals: evalRes.todaySignals,
+      latestSignal: evalRes.latestSignal,
+      latestTodaySignal: evalRes.latestTodaySignal,
+      activePosition: evalRes.activePosition,
+      sessionBias: evalRes.sessionBias,
+      activeEntry: evalRes.activeEntry,
+      latestSnapshot: evalRes.latestSnapshot,
+      stats: evalRes.stats,
+      overlays: {
+        vwap: roundArr(evalRes.indicators.vwap, 2),
+        ema9: roundArr(evalRes.indicators.ema9, 2),
+        ema21: roundArr(evalRes.indicators.ema21, 2),
+        stLine: roundArr(evalRes.indicators.stLine, 2),
+        stDir: evalRes.indicators.stDir,
+        bbUp: roundArr(evalRes.indicators.bbUp, 2),
+        bbMid: roundArr(evalRes.indicators.bbMid, 2),
+        bbLo: roundArr(evalRes.indicators.bbLo, 2),
+        orbHigh: roundArr(evalRes.indicators.orbHigh, 2),
+        orbLow: roundArr(evalRes.indicators.orbLow, 2),
+        prevDayClose: roundArr(evalRes.indicators.prevDayClose || [], 2),
+        rsi14: roundArr(evalRes.indicators.rsi14, 1),
+      },
+    },
+  };
+  cache.selectedStockCache.set(key, selectedStock);
+  return selectedStock;
+}
+
+export function isNseIntradayLiveNow(nowDate = new Date()) {
+  const { day, hhmm } = getIstDateAndHhmm(nowDate);
+  const dow = new Date(`${day}T00:00:00Z`).getUTCDay();
+  if (!isTradingDayIso(day, dow).ok) return false;
+  return hhmm >= '09:15' && hhmm <= '15:35';
+}
+
+export function getNifty50Universe() {
+  const fromDb = store.getIndexStocks('NIFTY50');
+  if (Array.isArray(fromDb) && fromDb.length >= 40) {
+    return fromDb.map((s) => ({
+      sym: s.sym,
+      name: s.name || s.sym,
+      sector: s.sector || 'Other',
+      prevCloseHint: optNum(s.close) ?? 0,
+    }));
+  }
+  return FALLBACK_NIFTY50.map((sym) => ({ sym, name: sym, sector: 'Nifty 50', prevCloseHint: 0 }));
+}
+
+/**
+ * Parse a Yahoo Finance v8 5-minute chart JSON payload and trim strictly to <= 3 IST trading days.
+ */
+export function parseYahoo5mCandles(sym, jsonText, metaFallback = {}) {
+  let parsed = jsonText;
+  if (typeof jsonText === 'string') {
+    try {
+      parsed = JSON.parse(jsonText, store.safeJsonReviver);
+    } catch {
+      return null;
+    }
+  }
+  const res = parsed?.chart?.result?.[0];
+  if (!res || typeof res !== 'object') return null;
+  const meta = res.meta || {};
+  const ts = Array.isArray(res.timestamp) ? res.timestamp : [];
+  const q = res.indicators?.quote?.[0] || {};
+  const opens = Array.isArray(q.open) ? q.open : [];
+  const highs = Array.isArray(q.high) ? q.high : [];
+  const lows = Array.isArray(q.low) ? q.low : [];
+  const closes = Array.isArray(q.close) ? q.close : [];
+  const vols = Array.isArray(q.volume) ? q.volume : [];
+
+  const raw = [];
+  let maxRawTs = 0;
+  for (let i = 0; i < ts.length; i += 1) {
+    const t = optNum(ts[i]);
+    const o = optNum(opens[i]);
+    const h = optNum(highs[i]);
+    const l = optNum(lows[i]);
+    const c = optNum(closes[i]);
+    const v = optNum(vols[i]) ?? 0;
+    if (t == null || o == null || h == null || l == null || c == null) continue;
+    if (o <= 0 || h <= 0 || l <= 0 || c <= 0) continue;
+    const tInt = Math.floor(t);
+    if (tInt > maxRawTs) maxRawTs = tInt;
+    const hi = Math.max(h, o, c, l);
+    const lo = Math.min(l, o, c, h);
+    raw.push({ ts: tInt, o, h: hi, l: lo, c, v: Math.max(0, v) });
+  }
+
+  // Fold Yahoo's live regularMarketPrice into the active 5-minute candle bucket in place
+  // during NSE regular hours so 2-minute pulls update the forming 5m candle without spawning interim bars.
+  const metaLtp = optNum(meta.regularMarketPrice);
+  const metaTime = optNum(meta.regularMarketTime);
+  if (maxRawTs > 0 && metaLtp != null && metaLtp > 0 && metaTime != null && metaTime > 0) {
+    const metaTsInt = Math.floor(metaTime);
+    const lastParts = formatIstParts(maxRawTs);
+    const metaParts = formatIstParts(metaTsInt);
+    if (
+      metaParts.istDate &&
+      metaParts.istDate === lastParts.istDate &&
+      metaParts.istTime >= INTRADAY_FIRST_BAR_HHMM &&
+      metaParts.istTime <= INTRADAY_CLOSE_TICK_HHMM &&
+      metaTsInt >= maxRawTs &&
+      metaTsInt - maxRawTs <= INTRADAY_BAR_SEC * 3
+    ) {
+      raw.push({ ts: metaTsInt, o: metaLtp, h: metaLtp, l: metaLtp, c: metaLtp, v: 0 });
+    }
+  }
+
+  const fullPruned = pruneCandlesToMaxDays(raw, INTRADAY_MAX_DAYS);
+  if (!fullPruned.candles.length) return null;
+
+  const { candles, days } = fullPruned;
+  const latestDay = days[days.length - 1];
+  const prevDay = days.length >= 2 ? days[days.length - 2] : null;
+  let prevClose = null;
+  if (prevDay) {
+    const prevDayBars = candles.filter((b) => b.istDate === prevDay);
+    if (prevDayBars.length) prevClose = prevDayBars[prevDayBars.length - 1].c;
+  }
+  if (prevClose == null || prevClose <= 0) {
+    // Never prefer Yahoo's 5-day-old chartPreviousClose over regularMarketPreviousClose / previousClose / prevCloseHint
+    const metaPrev =
+      optNum(meta.regularMarketPreviousClose) ??
+      optNum(meta.previousClose) ??
+      optNum(metaFallback.prevCloseHint) ??
+      optNum(meta.chartPreviousClose);
+    if (metaPrev != null && metaPrev > 0) prevClose = metaPrev;
+  }
+  const lastCandle = candles[candles.length - 1];
+  const ltp = metaLtp != null && metaLtp > 0 ? (Number(metaLtp.toFixed(2)) || 0) : lastCandle.c;
+
+  const dayChg = prevClose && prevClose > 0 ? (Number((ltp - prevClose).toFixed(2)) || 0) : 0;
+  const dayPct = prevClose && prevClose > 0 ? (Number(((dayChg / prevClose) * 100).toFixed(2)) || 0) : 0;
+
+  return {
+    sym,
+    name: metaFallback.name || meta.shortName || meta.longName || sym,
+    sector: metaFallback.sector || 'Nifty 50',
+    candles,
+    rawCandles: raw,
+    days,
+    latestDay,
+    ltp,
+    prevClose: prevClose ?? 0,
+    dayChg,
+    dayPct,
+  };
+}
+
+async function fetchSingleNifty5m(item, hostTargets, startIdx = 0) {
+  const ticker = `${item.sym}.NS`;
+  const path = `/v8/finance/chart/${encodeURIComponent(ticker)}?range=5d&interval=5m&includePrePost=false`;
+  for (let attempt = 0; attempt < hostTargets.length; attempt += 1) {
+    const base = hostTargets[(startIdx + attempt) % hostTargets.length];
+    try {
+      const target = { ...base, path, url: `https://${base.hostname}${path}` };
+      const text = await getPinnedHttpsText(target, 10_000, MAX_CHART_BYTES);
+      const parsed = parseYahoo5mCandles(item.sym, text, item);
+      if (parsed) return parsed;
+    } catch {
+      // Retry on secondary Yahoo host
+    }
+  }
+  return null;
+}
+
+/**
+ * Pull latest 5-minute OHLCV candles for all Nifty 50 stocks (strictly pruned to <= 3 trading days).
+ */
+export async function pullNifty50IntradayCandles({ triggerSource = 'manual', force = false } = {}) {
+  if (inflightPull) return inflightPull;
+
+  const isAuto = triggerSource !== 'manual';
+  const meta = store.getIntradayPullMeta();
+
+  // Off-hours guard: block non-forced pulls (auto & non-admin manual) overnight / weekends when DB is already populated
+  if (force !== true && meta.stockCount >= 40 && !isNseIntradayLiveNow()) {
+    return { ok: true, cached: true, marketClosed: true, meta };
+  }
+
+  if (force !== true && lastAutoFailAt > 0 && Date.now() - lastAutoFailAt < AUTO_FAIL_COOLDOWN_MS) {
+    return {
+      ok: false,
+      cooldown: true,
+      error: lastAutoFailError || 'Intraday 5-minute feed is temporarily in cooldown.',
+    };
+  }
+
+  if (force !== true && meta.lastPulledAt && meta.stockCount >= 40) {
+    const ageMs = Date.now() - Date.parse(meta.lastPulledAt);
+    const minGap = isAuto ? MIN_AUTO_PULL_GAP_MS : MIN_MANUAL_PULL_GAP_MS;
+    if (Number.isFinite(ageMs) && ageMs >= 0 && ageMs < minGap) {
+      return { ok: true, cached: true, meta };
+    }
+  }
+
+  inflightPull = (async () => {
+    try {
+      const universe = getNifty50Universe();
+      const results = [];
+      let kiteCount = 0;
+
+      // Primary feed when Zerodha Kite Connect daily session is active: official NSE 5-minute historical candles (globally paced <= 3 req/s)
+      const remaining = [];
+      if (isKiteSessionActive()) {
+        const tokenMap = typeof store.getInstrumentTokenMap === 'function' ? store.getInstrumentTokenMap('NSE') : new Map();
+        const kiteQueue = [];
+        for (const item of universe) {
+          const tok = tokenMap.get(String(item.sym || '').toUpperCase());
+          if (tok) kiteQueue.push({ item, tok });
+          else remaining.push(item);
+        }
+        if (kiteQueue.length) {
+          let kCursor = 0;
+          let kiteExpired = false;
+          const ac = new AbortController();
+          const KITE_WORKERS = 3;
+          const kWorker = async () => {
+            while (kCursor < kiteQueue.length && !kiteExpired) {
+              const idx = kCursor;
+              kCursor += 1;
+              const { item, tok } = kiteQueue[idx];
+              const okSlot = await scheduleKiteHistoricalSlot(ac.signal);
+              if (!okSlot || kiteExpired) {
+                remaining.push(item);
+                break;
+              }
+              try {
+                const resp = await fetchKiteHistoricalCandles(tok, '5minute', { lookbackDays: 6 });
+                if (resp.ok && Array.isArray(resp.candles) && resp.candles.length) {
+                  const parsed = parseKite5mCandles(item.sym, resp.candles, item);
+                  if (parsed) {
+                    results.push(parsed);
+                    kiteCount += 1;
+                  } else {
+                    remaining.push(item);
+                  }
+                } else {
+                  if (resp.tokenExpired) {
+                    kiteExpired = true;
+                    ac.abort();
+                  }
+                  remaining.push(item);
+                }
+              } catch {
+                remaining.push(item);
+              }
+            }
+          };
+          await Promise.all(Array.from({ length: Math.min(KITE_WORKERS, kiteQueue.length) }, () => kWorker()));
+          while (kCursor < kiteQueue.length) {
+            remaining.push(kiteQueue[kCursor].item);
+            kCursor += 1;
+          }
+        }
+      } else {
+        remaining.push(...universe);
+      }
+
+      if (remaining.length) {
+        const hostTargets = await resolveYahooHostTargets();
+        if (!hostTargets.length && !results.length) {
+          const err = 'Could not resolve market candle host safely.';
+          lastAutoFailAt = Date.now();
+          lastAutoFailError = err;
+          return { ok: false, error: err };
+        }
+        if (hostTargets.length) {
+          let cursor = 0;
+          const worker = async (workerId) => {
+            while (cursor < remaining.length) {
+              const idx = cursor;
+              cursor += 1;
+              const item = remaining[idx];
+              const row = await fetchSingleNifty5m(item, hostTargets, workerId);
+              if (row) results.push(row);
+            }
+          };
+          const workers = [];
+          for (let w = 0; w < Math.min(CONCURRENCY, remaining.length); w += 1) {
+            workers.push(worker(w));
+          }
+          await Promise.all(workers);
+        }
+      }
+
+      if (!results.length) {
+        const err = 'Could not fetch 5-minute candles for Nifty 50 stocks right now.';
+        lastAutoFailAt = Date.now();
+        lastAutoFailError = err;
+        return { ok: false, error: err };
+      }
+
+      // Align healthy threshold with the >= 40 off-hours & minGap guards so 25–39 partial pulls enter cooldown instead of storming
+      const minHealthy = Math.min(40, universe.length);
+      const healthy = results.length >= minHealthy;
+      if (healthy) {
+        lastAutoFailAt = 0;
+        lastAutoFailError = '';
+      } else {
+        lastAutoFailAt = Date.now();
+        lastAutoFailError = `Partial candle pull (${results.length}/${universe.length} stocks); retrying next cycle.`;
+      }
+
+      const feedSource = kiteCount > 0
+        ? (kiteCount === results.length ? 'Zerodha Kite Connect (NSE 5m)' : 'Zerodha Kite Connect + Yahoo Fallback (NSE 5m)')
+        : 'Yahoo Finance (NSE 5m)';
+      const pulledAt = new Date().toISOString();
+      const saved = store.upsertIntradayCandlesBatch(results, {
+        validSyms: healthy ? universe.map((u) => u.sym) : null,
+        pulledAt,
+        triggerSource,
+        source: feedSource,
+        stampPullMeta: healthy,
+      });
+      invalidateIntradayCache();
+
+      return {
+        ok: healthy,
+        degraded: !healthy,
+        cached: false,
+        savedCount: saved.savedCount,
+        totalUniverse: universe.length,
+        retainedDays: saved.retainedDays,
+        meta: store.getIntradayPullMeta(),
+        ...(healthy ? {} : { error: lastAutoFailError }),
+      };
+    } catch (err) {
+      const msg = 'Intraday 5-minute candle pull failed.';
+      lastAutoFailAt = Date.now();
+      lastAutoFailError = msg;
+      console.error('[intraday:pull]', err?.message || err);
+      return { ok: false, error: msg };
+    } finally {
+      inflightPull = null;
+    }
+  })();
+
+  return inflightPull;
+}
+
+export function isIntradayPullDue(nowMs = Date.now()) {
+  if (inflightPull) return false;
+  const meta = store.getIntradayPullMeta();
+  if (!meta.lastPulledAt || meta.stockCount < 40) return true;
+  const age = nowMs - Date.parse(meta.lastPulledAt);
+  return !Number.isFinite(age) || age < 0 || age >= INTRADAY_PULL_INTERVAL_MS - 5_000;
+}
+
+/**
+ * Evaluate strategy signals for today's active session across all stored Nifty 50 stocks
+ * and persist them to the user's daily Intraday Trade Book (auto-purged at 08:30 IST).
+ */
+export function syncUserIntradayTradeBook(
+  sub,
+  strategyId = DEFAULT_INTRADAY_STRATEGY_ID,
+  {
+    allStrategies = false,
+    nowDate = new Date(),
+    rowsOverride = null,
+    indicatorsBySym = null,
+    evalByStrategy = null,
+    skipPurge = false,
+    ignoreClearedWatermark = false,
+  } = {}
+) {
+  if (!sub || typeof sub !== 'string') {
+    return { synced: 0, purgedCount: 0, activeTradeDate: null };
+  }
+  const purge = skipPurge
+    ? { purgedCount: 0, ...getPurgeCutoffDate(nowDate) }
+    : store.purgeExpiredIntradayTradeBook(nowDate, { sub });
+  const { cutoffExclusive } = purge;
+  const rows = Array.isArray(rowsOverride) ? rowsOverride : store.listIntradayCandleRows();
+  if (!rows.length) {
+    return { synced: 0, purgedCount: purge.purgedCount, activeTradeDate: null };
+  }
+
+  const strategyIds = allStrategies
+    ? INTRADAY_STRATEGIES.map((s) => s.id)
+    : [resolveIntradayStrategy(strategyId).id];
+
+  const entries = [];
+  const formingCutoffs = new Map();
+  let activeTradeDate = null;
+
+  for (const row of rows) {
+    if (!row.candles.length || !row.days.length) continue;
+    const latestDay = row.days[row.days.length - 1];
+    // Respect the next-morning 08:30 IST purge rule: never re-insert expired prior-day signals
+    if (latestDay < cutoffExclusive) continue;
+    if (!activeTradeDate || latestDay > activeTradeDate) activeTradeDate = latestDay;
+    const ind = indicatorsBySym?.get(row.sym) || computeIntradayIndicators(row.candles);
+    for (const sid of strategyIds) {
+      // Reconcile the entire latestDay scope (respecting user's Clear Book watermark) so repaints across 5m bar boundaries never linger
+      formingCutoffs.set(`${row.sym}:${sid}:${latestDay}`, {
+        tradeDate: latestDay,
+        symbol: row.sym,
+        strategyId: sid,
+        minFormingTs: 0,
+      });
+      const cachedEv = evalByStrategy?.get(sid)?.get(row.sym) || null;
+      const dayEntries = buildTradeBookEntriesForDay(row.sym, row.candles, sid, latestDay, ind, cachedEv);
+      for (const ent of dayEntries) entries.push(ent);
+    }
+  }
+
+  if (!entries.length && !formingCutoffs.size) {
+    return { synced: 0, purgedCount: purge.purgedCount, activeTradeDate };
+  }
+  const syncRes = store.syncIntradayTradeBookForUser(sub, entries, {
+    nowDate,
+    skipPurge: true,
+    ignoreClearedWatermark,
+    formingCutoffs,
+  });
+  return {
+    synced: syncRes.insertedOrUpdated,
+    purgedCount: purge.purgedCount,
+    activeTradeDate,
+  };
+}
+
+/**
+ * Summarize all 50 Nifty 50 stocks for the scanner list + return full candle & indicator series
+ * for the selected symbol under the selected strategy using memoized indicators & 8-strategy benchmarks.
+ * When `syncTradeBook` is false (read-only `/api/market/intraday/stock` switches), skips redundant
+ * full-50 SQLite Trade Book writes and evaluates/formats ONLY the requested single stock.
+ */
+export function buildIntradayWorkspacePayload(
+  sub,
+  {
+    strategyId = DEFAULT_INTRADAY_STRATEGY_ID,
+    sym = '',
+    nowDate = new Date(),
+    syncAllStrategies = false,
+    syncTradeBook = true,
+  } = {}
+) {
+  const strategy = resolveIntradayStrategy(strategyId);
+  const { meta, cache } = getCachedIntradayEvaluation();
+  const { rows, rowBySym, indicatorsBySym, evalByStrategy, stocksByStrategy, enrichedStrategies } = cache;
+
+  const hasSub = typeof sub === 'string' && Boolean(sub.trim());
+  const purge = hasSub
+    ? store.purgeExpiredIntradayTradeBook(nowDate, { sub })
+    : { purgedCount: 0, ...getPurgeCutoffDate(nowDate) };
+  let activeTradeDate = null;
+  if (syncTradeBook && hasSub) {
+    const syncRes = syncUserIntradayTradeBook(sub, strategy.id, {
+      allStrategies: syncAllStrategies,
+      nowDate,
+      rowsOverride: rows,
+      indicatorsBySym,
+      evalByStrategy,
+      skipPurge: true,
+      ignoreClearedWatermark: syncAllStrategies,
+    });
+    activeTradeDate = syncRes.activeTradeDate;
+  } else if (cache.latestTradeDate && cache.latestTradeDate >= purge.cutoffExclusive) {
+    activeTradeDate = cache.latestTradeDate;
+  }
+
+  const tbRes = hasSub
+    ? store.listIntradayTradeBook(sub, { nowDate, skipPurge: true })
+    : { items: [], todayIst: purge.todayIst, hhmm: purge.hhmm };
+  const requestedSym = typeof sym === 'string' ? sym.toUpperCase().trim() : '';
+  const chosenRow =
+    (requestedSym && rowBySym.get(requestedSym)) ||
+    rowBySym.get('RELIANCE') ||
+    rows[0] ||
+    null;
+
+  const stocks = stocksByStrategy.get(strategy.id) || [];
+  const selectedStock = getSelectedStockPayload(chosenRow, strategy.id, cache);
+  const tbItems = tbRes.items || [];
+  const activeStrategyEnriched = enrichedStrategies.find((s) => s.id === strategy.id) || enrichedStrategies[0];
+
+  return {
+    ok: true,
+    meta: {
+      ...meta,
+      maxDays: INTRADAY_MAX_DAYS,
+      pullIntervalSec: INTRADAY_PULL_INTERVAL_MS / 1000,
+      activeTradeDate,
+      isMarketLive: isNseIntradayLiveNow(nowDate),
+    },
+    strategies: enrichedStrategies,
+    activeStrategy: activeStrategyEnriched,
+    stocks,
+    selectedStock,
+    tradeBook: {
+      items: tbItems,
+      todayIst: tbRes.todayIst,
+      hhmm: tbRes.hhmm,
+      purgeHhmmIst: meta.purgeHhmmIst,
+      purgedCount: purge.purgedCount,
+      stats: computeTradeBookStats(tbItems),
+    },
+  };
+}

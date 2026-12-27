@@ -1,0 +1,431 @@
+#!/usr/bin/env python3
+"""Sync Nifty 50, Nifty 100, and Nifty 500 constituents, fundamentals, 1Y OHLCV technicals, and live prices into SQLite."""
+import argparse
+import csv
+import io
+import json
+import os
+import sys
+import time
+import zipfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import timedelta
+from urllib.parse import urlparse
+
+import requests
+
+PROJ = os.path.dirname(os.path.abspath(__file__))
+if PROJ not in sys.path:
+    sys.path.insert(0, PROJ)
+import db
+import index_sync_common as isc
+import index_sync_pipeline as isp
+import screener_fundamentals as scf
+import yahoo_market_data as ymd
+from nifty_sync_store import apply_nifty_price_updates, persist_nifty_full_sync
+
+HDR = {
+    "User-Agent": isc.DEFAULT_USER_AGENT,
+    "Accept": "*/*",
+}
+
+CONSTITUENT_URLS = {
+    "NIFTY50": "https://www.niftyindices.com/IndexConstituent/ind_nifty50list.csv",
+    "NIFTY100": "https://www.niftyindices.com/IndexConstituent/ind_nifty100list.csv",
+    "NIFTY500": "https://www.niftyindices.com/IndexConstituent/ind_nifty500list.csv",
+}
+
+BENCHMARK_NAMES = {
+    "Nifty 50": "NIFTY50",
+    "Nifty 100": "NIFTY100",
+    "Nifty 500": "NIFTY500",
+}
+
+TT_URL = "https://api.tickertape.in/screener/query"
+TT_FIELDS = [
+    "mrktCapf", "lastPrice", "pr1d", "apef", "pbr", "roe", "roce",
+    "dbtEqt", "divDps", "opmg", "aopm", "pftMrg", "strown", "rvng", "earnings",
+]
+
+
+MAX_CSV_BYTES = 10 * 1024 * 1024
+MAX_ZIP_BYTES = 25 * 1024 * 1024
+MAX_UNZIPPED_BYTES = 50 * 1024 * 1024
+ALLOWED_HOSTS = {"www.niftyindices.com", "niftyindices.com", "nsearchives.nseindia.com", "api.tickertape.in"}
+
+
+def _is_allowed_url(url):
+    return isc.is_allowed_url(url, ALLOWED_HOSTS)
+
+
+def _download_bounded(url, max_bytes, timeout=12, max_redirects=3):
+    return isc.download_bounded(url, ALLOWED_HOSTS, HDR, max_bytes, timeout=timeout, max_redirects=max_redirects)
+
+
+def _f(v):
+    return isc.safe_float(v)
+
+
+build_fund_dict = isp.build_nifty_fund_dict
+
+
+def fetch_constituents(timeout=15):
+    """Download official NSE Nifty 50 / 100 / 500 constituent lists."""
+    stocks = {}
+
+    def _get(code, url):
+        status, raw = _download_bounded(url, MAX_CSV_BYTES, timeout=timeout)
+        if status != 200 or not raw:
+            raise RuntimeError(f"Failed to download {code} constituent list (HTTP {status})")
+        text = raw.decode("utf-8-sig", errors="replace")
+        rows = []
+        for row in csv.DictReader(io.StringIO(text)):
+            sym = str(row.get("Symbol") or "").strip().upper()
+            if not sym or sym.startswith("DUMMY"):
+                continue
+            rows.append({
+                "sym": sym,
+                "name": str(row.get("Company Name") or sym).strip(),
+                "sector": str(row.get("Industry") or "Other").strip() or "Other",
+                "isin": str(row.get("ISIN Code") or "").strip(),
+            })
+        return code, rows
+
+    min_expected = {"NIFTY50": 40, "NIFTY100": 80, "NIFTY500": 400}
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        futs = [ex.submit(_get, code, url) for code, url in CONSTITUENT_URLS.items()]
+        for fut in as_completed(futs):
+            code, rows = fut.result()
+            if len(rows) < min_expected.get(code, 1):
+                raise RuntimeError(f"Incomplete NSE constituent list for {code}: got {len(rows)} rows")
+            for it in rows:
+                entry = stocks.setdefault(it["sym"], {
+                    "sym": it["sym"],
+                    "name": it["name"],
+                    "sector": it["sector"],
+                    "isin": it["isin"],
+                    "in_nifty50": 0,
+                    "in_nifty100": 0,
+                    "in_nifty500": 0,
+                })
+                if not entry["name"] or entry["name"] == it["sym"]:
+                    entry["name"] = it["name"]
+                if not entry["isin"] and it["isin"]:
+                    entry["isin"] = it["isin"]
+                if entry["sector"] == "Other" and it["sector"] != "Other":
+                    entry["sector"] = it["sector"]
+                if code == "NIFTY50":
+                    entry["in_nifty50"] = 1
+                    entry["in_nifty100"] = 1
+                    entry["in_nifty500"] = 1
+                elif code == "NIFTY100":
+                    entry["in_nifty100"] = 1
+                    entry["in_nifty500"] = 1
+                else:
+                    entry["in_nifty500"] = 1
+    return stocks
+
+
+def fetch_benchmarks(timeout=12):
+    """Fetch latest Nifty 50 / 100 / 500 benchmark close, change, P/E, P/B, Div Yield from NSE archives."""
+    ist_today = db.ist_now().date()
+    for back in range(0, 12):
+        d = ist_today - timedelta(days=back)
+        if d.weekday() >= 5:
+            continue
+        url = f"https://nsearchives.nseindia.com/content/indices/ind_close_all_{d.strftime('%d%m%Y')}.csv"
+        try:
+            status, raw = _download_bounded(url, MAX_CSV_BYTES, timeout=timeout)
+            if status != 200 or not raw:
+                continue
+            text = raw.decode("utf-8-sig", errors="replace")
+            if "Index Name" not in text[:200]:
+                continue
+            out = {}
+            for row in csv.DictReader(io.StringIO(text)):
+                name = str(row.get("Index Name") or "").strip()
+                code = BENCHMARK_NAMES.get(name)
+                if not code:
+                    continue
+                cls = _f(row.get("Closing Index Value")) or 0.0
+                pts = _f(row.get("Points Change")) or 0.0
+                pct = _f(row.get("Change(%)")) or 0.0
+                out[code] = {
+                    "code": code,
+                    "name": name,
+                    "last_value": round(cls, 2),
+                    "prev_close": round(cls - pts, 2),
+                    "points_change": round(pts, 2),
+                    "pct_change": round(pct, 2),
+                    "open": _f(row.get("Open Index Value")),
+                    "high": _f(row.get("High Index Value")),
+                    "low": _f(row.get("Low Index Value")),
+                    "pe": _f(row.get("P/E")),
+                    "pb": _f(row.get("P/B")),
+                    "div_yield": _f(row.get("Div Yield")),
+                    "turnover_cr": _f(row.get("Turnover (Rs. Cr.)")),
+                    "as_of": d.strftime("%Y-%m-%d"),
+                }
+            if out:
+                return out
+        except Exception:
+            continue
+    return {}
+
+
+def fetch_tickertape_snapshot(max_stocks=2500, timeout=15):
+    """Fetch live/latest LTP, 1D %, and all 10 fundamental ratios for NSE equities via TickerTape screener."""
+    out = {}
+    if not _is_allowed_url(TT_URL) or not isc.validate_public_host((urlparse(TT_URL).hostname or "").lower()):
+        return out
+    page_size = 500
+    headers = {**HDR, "Content-Type": "application/json"}
+    with requests.Session() as sess:
+        sess.trust_env = False
+        for offset in range(0, max_stocks, page_size):
+            payload = {
+                "match": {},
+                "sortBy": "mrktCapf",
+                "sortOrder": -1,
+                "project": TT_FIELDS,
+                "offset": offset,
+                "count": page_size,
+            }
+            try:
+                data_obj = None
+                for attempt in range(2):
+                    wall_deadline = time.monotonic() + max(15.0, float(timeout) * 2.5)
+                    with sess.post(TT_URL, headers=headers, json=payload, timeout=timeout, stream=True, allow_redirects=False, verify=True) as r:
+                        if r.status_code == 429 and attempt == 0:
+                            time.sleep(1.5)
+                            continue
+                        if r.status_code != 200:
+                            break
+                        raw_body = isc.read_bounded_response(r, MAX_CSV_BYTES, deadline=wall_deadline)
+                        if raw_body is None:
+                            break
+                        data_obj = json.loads(raw_body.decode("utf-8", errors="replace"))
+                        break
+                if not isinstance(data_obj, dict):
+                    break
+                results = (data_obj.get("data") or {}).get("results") or []
+                if not results:
+                    break
+                for item in results:
+                    st = item.get("stock") or {}
+                    info = st.get("info") or {}
+                    ar = st.get("advancedRatios") or {}
+                    sym = str(info.get("ticker") or "").strip().upper()
+                    if not sym:
+                        continue
+                    out[sym] = {
+                        "name": info.get("name") or sym,
+                        "sector": info.get("sector") or ar.get("sector") or "",
+                        "lastPrice": _f(ar.get("lastPrice")),
+                        "pr1d": _f(ar.get("pr1d")),
+                        "mcapCr": _f(ar.get("mrktCapf")),
+                        "pe": _f(ar.get("apef")),
+                        "pb": _f(ar.get("pbr")),
+                        "roe": _f(ar.get("roe")),
+                        "roce": _f(ar.get("roce")),
+                        "de": _f(ar.get("dbtEqt")),
+                        "divYield": _f(ar.get("divDps")),
+                        "opm": _f(ar.get("opmg")) if _f(ar.get("opmg")) is not None else _f(ar.get("aopm")),
+                        "npm": _f(ar.get("pftMrg")),
+                        "promoter": _f(ar.get("strown")),
+                        "revGrowth": _f(ar.get("rvng")),
+                        "patGrowth": _f(ar.get("earnings")),
+                    }
+                if len(results) < page_size:
+                    break
+            except Exception:
+                break
+    return out
+
+
+def _download_bhav_day(day_iso, sym_set, timeout=12):
+    url = f"https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{day_iso.replace('-', '')}_F_0000.csv.zip"
+    try:
+        status, raw_zip = _download_bounded(url, MAX_ZIP_BYTES, timeout=timeout)
+        if status != 200 or not raw_zip or len(raw_zip) < 500:
+            return day_iso, None
+        with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
+            names = zf.namelist()
+            if not names:
+                return day_iso, None
+            csv_name = next((n for n in names if n.lower().endswith(".csv")), names[0])
+            info = zf.getinfo(csv_name)
+            if info.file_size > MAX_UNZIPPED_BYTES:
+                return day_iso, None
+            rows = {}
+            with zf.open(info) as f:
+                raw_csv = f.read(MAX_UNZIPPED_BYTES + 1)
+                if len(raw_csv) > MAX_UNZIPPED_BYTES:
+                    return day_iso, None
+            for row in csv.DictReader(io.StringIO(raw_csv.decode("utf-8-sig", errors="replace"))):
+                sym = str(row.get("TckrSymb") or "").strip().upper()
+                if sym not in sym_set:
+                    continue
+                srs = str(row.get("SctySrs") or "").strip().upper()
+                if srs not in ("EQ", "BE", "BZ", "SM", "BL", "RR", "IV"):
+                    continue
+                if sym in rows and srs != "EQ":
+                    continue
+                cls = _f(row.get("ClsPric"))
+                if cls is None or cls <= 0:
+                    continue
+                op = _f(row.get("OpnPric")) or cls
+                hi = _f(row.get("HghPric")) or cls
+                lo = _f(row.get("LwPric")) or cls
+                prev = _f(row.get("PrvsClsgPric")) or cls
+                vol = _f(row.get("TtlTradgVol")) or 0.0
+                rows[sym] = {
+                    "date": day_iso,
+                    "open": op,
+                    "high": hi,
+                    "low": lo,
+                    "close": cls,
+                    "prev": prev,
+                    "volume": vol,
+                }
+        return day_iso, rows
+    except Exception:
+        return day_iso, None
+
+
+def fetch_bhavcopy_history(sym_set, calendar_days=375, max_workers=14):
+    """Fetch ~1 year of daily NSE CM Bhavcopy OHLCV for sym_set using concurrent downloads."""
+    ist_today = db.ist_now().date()
+    weekdays = []
+    for back in range(0, calendar_days):
+        d = ist_today - timedelta(days=back)
+        if d.weekday() < 5:
+            weekdays.append(d.strftime("%Y-%m-%d"))
+
+    per_day = {}
+    with ThreadPoolExecutor(max_workers=max_workers) as ex:
+        futs = [ex.submit(_download_bhav_day, iso, sym_set) for iso in weekdays]
+        for fut in as_completed(futs):
+            day_iso, rows = fut.result()
+            if rows:
+                per_day[day_iso] = rows
+
+    sorted_days = sorted(per_day.keys())
+    candles_by_sym = {s: [] for s in sym_set}
+    latest_by_sym = {}
+    for day_iso in sorted_days:
+        day_rows = per_day[day_iso]
+        for sym, c in day_rows.items():
+            candles_by_sym[sym].append(c)
+            latest_by_sym[sym] = c
+
+    # Back-adjust any raw Bhavcopy series containing unadjusted splits/bonuses/demergers deterministically
+    for sym, bars in candles_by_sym.items():
+        if ymd.has_unadjusted_split_jump(bars):
+            adjusted = ymd.adjust_unadjusted_splits(bars)
+            candles_by_sym[sym] = adjusted
+            if adjusted:
+                latest_by_sym[sym] = adjusted[-1]
+
+    return candles_by_sym, latest_by_sym, (sorted_days[-1] if sorted_days else None)
+
+
+def _needs_nifty_screener_tiebreak(sym, tt):
+    if not tt:
+        return True
+    pe = _f(tt.get("pe"))
+    pb = _f(tt.get("pb"))
+    roe = _f(tt.get("roe"))
+    roce = _f(tt.get("roce"))
+    dy = _f(tt.get("divYield"))
+    opm = _f(tt.get("opm"))
+    npm = _f(tt.get("npm"))
+    de = _f(tt.get("de"))
+    rg = _f(tt.get("revGrowth"))
+    pg = _f(tt.get("patGrowth"))
+    if any(v is None for v in (pe, pb, roe, roce, opm, npm, de, rg, pg)):
+        return True
+    if pe is not None and pe > 0 and pb is not None and pb > 0 and roe is not None and roe > 1.0:
+        imp_pe = pb / (roe / 100.0)
+        if pe / imp_pe > 2.5 or pe / imp_pe < 0.40:
+            return True
+    if pe is not None and pe > 0 and dy is not None and (dy * pe) > 150.0:
+        return True
+    if pe is not None and pe > 0 and ((roe is not None and roe < 0) or (npm is not None and npm < 0)):
+        return True
+    if pe is not None and pe <= 0 and ((roe is not None and roe > 0) or (npm is not None and npm > 0)):
+        return True
+    if roe is not None and roce is not None and roe > 15.0 and roce < roe * 0.55:
+        return True
+    return False
+
+
+def full_sync(conn, calendar_days=375):
+    """Run full sync of Nifty 50 / 100 / 500 constituents, fundamentals, 1Y OHLCV technicals, and benchmarks."""
+    stocks_meta = fetch_constituents()
+    if not stocks_meta:
+        raise RuntimeError("Could not fetch NSE Nifty constituent lists.")
+    benchmarks = fetch_benchmarks()
+    tt_map = fetch_tickertape_snapshot()
+    candles_by_sym, latest_by_sym, last_bhav_day = fetch_bhavcopy_history(
+        set(stocks_meta.keys()), calendar_days=calendar_days
+    )
+
+    # Rescue short Bhavcopy history (< 200 bars, e.g. renamed/demerged NSE tickers like HEGAM & ICICILIFE) via Yahoo .NS/.BO
+    short_syms = [s for s in stocks_meta if len(candles_by_sym.get(s) or []) < 200]
+    if short_syms:
+        ysess, ycrumb = ymd.create_yahoo_crumb_session(timeout=10)
+        try:
+            for s in short_syms:
+                cur = candles_by_sym.get(s) or []
+                best = ymd.fetch_best_in_yahoo_candles(s, cur, ysess, ycrumb, timeout=10, delay=0.06)
+                if len(best) > len(cur):
+                    candles_by_sym[s] = best
+                    latest_by_sym[s] = best[-1]
+        finally:
+            try:
+                ysess.close()
+            except Exception:
+                pass
+
+    # Run Screener.in TTM tie-break for all Nifty 50 flagships plus any Nifty 500 stock with missing/anomalous TickerTape ratios
+    sc_targets = [
+        (s, stocks_meta[s].get("name") or s)
+        for s in sorted(stocks_meta.keys())
+        if stocks_meta[s].get("in_nifty50") or _needs_nifty_screener_tiebreak(s, tt_map.get(s))
+    ]
+    sc_map = scf.fetch_screener_batch(sc_targets, max_workers=2) if sc_targets else {}
+
+    return persist_nifty_full_sync(
+        conn, stocks_meta, benchmarks, tt_map, candles_by_sym, latest_by_sym, last_bhav_day, sc_map=sc_map
+    )
+
+
+def refresh_prices_fast(conn, kite_quotes=None, fetch_remote=True):
+    """Fast (~1-2s) price refresh for all Nifty 50 / 100 / 500 stocks and benchmarks."""
+    tt_map = fetch_tickertape_snapshot() if fetch_remote else {}
+    benchmarks = fetch_benchmarks() if fetch_remote else {}
+    return apply_nifty_price_updates(conn, tt_map, benchmarks, kite_quotes=kite_quotes)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--mode", choices=["full", "prices"], default="prices")
+    ap.add_argument("--days", type=int, default=375)
+    ap.add_argument("--db", default="", help="Optional path to meridian.db")
+    ap.add_argument("--no-remote", action="store_true", help="Skip remote network fetches (for offline tests)")
+    args = ap.parse_args()
+
+    conn = db.get_conn(args.db or None)
+    try:
+        if args.mode == "full":
+            res = full_sync(conn, calendar_days=max(30, min(730, args.days)))
+        else:
+            res = refresh_prices_fast(conn, fetch_remote=not args.no_remote)
+        print(db.safe_json_dumps(res))
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    main()
