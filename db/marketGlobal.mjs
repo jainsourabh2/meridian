@@ -1,0 +1,275 @@
+import { db, getIstDay, parseJsonSafe, withWriteTx } from './connection.mjs';
+import { isStrictIsoDate, safeDate, stripUnsafeKeys } from './helpers.mjs';
+import { optNum, safeNum } from '../src/utils/safePrimitives.js';
+
+const FX_META_KEY = 'fx_usd_inr_json';
+const INDICATOR_SYNC_META_KEY = 'indicator_eod_sync_json';
+const INDICATOR_HEALTH_META_KEY = 'indicator_health_json';
+const KITE_CONNECT_META_KEY = 'kite_connect_config_json';
+
+function mapGlobalSnapshotRow(r) {
+  if (!r) return null;
+  const parsed = parseJsonSafe(r.payload_json, {});
+  const quotes = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? stripUnsafeKeys(parsed) : {};
+  return {
+    day: r.day,
+    slot: r.slot || 'live',
+    fetchedAt: r.fetched_at,
+    triggerSource: r.trigger_source || 'manual',
+    score: safeNum(r.score, 0),
+    verdict: r.verdict || '',
+    estGapPct: safeNum(r.est_gap_pct, 0),
+    niftyPrevClose: optNum(r.nifty_prev_close),
+    quotes,
+  };
+}
+
+export function saveGlobalMarketSnapshot({
+  day,
+  slot = 'live',
+  fetchedAt,
+  triggerSource = 'manual',
+  score = 0,
+  verdict = '',
+  estGapPct = 0,
+  niftyPrevClose = null,
+  quotes = {},
+} = {}) {
+  const safeDay = safeDate(day);
+  const safeFetchedAt = typeof fetchedAt === 'string'
+    && fetchedAt.trim()
+    && isStrictIsoDate(fetchedAt.trim().slice(0, 10))
+    && Number.isFinite(Date.parse(fetchedAt))
+    ? fetchedAt.trim().slice(0, 40)
+    : new Date().toISOString();
+  const safeSlot = slot === '08:15' ? '08:15' : 'live';
+  const safeTrigger = String(triggerSource || 'manual').slice(0, 40);
+  const safeScore = safeNum(score, 0);
+  const safeVerdict = String(verdict || '').slice(0, 80);
+  const safeGap = safeNum(estGapPct, 0);
+  const safeNifty = optNum(niftyPrevClose);
+  let payload = '{}';
+  if (quotes && typeof quotes === 'object' && !Array.isArray(quotes)) {
+    try {
+      payload = JSON.stringify(stripUnsafeKeys(quotes));
+    } catch {
+      payload = '{}';
+    }
+  }
+
+  return withWriteTx(() => {
+    db.prepare(
+      `INSERT INTO global_market_snapshots (day, slot, fetched_at, trigger_source, score, verdict, est_gap_pct, nifty_prev_close, payload_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(day) DO UPDATE SET
+         slot = CASE WHEN excluded.slot = '08:15' THEN '08:15' ELSE global_market_snapshots.slot END,
+         fetched_at = excluded.fetched_at,
+         trigger_source = excluded.trigger_source,
+         score = excluded.score,
+         verdict = excluded.verdict,
+         est_gap_pct = excluded.est_gap_pct,
+         nifty_prev_close = excluded.nifty_prev_close,
+         payload_json = excluded.payload_json`
+    ).run(safeDay, safeSlot, safeFetchedAt, safeTrigger, safeScore, safeVerdict, safeGap, safeNifty, payload);
+
+    db.prepare(
+      `DELETE FROM global_market_snapshots
+       WHERE day NOT IN (SELECT day FROM global_market_snapshots ORDER BY day DESC LIMIT 45)`
+    ).run();
+
+    return mapGlobalSnapshotRow(db.prepare('SELECT * FROM global_market_snapshots WHERE day = ?').get(safeDay));
+  });
+}
+
+export function getLatestGlobalMarketSnapshot() {
+  const row = db.prepare('SELECT * FROM global_market_snapshots ORDER BY day DESC, fetched_at DESC LIMIT 1').get();
+  return mapGlobalSnapshotRow(row);
+}
+
+export function hasScheduledGlobalSnapshotForDay(day) {
+  const safeDay = day == null ? getIstDay() : safeDate(day, '');
+  if (!safeDay) return false;
+  const row = db.prepare("SELECT day FROM global_market_snapshots WHERE day = ? AND slot = '08:15'").get(safeDay);
+  return Boolean(row);
+}
+
+export function listGlobalMarketSnapshots(limit = 14) {
+  const limRaw = optNum(limit);
+  const n = Math.min(45, Math.max(1, limRaw != null ? Math.floor(limRaw) : 14));
+  const rows = db
+    .prepare(
+      `SELECT day, slot, fetched_at, trigger_source, score, verdict, est_gap_pct, nifty_prev_close
+       FROM global_market_snapshots
+       ORDER BY day DESC
+       LIMIT ?`
+    )
+    .all(n);
+  return rows.map((r) => ({
+    day: r.day,
+    slot: r.slot || 'live',
+    fetchedAt: r.fetched_at,
+    triggerSource: r.trigger_source || 'manual',
+    score: safeNum(r.score, 0),
+    verdict: r.verdict || '',
+    estGapPct: safeNum(r.est_gap_pct, 0),
+    niftyPrevClose: optNum(r.nifty_prev_close),
+  }));
+}
+
+export function getUsdInrMeta() {
+  const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(FX_META_KEY);
+  const parsed = parseJsonSafe(row?.value, null);
+  const rate = optNum(parsed?.rate);
+  if (rate == null || rate < 40 || rate > 200) return null;
+  const pc = optNum(parsed?.prevClose);
+  const chg = optNum(parsed?.changePct);
+  return {
+    rate: Number(rate.toFixed(4)),
+    prevClose: pc != null && pc >= 40 && pc <= 200 ? Number(pc.toFixed(4)) : null,
+    changePct: chg != null ? Number(chg.toFixed(2)) : null,
+    day: isStrictIsoDate(parsed?.day) ? parsed.day : null,
+    slot: parsed?.slot === '08:00' ? '08:00' : 'live',
+    updatedAt: typeof parsed?.updatedAt === 'string' && parsed.updatedAt ? parsed.updatedAt : null,
+    source: typeof parsed?.source === 'string' ? parsed.source.slice(0, 80) : '',
+    triggerSource: typeof parsed?.triggerSource === 'string' ? parsed.triggerSource.slice(0, 40) : 'manual',
+  };
+}
+
+export function saveUsdInrMeta({
+  rate,
+  prevClose = null,
+  changePct = null,
+  day = null,
+  slot = 'live',
+  updatedAt = null,
+  source = '',
+  triggerSource = 'manual',
+} = {}) {
+  const rateNum = optNum(rate);
+  if (rateNum == null || rateNum < 40 || rateNum > 200) return null;
+  const safeDay = safeDate(day);
+  const pcNum = optNum(prevClose);
+  const chgNum = optNum(changePct);
+  return withWriteTx(() => {
+    const existing = getUsdInrMeta();
+    const keepMorningSlot = existing && existing.day === safeDay && existing.slot === '08:00';
+    const safeSlot = slot === '08:00' || keepMorningSlot ? '08:00' : 'live';
+    const rec = {
+      rate: Number(rateNum.toFixed(4)),
+      prevClose: pcNum != null && pcNum >= 40 && pcNum <= 200 ? Number(pcNum.toFixed(4)) : null,
+      changePct: chgNum != null ? Number(chgNum.toFixed(2)) : null,
+      day: safeDay,
+      slot: safeSlot,
+      updatedAt: typeof updatedAt === 'string' && updatedAt ? updatedAt : new Date().toISOString(),
+      source: String(source || '').slice(0, 80),
+      triggerSource: String(triggerSource || 'manual').slice(0, 40),
+    };
+    db.prepare(
+      'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+    ).run(FX_META_KEY, JSON.stringify(rec));
+    return rec;
+  });
+}
+
+export function hasScheduledUsdInrForDay(day) {
+  const safeDay = day == null ? getIstDay() : safeDate(day, '');
+  if (!safeDay) return false;
+  const cur = getUsdInrMeta();
+  return Boolean(cur && cur.day === safeDay && cur.slot === '08:00' && cur.rate >= 40 && cur.rate <= 200);
+}
+
+function sanitizeRunRecord(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const at = typeof raw.at === 'string' && raw.at ? raw.at.slice(0, 40) : null;
+  const day = isStrictIsoDate(raw.day) ? raw.day : null;
+  const market = raw.market === 'IN' || raw.market === 'US' ? raw.market : 'ALL';
+  return {
+    at,
+    day,
+    market,
+    trigger: typeof raw.trigger === 'string' ? raw.trigger.slice(0, 40) : 'manual',
+    ok: Boolean(raw.ok),
+    holdingsUpdated: Math.max(0, Math.floor(safeNum(raw.holdingsUpdated, 0))),
+    screenerTiebreaks: Math.max(0, Math.floor(safeNum(raw.screenerTiebreaks, 0))),
+    niftyUpdated: Math.max(0, Math.floor(safeNum(raw.niftyUpdated, 0))),
+    usUpdated: Math.max(0, Math.floor(safeNum(raw.usUpdated, 0))),
+    durationMs: Math.max(0, Math.floor(safeNum(raw.durationMs, 0))),
+    error: typeof raw.error === 'string' && raw.error ? raw.error.slice(0, 200) : null,
+  };
+}
+
+export function getIndicatorSyncMeta() {
+  const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(INDICATOR_SYNC_META_KEY);
+  const parsed = parseJsonSafe(row?.value, null);
+  const isoOrNull = (v) => (isStrictIsoDate(v) ? v : null);
+  return {
+    inLastScheduledDay: isoOrNull(parsed?.inLastScheduledDay),
+    usLastScheduledDay: isoOrNull(parsed?.usLastScheduledDay),
+    inLastRun: sanitizeRunRecord(parsed?.inLastRun),
+    usLastRun: sanitizeRunRecord(parsed?.usLastRun),
+    lastManualRun: sanitizeRunRecord(parsed?.lastManualRun),
+  };
+}
+
+export function saveIndicatorSyncMeta(patch = {}) {
+  return withWriteTx(() => {
+    const cur = getIndicatorSyncMeta();
+    const isoOrKeep = (v, prev) => (isStrictIsoDate(v) ? v : prev);
+    const next = {
+      inLastScheduledDay: isoOrKeep(patch.inLastScheduledDay, cur.inLastScheduledDay),
+      usLastScheduledDay: isoOrKeep(patch.usLastScheduledDay, cur.usLastScheduledDay),
+      inLastRun: patch.inLastRun ? sanitizeRunRecord(patch.inLastRun) : cur.inLastRun,
+      usLastRun: patch.usLastRun ? sanitizeRunRecord(patch.usLastRun) : cur.usLastRun,
+      lastManualRun: patch.lastManualRun ? sanitizeRunRecord(patch.lastManualRun) : cur.lastManualRun,
+    };
+    db.prepare(
+      'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+    ).run(INDICATOR_SYNC_META_KEY, JSON.stringify(next));
+    return next;
+  });
+}
+
+export function hasScheduledIndicatorSyncForDay(market, day) {
+  const safeDay = day == null ? getIstDay() : safeDate(day, '');
+  if (!safeDay) return false;
+  const cur = getIndicatorSyncMeta();
+  const m = String(market || '').toUpperCase();
+  if (m === 'IN') return cur.inLastScheduledDay === safeDay;
+  if (m === 'US') return cur.usLastScheduledDay === safeDay;
+  return false;
+}
+
+export function getIndicatorHealthMeta() {
+  const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(INDICATOR_HEALTH_META_KEY);
+  const parsed = parseJsonSafe(row?.value, null);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  return {
+    status: parsed.status === 'verified' ? 'verified' : 'anomalies',
+    checkedAt: typeof parsed.checkedAt === 'string' ? parsed.checkedAt : null,
+    anomalyCount: Math.max(0, Math.floor(safeNum(parsed.anomalyCount, 0))),
+    quarantinedCount: Math.max(0, Math.floor(safeNum(parsed.quarantinedCount, 0))),
+    totalInstruments: Math.max(0, Math.floor(safeNum(parsed.totalInstruments, 0))),
+    inCount: Math.max(0, Math.floor(safeNum(parsed.inCount, 0))),
+    usCount: Math.max(0, Math.floor(safeNum(parsed.usCount, 0))),
+    holdingsCount: Math.max(0, Math.floor(safeNum(parsed.holdingsCount, 0))),
+    asOfIn: typeof parsed.asOfIn === 'string' ? parsed.asOfIn : null,
+    asOfUs: typeof parsed.asOfUs === 'string' ? parsed.asOfUs : null,
+    flagCounts: parsed.flagCounts && typeof parsed.flagCounts === 'object' && !Array.isArray(parsed.flagCounts) ? parsed.flagCounts : {},
+    checks: Array.isArray(parsed.checks) ? parsed.checks : [],
+    guardedSymbols: Array.isArray(parsed.guardedSymbols) ? parsed.guardedSymbols : [],
+  };
+}
+
+export function getKiteConnectMeta() {
+  const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(KITE_CONNECT_META_KEY);
+  const parsed = parseJsonSafe(row?.value, null);
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+}
+
+export function saveKiteConnectMeta(nextObj) {
+  const safeObj = nextObj && typeof nextObj === 'object' && !Array.isArray(nextObj) ? nextObj : {};
+  db.prepare(
+    'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+  ).run(KITE_CONNECT_META_KEY, JSON.stringify(safeObj));
+  return getKiteConnectMeta();
+}

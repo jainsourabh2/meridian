@@ -1,0 +1,240 @@
+/* --- Topbar Guide Trigger, On-Page Banner & Inline Trigger (always eager on boot) --- */
+
+.guidebook-topbar-btn {
+  gap: 5px;
+  padding: 0 10px;
+  width: auto;
+  min-width: 34px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
+}
+
+.guidebook-topbar-btn:hover,
+.guidebook-topbar-btn.active {
+  color: var(--on-accent);
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.guidebook-topbar-btn-icon-only {
+  padding: 0;
+  width: 32px;
+  min-width: 32px;
+}
+
+@media (max-width: 680px) {
+  .guidebook-topbar-label {
+    display: none;
+  }
+
+  .guidebook-topbar-btn {
+    padding: 0;
+    width: 32px;
+    min-width: 32px;
+  }
+}
+
+@media (max-width: 480px) {
+  .brand {
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+  .brand-mobile-actions {
+    gap: 4px;
+    flex-wrap: nowrap;
+  }
+  .brand-mobile-actions .topbar-icon-btn,
+  .brand-mobile-actions .guidebook-topbar-btn {
+    width: 34px;
+    height: 34px;
+    min-width: 34px;
+    padding: 0;
+  }
+}
+
+.guidebook-page-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface));
+}
+
+.guidebook-page-bar-info {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.guidebook-page-bar-ico {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--on-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.guidebook-page-bar-text {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+  font-size: var(--text-xs);
+}
+
+.guidebook-page-bar-text strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.guidebook-page-bar-meta {
+  color: var(--ink-muted);
+}
+
+.guidebook-page-bar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+  font-family: inherit;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 140ms var(--ease), color 140ms var(--ease), box-shadow 140ms var(--ease);
+}
+
+.guidebook-page-bar-btn:hover,
+.guidebook-page-bar-btn.active {
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.guidebook-page-bar-kbd {
+  font-family: inherit;
+  font-size: 0.66rem;
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, currentColor 45%, transparent);
+  line-height: 1.45;
+}
+
+.guidebook-inline-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--border));
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 140ms var(--ease), color 140ms var(--ease), background-color 140ms var(--ease);
+}
+
+.guidebook-inline-trigger:hover {
+  color: var(--on-accent);
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.guidebook-page-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.guidebook-page-bar-btn-subtle {
+  border-color: color-mix(in srgb, var(--profit) 38%, var(--border));
+  color: var(--profit);
+  background: var(--surface);
+}
+
+.guidebook-page-bar-btn-subtle:hover,
+.guidebook-page-bar-btn-subtle.active {
+  background: var(--profit);
+  border-color: var(--profit);
+  color: #ffffff;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--profit) 26%, transparent);
+}
+
+.footer-data-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  margin-left: 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--profit) 34%, var(--border));
+  background: var(--profit-soft);
+  color: var(--profit);
+  font-family: inherit;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background-color 140ms var(--ease), color 140ms var(--ease), border-color 140ms var(--ease);
+}
+
+.footer-data-btn:hover {
+  background: var(--profit);
+  border-color: var(--profit);
+  color: #ffffff;
+}
+
+:root[data-theme="dark"] .guidebook-page-bar-btn-subtle:hover,
+:root[data-theme="dark"] .guidebook-page-bar-btn-subtle.active,
+:root[data-theme="dark"] .footer-data-btn:hover {
+  color: #042f2e;
+}
+
+@media (max-width: 680px) {
+  .guidebook-page-bar-kbd {
+    display: none;
+  }
+  .footer-data-btn {
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 480px) {
+  .guidebook-page-bar {
+    padding: 8px 10px;
+    gap: 8px;
+  }
+  .guidebook-page-bar-meta {
+    display: none;
+  }
+  .guidebook-page-bar-actions {
+    width: 100%;
+  }
+  .guidebook-page-bar-actions .guidebook-page-bar-btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+}

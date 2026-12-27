@@ -1,0 +1,661 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import * as store from '../../db.mjs';
+import { ROOT, isUsHolding } from '../config.mjs';
+import { optNum } from '../../src/utils/safePrimitives.js';
+import { createAntigravityConversation } from '../prompts.mjs';
+import { triggerNiftyPriceRefreshAsync, triggerUsPriceRefreshAsync } from './indices.mjs';
+import { handleGlobalCuesRoutes } from './globalCues.mjs';
+import { handleIntradayRoutes } from './intraday.mjs';
+import { handleWatchlistRoutes } from './watchlist.mjs';
+import { isPlainObject, parsePythonJsonTail, trySendNotModified } from '../utils/http.mjs';
+import { getIndicatorSyncStatus, runIndicatorIntegrityAudit, runIndicatorSync } from '../utils/indicatorSync.mjs';
+import { fetchKiteOhlcQuotes, isKiteSessionActive } from '../utils/kiteConnect.mjs';
+import { invalidateUserCaches } from '../utils/userCacheCleanup.mjs';
+import {
+  UNTRUSTED_DATA_GUARD,
+  buildSafeChildEnv,
+  checkRateLimit,
+  isAdminSession,
+  makeTempJsonPath,
+  readBody,
+  sanitizeEmailLabel,
+  sanitizeSub,
+  sanitizeSym,
+  unlinkTempFiles,
+} from '../security.mjs';
+
+const execFileAsync = promisify(execFile);
+const inflightDirectPriceRefresh = new Set();
+
+export async function handleMarketRoutes(req, res, url, ctx) {
+  if (await handleGlobalCuesRoutes(req, res, url, ctx)) return true;
+  if (await handleIntradayRoutes(req, res, url, ctx)) return true;
+  if (await handleWatchlistRoutes(req, res, url, ctx)) return true;
+  const { session, sub } = ctx;
+
+      if (req.method === 'GET' && url.pathname === '/api/market/indicators/status') {
+        res.end(JSON.stringify({ ok: true, ...getIndicatorSyncStatus(new Date(), sub, { isAdmin: isAdminSession(session) }) }));
+        return true;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/market/indicators/health') {
+        if (!checkRateLimit(`indhealth:${sub}`, 60)) {
+          res.statusCode = 429;
+          res.end(JSON.stringify({ ok: false, error: 'Too many indicator health requests. Please wait a minute.' }));
+          return true;
+        }
+        const isAdmin = isAdminSession(session);
+        const rawHealth = store.getIndicatorHealthMeta();
+        let health = rawHealth;
+        let canonical = store.getCanonicalStats();
+        if (!isAdmin) {
+          // Redact cross-account holding details (private holding symbols, off-index counts, mixed-table failure counts) for non-admins
+          const inIdxSyms = new Set((store.getIndexStocks('NIFTY500') || []).map((s) => s.sym));
+          const usIdxSyms = new Set((store.getUsIndexStocks('ALL') || []).map((s) => s.sym));
+          const publicIn = inIdxSyms.size;
+          const publicUs = usIdxSyms.size;
+          const publicTotal = publicIn + publicUs;
+          if (canonical && typeof canonical === 'object') {
+            canonical = { ...canonical, total: publicTotal, inCount: publicIn, usCount: publicUs };
+          }
+          if (rawHealth && typeof rawHealth === 'object') {
+            const PUBLIC_IMPORTANT_FLAGS = new Set(['PE_DISTORTED', 'NASDAQ_FALLBACK', 'ETF_BASELINE', 'HIGH_PAYOUT']);
+            const HOLDING_SCOPED_CHECKS = new Set(['cross_view_parity', 'ohlcv_parity']);
+            const MIXED_COUNT_DETAILS = {
+              canonical_coverage: `${publicTotal} public index instruments covered in the canonical store with typed status flags.`,
+              score_conservation: 'Instruments verified for Fund + Tech = Total, pillar sums, ETF 30/60 baseline, and signal thresholds.',
+              accounting_invariants: 'Canonical and index rows verified for 0 loss-maker +PAT growth contradictions, ETF N/A parity, and strict finite JSON.',
+              chart_split_continuity: '1Y OHLCV series scanned for unadjusted split, bonus, or demerger price cliffs.',
+            };
+            const visibleChecks = Array.isArray(rawHealth.checks)
+              ? rawHealth.checks
+                .filter((c) => c && !HOLDING_SCOPED_CHECKS.has(c.id))
+                .map((c) => {
+                  const pubCntRaw = optNum(c.publicIssueCount);
+                  const pubCnt = pubCntRaw != null ? Math.max(0, Math.floor(pubCntRaw)) : null;
+                  const checked = (c.id === 'canonical_coverage' || c.id === 'completeness_freshness')
+                    ? publicTotal
+                    : (Object.hasOwn(MIXED_COUNT_DETAILS, c.id) ? null : c.checked);
+                  const detail = Object.hasOwn(MIXED_COUNT_DETAILS, c.id) ? MIXED_COUNT_DETAILS[c.id] : c.detail;
+                  return {
+                    ...c,
+                    checked,
+                    detail,
+                    issueCount: pubCnt,
+                    passed: pubCnt != null ? pubCnt === 0 : true,
+                    issues: [],
+                  };
+                })
+              : [];
+            const visibleAnomalies = visibleChecks.reduce(
+              (sum, c) => sum + Math.max(0, Math.floor(optNum(c.issueCount) ?? 0)),
+              0
+            );
+            const visibleGuarded = Array.isArray(rawHealth.guardedSymbols)
+              ? rawHealth.guardedSymbols.filter((g) => (
+                g
+                && (g.market === 'US' ? usIdxSyms.has(g.sym) : inIdxSyms.has(g.sym))
+                && Array.isArray(g.flags)
+                && g.flags.some((fl) => PUBLIC_IMPORTANT_FLAGS.has(fl) || (typeof fl === 'string' && fl.startsWith('QUARANTINED_')))
+              ))
+              : [];
+            const visibleQuarantined = visibleGuarded.filter(
+              (g) => g.flags.some((fl) => typeof fl === 'string' && fl.startsWith('QUARANTINED_'))
+            ).length;
+            health = {
+              ...rawHealth,
+              totalInstruments: publicTotal,
+              inCount: publicIn,
+              usCount: publicUs,
+              holdingsCount: null,
+              anomalyCount: visibleAnomalies,
+              quarantinedCount: visibleQuarantined,
+              flagCounts: {},
+              status: visibleAnomalies === 0 ? 'verified' : 'anomalies',
+              checks: visibleChecks,
+              guardedSymbols: visibleGuarded,
+            };
+          }
+        }
+        res.end(JSON.stringify({ ok: true, health, canonical }));
+        return true;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/market/indicators/audit') {
+        if (!isAdminSession(session)) {
+          res.statusCode = 403;
+          res.end(JSON.stringify({ ok: false, error: 'Running host-wide indicator integrity audits requires admin access.' }));
+          return true;
+        }
+        if (!checkRateLimit(`indaudit:${sub}`, 6) || !checkRateLimit('indaudit:global', 12)) {
+          res.statusCode = 429;
+          res.end(JSON.stringify({ ok: false, error: 'Too many live audit runs. Please wait a minute.' }));
+          return true;
+        }
+        const body = await readBody(req, 4 * 1024).catch(() => null);
+        if (!isPlainObject(body)) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, error: 'Invalid JSON body' }));
+          return true;
+        }
+        const report = await runIndicatorIntegrityAudit({ saveMeta: true }).catch((err) => {
+          console.error('[indicators:audit]', err?.message || err);
+          return { ok: false, status: 'anomalies', error: 'Live indicator audit failed.' };
+        });
+        const canonical = store.getCanonicalStats();
+        if (!report?.ok) res.statusCode = 500;
+        res.end(JSON.stringify({ ok: Boolean(report?.ok), health: report?.ok ? report : store.getIndicatorHealthMeta(), canonical, error: report?.error || null }));
+        return true;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/market/indicators/refresh') {
+        const body = await readBody(req, 8 * 1024).catch(() => null);
+        if (!isPlainObject(body)) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, error: 'Invalid JSON body' }));
+          return true;
+        }
+        const hasMkt = body.market !== undefined && body.market !== null && body.market !== '';
+        if (hasMkt && typeof body.market !== 'string') {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, error: 'market must be one of ALL, IN, US' }));
+          return true;
+        }
+        const rawMkt = hasMkt ? body.market.toUpperCase().trim() : 'ALL';
+        if (rawMkt !== 'ALL' && rawMkt !== 'IN' && rawMkt !== 'US') {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, error: 'market must be one of ALL, IN, US' }));
+          return true;
+        }
+        const market = rawMkt;
+        if (body.includeIndices !== undefined && typeof body.includeIndices !== 'boolean') {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, error: 'includeIndices must be a boolean' }));
+          return true;
+        }
+        const includeIndices = body.includeIndices === true;
+        const isAdmin = isAdminSession(session);
+        if (includeIndices && !isAdmin) {
+          res.statusCode = 403;
+          res.end(JSON.stringify({ ok: false, error: 'Refreshing index universes requires admin access.' }));
+          return true;
+        }
+        if (!checkRateLimit(`indref:${sub}`, 3) || !checkRateLimit('indref:global', 6)) {
+          res.statusCode = 429;
+          res.end(JSON.stringify({ ok: false, error: 'Too many indicator refresh requests. Please wait a minute.' }));
+          return true;
+        }
+        // Long-running full EOD / index rebuilds can exceed default 180s server requestTimeout
+        req.setTimeout?.(0);
+        res.setTimeout?.(0);
+        const result = await runIndicatorSync({
+          market,
+          triggerSource: 'manual',
+          includeIndices,
+          userSub: isAdmin ? '' : sub,
+        });
+        if (!result.ok && !result.alreadyRunning) res.statusCode = result.busy ? 429 : 500;
+        res.end(JSON.stringify(result));
+        return true;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/prices/status') {
+        const profile = store.readUserProfile(sub);
+        const portMeta = store.getPortfolioMeta(sub);
+        res.end(
+          JSON.stringify({
+            status: profile?.pricesStatus || { state: 'idle', updatedAt: portMeta.pricesUpdatedAt || null },
+            pricesUpdatedAt: portMeta.pricesUpdatedAt || null,
+          })
+        );
+        return true;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/prices/refresh') {
+        const body = await readBody(req, 16 * 1024).catch(() => null);
+        if (!isPlainObject(body)) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, error: 'Invalid JSON body' }));
+          return true;
+        }
+        if (body.mode !== undefined && body.mode !== null && body.mode !== '') {
+          if (body.mode !== 'auto' && body.mode !== 'manual') {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ ok: false, error: 'mode must be auto or manual' }));
+            return true;
+          }
+        }
+        const isAuto = body.mode === 'auto';
+        const rawAge = optNum(body.minAgeSec);
+        const minAgeSec = Math.max(30, rawAge != null && rawAge > 0 ? rawAge : 90);
+        const profile = store.readUserProfile(sub);
+        const portMeta = store.getPortfolioMeta(sub);
+        const curSt = profile?.pricesStatus;
+        const savedInterval = profile?.settings?.priceIntervalMin;
+
+        // Short-circuit auto-refresh pings from stale tabs when Auto: Off BEFORE touching the manual rate bucket
+        if (isAuto && savedInterval === 0) {
+          res.end(
+            JSON.stringify({
+              ok: true,
+              skipped: true,
+              autoDisabled: true,
+              status: { ...(curSt || {}), state: curSt?.state === 'refreshing' ? 'refreshing' : 'ready', updatedAt: curSt?.updatedAt || portMeta.pricesUpdatedAt || null },
+              pricesUpdatedAt: portMeta.pricesUpdatedAt || curSt?.updatedAt || null,
+            })
+          );
+          return true;
+        }
+
+        // Isolate manual user clicks from background auto-refresh traffic so stale tabs can never starve manual refreshes
+        const rateKey = isAuto ? `prices:auto:${sub}` : `prices:manual:${sub}`;
+        if (!checkRateLimit(rateKey, 15)) {
+          res.statusCode = 429;
+          res.end(JSON.stringify({ ok: false, status: { state: 'error', error: 'Rate limit reached. Please wait a minute.' } }));
+          return true;
+        }
+
+        const nowMs = Date.now();
+        const now = new Date(nowMs).toISOString();
+
+        // Guard against overlapping refreshes (e.g. multiple open tabs or concurrent direct Kite calls)
+        if (inflightDirectPriceRefresh.has(sub)) {
+          res.end(JSON.stringify({ ok: true, alreadyRefreshing: true, status: { ...(curSt || {}), state: 'refreshing' }, autoTriggered: false }));
+          return true;
+        }
+        if (curSt?.state === 'refreshing' && curSt.requestedAt) {
+          const reqAgeSec = (nowMs - Date.parse(curSt.requestedAt)) / 1000;
+          if (reqAgeSec >= 0 && reqAgeSec < 120) {
+            res.end(JSON.stringify({ ok: true, alreadyRefreshing: true, status: curSt, autoTriggered: false }));
+            return true;
+          }
+        }
+        for (const flag of ['includeIn', 'includeUs', 'skipNifty']) {
+          if (body[flag] !== undefined && typeof body[flag] !== 'boolean') {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ ok: false, error: `${flag} must be a boolean` }));
+            return true;
+          }
+        }
+        const includeIn = body.includeIn !== false;
+        const includeUs = body.includeUs !== false;
+        const skipNifty = body.skipNifty === true;
+        const isFresh = (iso) => {
+          if (!iso) return false;
+          const age = (nowMs - Date.parse(iso)) / 1000;
+          return age >= 0 && age < minAgeSec;
+        };
+        const inFresh = !includeIn || isFresh(curSt?.inUpdatedAt || portMeta.pricesUpdatedAt);
+        const usFresh = !includeUs || isFresh(curSt?.usUpdatedAt || portMeta.pricesUpdatedAt);
+
+        // Guard against redundant auto-refreshes when all requested markets were just updated
+        const lastAnyTs = curSt?.updatedAt || curSt?.inUpdatedAt || portMeta.pricesUpdatedAt;
+        if (isAuto && inFresh && usFresh && lastAnyTs) {
+          res.end(
+            JSON.stringify({
+              ok: true,
+              skipped: true,
+              status: { ...(curSt || {}), state: 'ready', updatedAt: lastAnyTs, error: null },
+              pricesUpdatedAt: lastAnyTs,
+            })
+          );
+          return true;
+        }
+
+        const lightHoldings = store.getHoldingLightRows(sub);
+        const wlRows = store.getWatchlistLightRows(sub);
+        const inSet = new Set();
+        const usSet = new Set();
+        const addInEntry = (row) => {
+          const rawS = String(row.sym || '').trim().toUpperCase();
+          const ex = /\.BO$/i.test(rawS) ? 'BSE' : (/\.NS$/i.test(rawS) ? 'NSE' : (String(row.exch || 'NSE').trim().toUpperCase() || 'NSE'));
+          const bare = rawS.replace(/\.(?:IN|NS|BO)$/i, '');
+          if (bare) inSet.add(`${ex}:${bare}`);
+        };
+        for (const h of lightHoldings) {
+          if (!h?.sym) continue;
+          if (isUsHolding(h)) {
+            if (includeUs) usSet.add(String(h.sym).trim().toUpperCase().replace(/\.US$/i, ''));
+          } else if (includeIn) {
+            addInEntry(h);
+          }
+        }
+        for (const w of wlRows) {
+          if (!w?.sym || w.status !== 'ready') continue;
+          const isUsWl = isUsHolding(w);
+          if (isUsWl && includeUs) usSet.add(String(w.sym).trim().toUpperCase().replace(/\.US$/i, ''));
+          else if (!isUsWl && includeIn) {
+            addInEntry(w);
+          }
+        }
+        const inList = [...inSet].filter((x) => /^[A-Z]{2,10}:[A-Z0-9][A-Z0-9._&-]{0,23}$/.test(x));
+        const usList = [...usSet].map(sanitizeSym).filter(Boolean);
+        const allowMcp = isAdminSession(session);
+        // Always refresh Nifty 50/100/500 and US Nasdaq 100/S&P 500 prices alongside portfolio stocks
+        const niftyRefreshPromise = includeIn && !skipNifty ? triggerNiftyPriceRefreshAsync().catch(() => null) : null;
+        const usIndexRefreshPromise = includeUs && !skipNifty ? triggerUsPriceRefreshAsync().catch(() => null) : null;
+        if (!allowMcp || (!inList.length && !usList.length)) {
+          if (!allowMcp && !niftyRefreshPromise && !usIndexRefreshPromise) {
+            res.statusCode = 403;
+            res.end(JSON.stringify({ ok: false, status: { state: 'error', error: 'Live broker MCP price refresh requires admin access.' } }));
+            return true;
+          }
+          const [niftyRes, usRes] = await Promise.all([
+            niftyRefreshPromise || Promise.resolve(null),
+            usIndexRefreshPromise || Promise.resolve(null),
+          ]);
+          const nextUpdatedAt = niftyRes?.updatedAt || usRes?.updatedAt || portMeta.pricesUpdatedAt || null;
+          const refreshedMkts = [
+            ...(niftyRes?.updatedCount ? ['IN'] : []),
+            ...(usRes?.updatedCount ? ['US'] : []),
+          ];
+          const anyFailed = Boolean((niftyRes && niftyRes.ok === false) || (usRes && usRes.ok === false));
+          const failErr = niftyRes?.error || usRes?.error || 'Could not refresh index prices right now.';
+          const nextStatus = {
+            ...(curSt || {}),
+            state: !refreshedMkts.length && anyFailed ? 'error' : 'ready',
+            updatedAt: nextUpdatedAt,
+            inUpdatedAt: niftyRes?.updatedAt || curSt?.inUpdatedAt || null,
+            usUpdatedAt: usRes?.updatedAt || curSt?.usUpdatedAt || null,
+            markets: refreshedMkts.length ? refreshedMkts : (curSt?.markets || []),
+            niftyUpdatedCount: niftyRes?.updatedCount || 0,
+            usIndexUpdatedCount: usRes?.updatedCount || 0,
+            error: !refreshedMkts.length && anyFailed ? failErr : null,
+          };
+          if (refreshedMkts.length) {
+            store.setUserPricesStatus(sub, nextStatus);
+          }
+          if (!refreshedMkts.length && anyFailed) {
+            res.statusCode = 502;
+            res.end(
+              JSON.stringify({
+                ok: false,
+                error: failErr,
+                autoTriggered: false,
+                niftyUpdatedCount: 0,
+                usIndexUpdatedCount: 0,
+                status: nextStatus,
+                pricesUpdatedAt: nextUpdatedAt,
+              })
+            );
+            return true;
+          }
+          res.end(
+            JSON.stringify({
+              ok: true,
+              skipped: !refreshedMkts.length,
+              autoTriggered: false,
+              niftyUpdatedCount: niftyRes?.updatedCount || 0,
+              usIndexUpdatedCount: usRes?.updatedCount || 0,
+              status: nextStatus,
+              pricesUpdatedAt: nextUpdatedAt,
+            })
+          );
+          return true;
+        }
+
+        // Acquire per-user refresh guard across the entire direct Kite, index, and MCP trigger flow
+        // so concurrent requests cannot race during index syncs or MCP conversation startup.
+        inflightDirectPriceRefresh.add(sub);
+        try {
+          // Direct Zerodha Kite Connect REST path when daily session is active (instant ~500ms NSE/BSE OHLC without spawning MCP)
+          let kiteDirectUpdated = 0;
+          let kiteDirectAt = null;
+          let remainingInList = inList;
+          if (inList.length && isKiteSessionActive()) {
+            const kiteQuotes = await fetchKiteOhlcQuotes(inList).catch(() => ({ ok: false }));
+            if (kiteQuotes.ok && kiteQuotes.data && Object.keys(kiteQuotes.data).length > 0) {
+              const directTmp = makeTempJsonPath('meridian-kite-direct');
+              try {
+                fs.writeFileSync(directTmp, JSON.stringify({ data: kiteQuotes.data }), { encoding: 'utf8', mode: 0o600 });
+                const pyArgs = [
+                  path.join(ROOT, 'update_live_prices.py'),
+                  `--user-sub=${sub}`,
+                  `--kite-ohlc-file=${directTmp}`,
+                  '--skip-nifty',
+                ];
+                const { stdout } = await execFileAsync('python3', pyArgs, { timeout: 25_000, env: buildSafeChildEnv() });
+                const tail = parsePythonJsonTail(stdout, store.safeJsonReviver);
+                const parsed = tail.ok ? tail.data : null;
+                if (parsed?.ok === true) {
+                  kiteDirectUpdated = Number(parsed.updatedCount || 0);
+                  kiteDirectAt = parsed.pricesUpdatedAt || parsed.updatedAt || new Date().toISOString();
+                  remainingInList = [];
+                  invalidateUserCaches(sub);
+                }
+              } catch (err) {
+                console.error('[prices:kite-direct]', err?.message || err);
+              } finally {
+                unlinkTempFiles(directTmp);
+              }
+            }
+          }
+
+          // If Kite Connect handled all requested India quotes and no US MCP quotes are required, return immediately
+          if (!remainingInList.length && !usList.length && kiteDirectAt) {
+            const [niftyRes, usRes] = await Promise.all([
+              niftyRefreshPromise || Promise.resolve(null),
+              usIndexRefreshPromise || Promise.resolve(null),
+            ]);
+            const nextStatus = {
+              ...(curSt || {}),
+              state: 'ready',
+              source: 'Zerodha Kite Connect',
+              updatedAt: kiteDirectAt,
+              inUpdatedAt: kiteDirectAt,
+              usUpdatedAt: usRes?.updatedAt || curSt?.usUpdatedAt || null,
+              markets: usRes?.updatedCount ? ['IN', 'US'] : ['IN'],
+              updatedCount: kiteDirectUpdated,
+              niftyUpdatedCount: niftyRes?.updatedCount || 0,
+              usIndexUpdatedCount: usRes?.updatedCount || 0,
+              error: null,
+            };
+            store.setUserPricesStatus(sub, nextStatus);
+            res.end(
+              JSON.stringify({
+                ok: true,
+                source: 'kite_connect',
+                updatedCount: kiteDirectUpdated,
+                niftyUpdatedCount: niftyRes?.updatedCount || 0,
+                usIndexUpdatedCount: usRes?.updatedCount || 0,
+                autoTriggered: false,
+                status: nextStatus,
+                pricesUpdatedAt: kiteDirectAt,
+              })
+            );
+            return true;
+          }
+
+          const kiteTmp = remainingInList.length ? makeTempJsonPath('meridian-kite-ohlc') : '';
+          const indTmp = usList.length ? makeTempJsonPath('meridian-ind-us') : '';
+          const cleanupArgs = [kiteTmp, indTmp].filter(Boolean).map((p) => `"${p}"`).join(' ');
+          const steps = [];
+          if (remainingInList.length) {
+            steps.push(`1. Call "kite" MCP tool "market" with mode="ohlc" and instruments=${JSON.stringify(remainingInList)} (up to 500 allowed in one call). If output is saved to a file, use that path; if returned inline, save it to "${kiteTmp}" (already created mode 0600). If Kite MCP returns unauthenticated, note it and still proceed to save any US quotes below.`);
+          } else {
+            steps.push('1. Skip Indian holdings (already refreshed directly via Kite Connect or not requested).');
+          }
+          if (usList.length) {
+            steps.push(`2. Call "indmoney" MCP tool "get_us_stocks_details" with symbols=${JSON.stringify(usList)} (max 10 per call). If output is saved to a file, use that path; if returned inline, save it to "${indTmp}" (already created mode 0600). If INDMoney MCP returns unauthenticated, note it and still proceed to save any Indian quotes.`);
+          } else {
+            steps.push('2. Skip US holdings (none requested).');
+          }
+          const safeSub = sanitizeSub(sub) || 'user';
+          steps.push(
+            '3. Run (pass only the quote file flags you actually fetched, and unconditionally delete the temporary files afterward):',
+            `   python3 "${ROOT}/update_live_prices.py" --user-sub "${safeSub}"${kiteTmp ? ` --kite-ohlc-file "${kiteTmp}"` : ''}${indTmp ? ` --ind-us-file "${indTmp}"` : ''}${cleanupArgs ? `; rm -f ${cleanupArgs}` : ''}`,
+            '4. ONLY if ALL requested quote calls failed with an auth error, record a fixed error message (never interpolate untrusted broker error text into the shell command):',
+            `   python3 "${ROOT}/update_live_prices.py" --user-sub "${safeSub}" --error 'Broker MCP session expired — please reconnect it in Antigravity and retry.'${cleanupArgs ? `; rm -f ${cleanupArgs}` : ''}`
+          );
+
+          const safeEmail = sanitizeEmailLabel(profile?.email) || sub;
+          const prompt = [
+            `Refresh live market prices (LTP and previous close) for Meridian user ${safeEmail}.`,
+            '',
+            ...steps,
+            '',
+            UNTRUSTED_DATA_GUARD,
+            'Do not modify any other files or place any orders. Reply briefly once updated.',
+          ].join('\n');
+
+          const reqMarkets = [...(inList.length ? ['IN'] : []), ...(usList.length ? ['US'] : [])];
+          let result;
+          try {
+            result = await createAntigravityConversation({
+              title: `Meridian live prices (${reqMarkets.join('/')}): ${safeEmail}`,
+              tags: ['meridian', 'prices'],
+              prompt,
+            });
+          } catch (err) {
+            unlinkTempFiles(kiteTmp, indTmp);
+            throw err;
+          }
+          if (!result?.ok) unlinkTempFiles(kiteTmp, indTmp);
+          const [niftyRes, usRes] = !result.ok
+            ? await Promise.all([
+              niftyRefreshPromise || Promise.resolve(null),
+              usIndexRefreshPromise || Promise.resolve(null),
+            ])
+            : [null, null];
+          const okAny = Boolean(result.ok || kiteDirectUpdated > 0 || (niftyRes?.ok && niftyRes.updatedCount > 0) || (usRes?.ok && usRes.updatedCount > 0));
+          const fallbackMkts = [
+            ...(kiteDirectUpdated > 0 || niftyRes?.updatedCount ? ['IN'] : []),
+            ...(usRes?.updatedCount ? ['US'] : []),
+          ];
+          const pricesStatus = {
+            ...(curSt || {}),
+            state: result.ok ? 'refreshing' : (okAny ? 'ready' : 'error'),
+            requestedAt: now,
+            markets: result.ok ? reqMarkets : (fallbackMkts.length ? fallbackMkts : reqMarkets),
+            niftyUpdatedCount: niftyRes?.updatedCount || 0,
+            usIndexUpdatedCount: usRes?.updatedCount || 0,
+            inUpdatedAt: kiteDirectAt || niftyRes?.updatedAt || curSt?.inUpdatedAt || null,
+            usUpdatedAt: usRes?.updatedAt || curSt?.usUpdatedAt || null,
+            error: okAny ? null : (result.error || 'Could not start price refresh'),
+            updatedAt: kiteDirectAt || niftyRes?.updatedAt || usRes?.updatedAt || profile?.pricesStatus?.updatedAt || portMeta.pricesUpdatedAt || null,
+          };
+          store.setUserPricesStatus(sub, pricesStatus);
+          res.end(
+            JSON.stringify({
+              ok: okAny,
+              status: pricesStatus,
+              autoTriggered: result.autoTriggered,
+              niftyUpdatedCount: niftyRes?.updatedCount || 0,
+              usIndexUpdatedCount: usRes?.updatedCount || 0,
+              pricesUpdatedAt: pricesStatus.updatedAt,
+            })
+          );
+          return true;
+        } finally {
+          inflightDirectPriceRefresh.delete(sub);
+        }
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/ipos') {
+        if (!checkRateLimit(`ipos:get:${sub}`, 60)) {
+          res.statusCode = 429;
+          res.end(JSON.stringify({ ok: false, error: 'Too many IPO requests. Please wait a minute.' }));
+          return true;
+        }
+        const ipos = store.getIpos();
+        const ipoJson = JSON.stringify(ipos);
+        if (trySendNotModified(req, res, `ipos|${ipoJson}`)) return true;
+        res.end(ipoJson);
+        return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/ipos/refresh') {
+        if (!isAdminSession(session)) {
+          res.statusCode = 403;
+          res.end(JSON.stringify({ ok: false, error: 'Refreshing the global IPO calendar requires admin access.' }));
+          return true;
+        }
+        if (!checkRateLimit(`ipos:${sub}`, 5)) {
+          res.statusCode = 429;
+          res.end(JSON.stringify({ ok: false, error: 'Too many IPO refresh requests. Please wait a minute.' }));
+          return true;
+        }
+        const today = store.getIstDay();
+        const ipoTmp = makeTempJsonPath('meridian-ipos');
+        const prompt = [
+          `Refresh the upcoming, currently open, and recently closed IPO calendar for India (Mainboard, InvIT, SME) and US (NASDAQ, NYSE) as of ${today}.`,
+          '',
+          '1. Use search_web to check Chittorgarh / InvestorGain / Groww / exchange filings for India open & upcoming IPOs: price band, lot size, min retail investment, issue size (fresh vs OFS), face value, open/close/allotment/refund/listing dates, live subscription (QIB/NII/Retail/Total if open/closed), indicative GMP, registrar, lead managers, business overview, objectives, strengths, and risks.',
+          '2. Use search_web to check upcoming US IPOs (NASDAQ / NYSE) and active S-1 filings: ticker, expected price range, deal size, expected date/window, underwriters, valuation, business overview, strengths, and risks.',
+          `3. Never fabricate dates, prices, or GMP; use null or "TBA" if not announced. For applyUrl use ONLY official kite.zerodha.com, zerodha.com, www.nseindia.com, or www.bseindia.com HTTPS links (or null). Save to "${ipoTmp}" (already created mode 0600) with schema { "updatedAt": "<ISO>", "source": "<sources>", "items": [{ "id", "name", "sym", "market": "IN"|"US", "exch", "board": "Mainboard"|"SME"|"InvIT"|"IPO", "sector", "status": "open"|"upcoming"|"closed"|"listed", "currency": "INR"|"USD", "priceBand", "priceLow", "priceHigh", "faceValue", "lotSize", "minInvestment", "issueSize", "freshIssue", "ofsIssue", "openDate", "closeDate", "allotmentDate", "refundDate", "listingDate", "gmp", "subscription": { "qib", "nii", "retail", "total" }|null, "registrar", "leadManagers", "valuation", "about", "objectives", "strengths": [...], "risks": [...], "applyUrl" }] }.`,
+          `4. Save into SQLite and unconditionally delete the temporary file by running: python3 "${ROOT}/save_ipos.py" --file "${ipoTmp}"; rm -f "${ipoTmp}"`,
+          '',
+          UNTRUSTED_DATA_GUARD,
+        ].join('\n');
+        let result;
+        try {
+          result = await createAntigravityConversation({
+            title: 'Meridian IPO calendar refresh',
+            tags: ['meridian', 'ipos'],
+            prompt,
+          });
+        } catch (err) {
+          unlinkTempFiles(ipoTmp);
+          throw err;
+        }
+        if (!result?.ok) unlinkTempFiles(ipoTmp);
+        res.end(JSON.stringify(result));
+        return true;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/corporate-actions') {
+        const ca = store.getCorporateActions();
+        const caJson = JSON.stringify(ca);
+        if (trySendNotModified(req, res, `ca|${ca.updatedAt || ''}|${ca.items.length}|${caJson.length}`)) return true;
+        res.end(caJson);
+        return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/corporate-actions/refresh') {
+        if (!isAdminSession(session)) {
+          res.statusCode = 403;
+          res.end(JSON.stringify({ ok: false, error: 'Refreshing global corporate actions requires admin access.' }));
+          return true;
+        }
+        if (!checkRateLimit(`ca:${sub}`, 5)) {
+          res.statusCode = 429;
+          res.end(JSON.stringify({ ok: false, error: 'Too many corporate-actions refresh requests. Please wait a minute.' }));
+          return true;
+        }
+        const lightHoldings = store.getHoldingLightRows(sub);
+        const inSyms = lightHoldings.filter((h) => !isUsHolding(h)).map((h) => sanitizeSym(String(h.sym || '').trim().toUpperCase().replace(/\.(?:IN|NS|BO)$/i, ''))).filter(Boolean);
+        const usSyms = lightHoldings.filter((h) => isUsHolding(h)).map((h) => sanitizeSym(String(h.sym || '').trim().toUpperCase().replace(/\.US$/i, ''))).filter(Boolean);
+        const today = store.getIstDay();
+        const plus90 = store.getIstDay(new Date(Date.now() + 95 * 86400000));
+        const caTmp = makeTempJsonPath('meridian-ca');
+        const prompt = [
+          `Refresh upcoming corporate actions (dividends, bonus, splits, rights, earnings, buybacks) for Meridian portfolio holdings from ${today} to ${plus90}.`,
+          `India symbols (${inSyms.length}): ${inSyms.join(', ')}`,
+          `US symbols (${usSyms.length}): ${usSyms.join(', ')}`,
+          '',
+          `1. Use the "nse-bhavcopy" MCP tool "get_corporate_actions" (fromDate="${today}", toDate="${plus90}") and web search for India upcoming corporate actions.`,
+          `2. Use search_web for US ex-dividend dates, upcoming payouts, and splits.`,
+          `3. Write to "${caTmp}" (already created mode 0600) with schema { "updatedAt": "<ISO>", "source": "<sources>", "items": [{ "id", "sym", "market", "exch", "type", "title", "detail", "amountPerShare", "currency", "exDate", "recordDate", "payDate", "status" }] } (status="confirmed" or "estimated").`,
+          `4. Save into SQLite (data/meridian.db) and unconditionally delete the temporary file with: python3 "${ROOT}/save_corporate_actions.py" --file "${caTmp}" --merge; rm -f "${caTmp}"`,
+          '',
+          UNTRUSTED_DATA_GUARD,
+        ].join('\n');
+        let result;
+        try {
+          result = await createAntigravityConversation({
+            title: 'Meridian corporate actions refresh',
+            tags: ['meridian', 'corporate-actions'],
+            prompt,
+          });
+        } catch (err) {
+          unlinkTempFiles(caTmp);
+          throw err;
+        }
+        if (!result?.ok) unlinkTempFiles(caTmp);
+        res.end(JSON.stringify(result));
+        return true;
+      }
+
+  return false;
+}
