@@ -1,0 +1,269 @@
+// Step-by-step guidebooks and benefits for Markets workspaces (Indices & Scanners, IPOs, Corporate Actions, Earnings, Holidays).
+
+export const MARKETS_PAGE_GUIDES = {
+  globalcues: {
+    id: 'globalcues',
+    title: 'Global Cues & India Pre-Open Impact',
+    group: 'Markets',
+    tagline: 'See how overnight US, live Asian, European, India ADR, crude oil, USD/INR, and VIX moves may shape the NSE opening bell, auto-updated daily at 08:15 IST.',
+    summary:
+      'Every NSE trading day at 08:15 IST (exactly 1 hour before the 09:15 IST Indian market open), Meridian synthesizes 23 live global benchmarks across 5 macro pillars into a -100 to +100 India Opening Score, indicative Nifty 50 gap range, 8 Indian sector biases, and your personal Indian portfolio opening exposure.',
+    benefits: [
+      { title: 'Automatic 08:15 IST pre-open & WhatsApp briefing', detail: 'Refreshes automatically 1 hour before the NSE opening bell (after the 08:00 IST USD/INR FX sync) on Indian trading days, with optional WhatsApp delivery via Meta Cloud API, Twilio, or 1-click share.' },
+      { title: 'Correct macro polarity for India', detail: 'Treats falling Brent crude, calmer VIX, softer DXY, and firmer INR as India tailwinds rather than naive green/red percentages.' },
+      { title: 'Sector & personal portfolio impact', detail: 'Translates global moves and NYSE ADRs (HDFC, ICICI, Infosys, Wipro) into expected opening tailwinds and headwinds across your own Indian holdings.' },
+      { title: 'Actionable pre-open playbook', detail: 'Combines cross-pillar confidence with session tone guidance so you avoid chasing extended gaps or getting caught off-guard by macro headwinds.' },
+    ],
+    steps: [
+      { title: 'Check the Composite Score & Indicative Nifty Gap', detail: 'Start at the Opening Gauge (-100 to +100) and Indicative Nifty 50 Gap card to see whether global cues point to a gap-up, flat, or weak NSE open.' },
+      { title: 'Read the Session Tone & Top Drivers', detail: 'Review the Expected Session Tone playbook alongside the ranked Key Opening Tailwinds and Headwinds to see what is driving the bias.' },
+      { title: 'Inspect the 5 Macro Pillars', detail: 'Compare US Futures, Asia Live, India Offshore ETFs/ADRs, Crude/USD-INR/Yields, and VIX/Europe to check whether global markets agree or conflict.' },
+      { title: 'Review Indian Sector & Portfolio Exposure', detail: 'Scan the 8 NSE sector cards and click any highlighted holding in Your Indian Portfolio Opening Exposure to inspect stops and levels before 09:15 IST.' },
+      { title: 'Configure WhatsApp Alerts or Refresh on Demand', detail: 'Use the WhatsApp Morning Alert bar to connect Meta Cloud API / Twilio or copy/send today’s brief, click Refresh live cues anytime, or browse Saved Pre-Open Snapshot History.' },
+    ],
+    proTips: [
+      'USD/INR automatically refreshes every morning at 08:00 IST right before the 08:15 IST Global Cues run.',
+      'You can enable automated morning WhatsApp alerts directly from the bar on this page or under Profile → Automated IST Scheduler.',
+    ],
+    relatedTabs: ['intraday', 'brief', 'indices', 'profile'],
+  },
+  intraday: {
+    id: 'intraday',
+    title: 'Intraday 5-Min Desk · Nifty 50',
+    group: 'Markets',
+    tagline: 'Live 5-minute candlesticks for all 50 Nifty 50 stocks (3-day history, in-place 5m live updates via Kite Connect WS or 2m pull), zoom/pan & OHLCV hover, 8 tuned strategies, and Target-Met Trade Book.',
+    summary:
+      'Monitor official Zerodha Kite Connect (or automatic fallback) 5-minute OHLCV candles across all 50 Nifty 50 stocks with strict 3-trading-day history and in-place 5-minute live bar updates (zero interim sub-5m candles during 2-minute pulls or opt-in WebSocket ticks). Zoom in/out, pan, hover any candle for exact OHLCV + IST datetime, switch across 8 institutional intraday strategies, and track highlighted Target-Met closures in a daily Trade Book that clears automatically at 08:30 IST.',
+    benefits: [
+      { title: 'In-place 5-minute live updates (Kite WS or 2-min pull)', detail: 'Folds 2-minute refreshes and optional Zerodha Kite WebSocket ticks cleanly into the single active 5-minute bar (09:15–15:25 IST) so interim partial candles never clutter the chart.' },
+      { title: '3-day history with zoom, pan & OHLCV hover', detail: 'Retains up to 3 NSE trading days (~225 bars/stock) with previous-day separators, toolbar/wheel/2-finger pinch zoom, drag pan, and exact OHLCV + IST datetime hover tooltips (docked cleanly on mobile).' },
+      { title: '8 institutional strategies with causal SL, Target & Trailing Lock', detail: 'Compare Alpha Consensus, Opening Gap-Fill, 30m Opening Drive, SuperTrend(10,3.5), EMA + MACD Zero-Cross, VWAP + EMA(9/21/50), Morning 15m ORB, and BB + RSI Hook Reversion with live 50-stock Win Rate, Net Return %, and Profit Factor.' },
+      { title: 'Target-Met Trade Book with 08:30 IST auto-purge', detail: 'Captures every BUY, SELL, and exit outcome, distinctly highlights TARGET HIT successful closures (with a 1-click Target-Met filter), and deletes prior-day rows automatically at 08:30 IST the next morning.' },
+    ],
+    steps: [
+      { title: 'Choose an Intraday Strategy', detail: 'Compare the live 3D 50-stock Net Return %, Win Rate, and Profit Factor across all 8 strategy cards (starting with Alpha Consensus) or switch directly via the Strategy on Chart dropdown.' },
+      { title: 'Pick any Nifty 50 stock from the Live Scanner', detail: 'Filter the scanner by All, BUY bias, SELL bias, or Today signals, and click any symbol to inspect its 5-minute candlestick chart.' },
+      { title: 'Zoom, pan & hover candles across 1D, 2D, or 3D (Max)', detail: 'Use Zoom In/Out buttons, Ctrl/Cmd+wheel, or 2-finger touch pinch to inspect bar detail, drag to pan, double-click to reset, and hover/touch any bar for exact Open/High/Low/Close/Volume, IST datetime, VWAP, PDC, EMA, and signal SL/Target.' },
+      { title: 'Stream via Kite WebSocket or 2-minute Auto-Pull', detail: 'Toggle opt-in WS: Live (when Zerodha Kite Connect is active) for instant in-place forming-bar ticks, or rely on the 2-minute Auto-Pull / Pull Now button during NSE market hours.' },
+      { title: 'Track Target-Met closures in the Daily Trade Book', detail: 'Review all logged BUY/SELL entries and highlighted TARGET HIT closures, filter by Target-Met / status / strategy, run Scan All 8 Strategies, export CSV, or click any row to jump directly to its chart — prior-day rows auto-purge at 08:30 IST.' },
+    ],
+    proTips: [
+      'When your daily Zerodha Kite Connect session is active, 5-minute candles and optional live forming-bar ticks pull directly from official api.kite.trade / wss://ws.kite.trade.',
+      'On phones and tablets, pinch with two fingers on the chart to zoom, drag to pan, and view the docked OHLCV readout cleanly without covering candlesticks.',
+    ],
+    relatedTabs: ['globalcues', 'indices', 'technicals'],
+  },
+  indices: {
+    id: 'indices',
+    title: 'Indices & Market Scanners',
+    group: 'Markets',
+    tagline: 'Monitor 1,018 India (Nifty 50/100/500) & US (Nasdaq 100/S&P 500) stocks with Breadth Regime, 41-Factor Screener, Pattern Scanner, Sector RRG, and 1Y Backtester.',
+    summary:
+      'Go beyond your current portfolio and scan the broader Indian and US markets. Track Nifty 50/100/500 and Nasdaq 100/S&P 500 with live prices and full indicators, diagnose overall market regime, run custom 41-factor queries, spot breakouts, map sector rotation (RRG), and backtest multi-factor strategies over 1 year.',
+    benefits: [
+      { title: 'Discover high-conviction ideas beyond holdings', detail: 'Screen 1,018 Indian and US stocks using the same 49 indicators and 100-point scoring engine used on your portfolio.' },
+      { title: 'Read market weather before buying', detail: 'Breadth & Regime shows % of stocks above 50/200 DMA, Advance/Decline ratio, and Bull vs. Distribution regime.' },
+      { title: 'Validate strategies with data', detail: '1Y Strategy Backtester compares your custom multi-factor rule set directly against a cap-weighted Nifty 50 benchmark.' },
+      { title: 'One-click watchlist & comparison', detail: 'Add promising scanner discoveries to your Watchlist or inspect their full chart and drawer immediately.' },
+    ],
+    steps: [
+      { title: 'Browse India or US Index Monitors', detail: 'Start on Nifty 50/100/500 or Nasdaq & S&P 500 to filter by index tier, sector, signal, or view the interactive index Treemap.' },
+      { title: 'Check Market Breadth & Regime', detail: 'Open Breadth & Regime to judge overall India and US market health (% > 200 DMA, new highs vs. lows, sector breadth heatmap).' },
+      { title: 'Build custom queries in 41-Factor Screener', detail: 'Open 41-Factor Screener, pick a preset or type rules like "ROE > 18 AND PE < 25 AND ABOVE_SMA200 = 1", and save your screen for automated alerts.' },
+      { title: 'Scan breakouts, sector rotation & backtests', detail: 'Use Pattern Scanner for setups, Sector RRG to find Leading/Improving sectors, and 1Y Backtester to simulate rule-based baskets.' },
+      { title: 'Add winners to Watchlist', detail: 'Click any row to inspect full details or click Add to Watchlist to track it alongside your portfolio.' },
+    ],
+    subGuides: {
+      india: {
+        id: 'india',
+        label: 'Nifty 50/100/500',
+        summary: 'Full fundamental, technical, and live-price monitor for Nifty 50, Nifty 100, and Nifty 500 constituents with owned/watchlist badges and Treemap view.',
+        benefits: [
+          { title: 'See owned vs. unowned leaders', detail: 'Badges show which index stocks you already hold or watch so you can spot unowned sector leaders immediately.' },
+          { title: 'Customizable columns & scoring', detail: 'Show/hide indicators and apply your custom 100-point scoring weights across all 500 stocks.' },
+        ],
+        steps: [
+          { title: 'Switch between Nifty 50, 100, and 500', detail: 'Use the index pills and optional sector, signal, or Owned/Unowned filters.' },
+          { title: 'Toggle Table or Treemap view', detail: 'Inspect the sortable grid or switch to Treemap to visualize index leadership.' },
+          { title: 'Refresh prices or click any stock', detail: 'Click Refresh Prices to pull latest quotes, or click any ticker for its full drawer, chart, or Watchlist add.' },
+        ],
+      },
+      us: {
+        id: 'us',
+        label: 'Nasdaq & S&P 500',
+        summary: 'Monitors Nasdaq 100 and S&P 500 US stocks with live USD/INR prices, fundamentals, technicals, and composite scores.',
+        benefits: [
+          { title: 'Seamless USD & INR viewing', detail: 'View US index leaders in USD or INR using your live USD/INR FX rate.' },
+          { title: 'Same 100-point lens across borders', detail: 'Compare US megacaps and Indian leaders using identical quality, valuation, and trend scores.' },
+        ],
+        steps: [
+          { title: 'Choose Nasdaq 100 or S&P 500', detail: 'Switch between Nasdaq 100 and S&P 500, and filter by sector, signal, or search by ticker or company name.' },
+          { title: 'Sort by score, return, or valuation', detail: 'Rank US constituents by Meridian Score, P/E, ROE, or 1Y return to spot top ideas.' },
+          { title: 'Inspect details or add to Watchlist', detail: 'Hover company names for business descriptions or click any row for full ratios, 1Y chart, and Watchlist add.' },
+        ],
+      },
+      breadth: {
+        id: 'breadth',
+        label: 'Breadth & Regime',
+        summary: 'Market-wide internal health dashboard across Nifty 500, Nifty 50, S&P 500/Nasdaq 100 showing % above 20/50/200 DMA, A/D ratio, RSI distribution, and regime score.',
+        benefits: [
+          { title: 'Avoid buying blindly into weak internals', detail: 'Distinguishes healthy broad bull trends from narrow distribution phases where most stocks are falling.' },
+          { title: 'Spot early breadth thrusts', detail: 'Tracks % above 20/50/200 DMA and New Highs vs. New Lows to time aggressive vs. defensive deployment.' },
+        ],
+        steps: [
+          { title: 'Check the Regime Health Score (0–100)', detail: 'Compare India Nifty 500 vs. US market breadth scores and regime labels.' },
+          { title: 'Scan the Sector Breadth Heatmap', detail: 'Spot which sectors have the highest % of stocks trading above their 50 & 200 DMA.' },
+          { title: 'Align position sizing with regime', detail: 'Deploy aggressively in broad Bull regimes and favor hedges or quality leaders during Weak/Distribution regimes.' },
+        ],
+      },
+      screener: {
+        id: 'screener',
+        label: '41-Factor Screener',
+        summary: 'Multi-factor rule builder & expression engine across all 1,018 India + US stocks supporting 41 fundamental, technical, and derived metrics.',
+        benefits: [
+          { title: 'Combine quality + valuation + trend', detail: 'Filter by metrics like ROE, ROCE, PEG, Graham MoS, Debt/Equity, RSI, ADX, TTM Squeeze, and % vs SMA 200 together.' },
+          { title: 'Save & schedule screens', detail: 'Save custom screens and enable scheduled alerts so Meridian notifies you when new matches appear.' },
+        ],
+        steps: [
+          { title: 'Pick a universe & preset (or add rules)', detail: 'Choose ALL, Nifty 50/100/500, or US Nasdaq/S&P 500, then click a preset or add rules / type an expression.' },
+          { title: 'Run Screen & sort matches', detail: 'Click Run Screen and sort results by Composite Score, ROE, P/E, or 1Y Return.' },
+          { title: 'Save Screen for recurring alerts', detail: 'Give your query a name and click Save Screen (optionally enabling alert notifications).' },
+        ],
+      },
+      scanner: {
+        id: 'scanner',
+        label: 'Pattern Scanner',
+        summary: 'Scans all 500 Nifty stocks for active technical setups (52W High, R1 Breakout, BB Squeeze, Golden Cross, Oversold) and 16 chart patterns.',
+        benefits: [
+          { title: 'Find breakouts in seconds', detail: 'Replaces hours of manual chart flipping by ranking highest-confidence bullish/bearish patterns with sparklines.' },
+          { title: 'Combine technicals with quality floors', detail: 'Layer minimum Meridian Score, ROE, and max P/E floors so you only trade fundamentally sound setups.' },
+        ],
+        steps: [
+          { title: 'Filter by setup, pattern, or bias', detail: 'Combine technical setup filters with fundamental floors (Min Score, Min ROE, Max P/E).' },
+          { title: 'Inspect sparklines & key levels', detail: 'Click any matched stock to open its full chart and verify breakout volume and risk/reward.' },
+          { title: 'Save top setups to Watchlist', detail: 'Add confirmed breakout candidates to your Watchlist with target entry and stop-loss levels.' },
+        ],
+      },
+      rotation: {
+        id: 'rotation',
+        label: 'Sector RRG',
+        summary: 'Relative Rotation Graph (RRG) plotting Nifty 500 sectors across Leading, Weakening, Lagging, and Improving quadrants with 4-week momentum trails (5 weekly checkpoints).',
+        benefits: [
+          { title: 'Catch sector leadership shifts early', detail: 'Sectors rotating clockwise from Lagging → Improving → Leading often precede multi-month sector outperformance.' },
+          { title: 'Overlay your portfolio weights', detail: 'Each sector shows your current portfolio weight % so you spot exposure to Weakening/Lagging groups.' },
+        ],
+        steps: [
+          { title: 'Read the 4 quadrants', detail: 'Leading (top-right) = strong trend + rising momentum; Improving (top-left) = turning up; Weakening (bottom-right) = losing steam; Lagging (bottom-left) = underperforming.' },
+          { title: 'Inspect sector trails & leaders', detail: 'Hover or tap any sector dot or table row (scroll horizontally on phones) to pin its 4-week trail, 1M/3M/1Y returns, and top-scoring constituent leaders.' },
+          { title: 'Compare against your portfolio weights', detail: 'Check if you are heavily overweight Weakening/Lagging sectors and explore Improving/Leading leaders.' },
+        ],
+      },
+      backtest: {
+        id: 'backtest',
+        label: '1Y Backtester',
+        summary: 'Simulates an equal-weight strategy portfolio of the top N Nifty stocks matching your fundamental + technical filters over the past 1 year vs. Nifty 50.',
+        benefits: [
+          { title: 'Evidence-based rule design', detail: 'Measures strategy return, Alpha vs. Nifty 50, Sharpe ratio, Max Drawdown, and win months before putting capital to work.' },
+          { title: 'Compare rebalance frequencies', detail: 'Test Hold vs. Monthly vs. Quarterly rebalancing to see how turnover affects net performance.' },
+        ],
+        steps: [
+          { title: 'Configure factor criteria & rebalance cadence', detail: 'Set universe, Min Score/ROE, Max P/E/DE, Above SMA 200, Top N stocks, and Hold / Monthly / Quarterly rebalancing.' },
+          { title: 'Run 1Y Backtest', detail: 'Compare the strategy equity curve, Alpha, Sharpe, and Max Drawdown against the Nifty 50 benchmark.' },
+          { title: 'Audit individual contributors', detail: 'Inspect the selected stock table to verify returns came from broad breadth rather than a single lucky outlier.' },
+        ],
+      },
+    },
+    proTips: [
+      'Hover over any company name across all 1,018 India & US index stocks to read curated business descriptions, and check the green Shield badge in the header for 7-Gate canonical parity across Indices and Portfolio.',
+    ],
+    relatedTabs: ['watchlist', 'compare', 'fundamentals', 'technicals'],
+  },
+
+  ipos: {
+    id: 'ipos',
+    title: 'IPO Calendar',
+    group: 'Markets',
+    tagline: 'Track open, upcoming, closed, and recently listed India (Mainboard/SME/InvIT) & US IPOs with price bands, GMP, and subscription demand.',
+    summary:
+      'Stay ahead of primary market opportunities across India and the US. Inspect issue sizes, lot minimums, live QIB/NII/Retail subscription demand, indicative GMP, strengths, risks, and direct application links.',
+    benefits: [
+      { title: 'Live demand & GMP context', detail: 'Track QIB, NII, and Retail subscription multiples alongside indicative grey-market premium before applying.' },
+      { title: 'Balanced due diligence', detail: 'Displays Fresh Issue vs. OFS split, valuation, strengths, and key risks side by side — not just GMP hype.' },
+    ],
+    steps: [
+      { title: 'Filter by market, status & board', detail: 'Switch between Open, Upcoming, and Closed/Listed, and filter India Mainboard/SME/InvIT or US IPOs.' },
+      { title: 'Expand an IPO card', detail: 'Inspect dates (Open, Close, Allotment, Listing), lot size, min investment, Fresh vs. OFS split, and subscription multiples.' },
+      { title: 'Check strengths, risks & apply link', detail: 'Read business objectives, strengths, and risk factors before clicking the verified HTTPS apply link.' },
+    ],
+    proTips: [
+      'Past-close IPOs are automatically archived after 14 days so the calendar stays fresh and focused.',
+    ],
+    relatedTabs: ['brief', 'actions', 'watchlist'],
+  },
+
+  actions: {
+    id: 'actions',
+    title: 'Corporate Actions',
+    group: 'Markets',
+    tagline: 'Upcoming dividends, stock splits, bonus issues, rights, and buybacks mapped to your holdings.',
+    summary:
+      'Track confirmed and estimated corporate actions across Indian and US equities, automatically highlighting actions that impact stocks in your portfolio along with estimated dividend payouts.',
+    benefits: [
+      { title: 'Never miss an ex-date', detail: 'Shows exact ex-date, record date, pay date, and per-share payout sorted chronologically.' },
+      { title: 'Instant portfolio payout math', detail: 'Multiplies per-share dividends by your held quantity to show expected cash inflow.' },
+    ],
+    steps: [
+      { title: 'Review portfolio-matched actions', detail: 'Inspect confirmed and estimated events matched directly against your current India and US holdings.' },
+      { title: 'Filter by action type', detail: 'Filter by All events, Dividends, Bonus / Split, Earnings, or Other.' },
+      { title: 'Adjust tax lots after splits/bonuses', detail: 'After a split or bonus ex-date, visit Tax & ITR → Cost-Basis Adjuster to rescale your open tax lots cleanly.' },
+    ],
+    proTips: [
+      'Dividend corporate actions automatically enrich your 12-month projected payout calendar on the Tax & ITR → Dividends tab.',
+    ],
+    relatedTabs: ['tax', 'earnings', 'brief', 'holdings'],
+  },
+
+  earnings: {
+    id: 'earnings',
+    title: 'Earnings Calendar & Log',
+    group: 'Markets',
+    tagline: 'Track upcoming quarterly result dates and build your own beat/inline/miss earnings journal.',
+    summary:
+      'Keep a structured quarterly results log for your portfolio companies. Track upcoming result dates, record Revenue/PAT YoY growth, tag verdicts (Beat, Inline, Miss), and capture key management commentary.',
+    benefits: [
+      { title: 'Build institutional memory', detail: 'Reviewing 4 consecutive quarters of your own Beat/Miss notes reveals thesis acceleration or drift far better than headlines.' },
+      { title: 'Stay ready ahead of volatile result days', detail: 'Know which holdings report next so you avoid surprises or tighten stop-losses consciously.' },
+    ],
+    steps: [
+      { title: 'Check upcoming result dates', detail: 'Review scheduled earnings dates synced from corporate actions at the top.' },
+      { title: 'Log a quarterly result note', detail: 'Select a holding, enter the quarter (e.g., Q3 FY27), result date, verdict (Upcoming / Beat / Inline / Miss), Revenue & PAT YoY %, and commentary.' },
+      { title: 'Review Beat vs. Miss history', detail: 'Scan logged quarterly notes chronologically or click any stock symbol to open its full research drawer.' },
+    ],
+    proTips: [
+      'Pair Earnings notes with each stock’s Filing & Thesis-Drift Vault inside the Stock Drawer to track promoter pledge, CFO/PAT, and guidance changes.',
+    ],
+    relatedTabs: ['pulse', 'fundamentals', 'actions', 'brief'],
+  },
+
+  holidays: {
+    id: 'holidays',
+    title: 'Market Holidays & Hours',
+    group: 'Markets',
+    tagline: 'Live NSE/BSE and NYSE/NASDAQ session clocks plus complete annual exchange holiday calendars.',
+    summary:
+      'Check whether Indian and US equity markets are currently open, pre-market, or closed (in both IST and US ET), and browse upcoming official exchange holidays and special sessions.',
+    benefits: [
+      { title: 'Zero timezone confusion', detail: 'Shows live NSE/BSE IST hours alongside NYSE/NASDAQ Eastern Time and IST-equivalent session windows.' },
+      { title: 'Plan settlement & order timing', detail: 'See upcoming exchange closures before planning tax-harvesting sells, SIP dates, or weekend reviews.' },
+    ],
+    steps: [
+      { title: 'Check the live session cards', detail: 'View real-time Open / Pre-Open / Closed status and countdown to the next market open or close.' },
+      { title: 'Browse India & US holiday tables', detail: 'Review upcoming NSE/BSE and NYSE/NASDAQ holidays; the next upcoming holiday is highlighted automatically.' },
+      { title: 'Plan order staging & auto-refresh windows', detail: 'Use the IST and ET session windows to stage Action Queue orders before market open and understand when Meridian auto-refreshes live prices.' },
+    ],
+    proTips: [
+      'Click either the India or US live market status pill in the top header from any page to jump straight here.',
+    ],
+    relatedTabs: ['brief', 'actions', 'ipos'],
+  },
+};

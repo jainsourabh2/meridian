@@ -97,7 +97,7 @@ flowchart TD
 
 ### Frontend Architecture (`src/` & `public/`)
 
-- **Modular React 19 SPA (`dist/`, 1,824 modules):** Organized into **156 React components**, **23 custom hooks** (guarded by `useMountedRef` / `useSessionAbort`), **53 isomorphic utility modules**, **16 data modules**, and **20 stylesheets**.
+- **Modular React 19 SPA (`dist/`, 1,824 modules):** Organized into **154 React components**, **23 custom hooks** (guarded by `useMountedRef` / `useSessionAbort`), **53 isomorphic utility modules**, **16 data modules**, and **20 stylesheets**.
 - **5-Group Navigation Taxonomy (24 Workspace Tabs + 3 Standalone Views):**
   - **Portfolio (6):** `overview`, `holdings`, `brief`, `watchlist`, `queue`, `alerts`
   - **Research (5):** `fundamentals`, `technicals`, `compare`, `losers`, `sectors`
@@ -173,7 +173,7 @@ Shared concurrently between Node (`node:sqlite`) and Python (`sqlite3`) in **SQL
 ├── server.mjs                    # Node.js HTTP/SSE gateway (binds 127.0.0.1:5179)
 ├── server/                       # Auth, middleware, security, 14 route modules, 28 engines
 ├── db.mjs & db/                  # SQLite WAL schema, migrations & 19 repository modules
-├── src/                          # React 19 UI (156 components, 23 hooks, 53 utils, 20 CSS files)
+├── src/                          # React 19 UI (154 components, 23 hooks, 53 utils, 16 data, 20 CSS)
 ├── public/                       # PWA manifest, icons, broker logos & Service Worker
 ├── *.py                          # Python ETL, canonical indicator merge, scoring & 7-gate audit
 ├── eval/                         # Automated unit, security, DB, API & pipeline eval runner
