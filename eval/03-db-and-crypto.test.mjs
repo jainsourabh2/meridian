@@ -2739,51 +2739,73 @@ describe('DB wealth & analytics CRUD, isolation, and hardening', () => {
     assert.equal(store.listIntradayTradeBook(TEST_SUB, { nowDate: day2Morning, status: 'STOP', strategyId: 'gap_fill_reversion' }).items.length, 1);
   });
 
-  it('retains prior session 5m candles across incremental pulls while enforcing the 3-day rolling cap', () => {
+  it('retains prior session 5m candles across incremental pulls while enforcing the 15-day rolling cap and aggregates live Kite WS ticks into exact 5m buckets', async () => {
     const sym = 'EVALTEST5M';
-    // Day 1 (Dec 22) + Day 2 (Dec 23) initial candles
-    store.upsertIntradayCandlesBatch([
-      {
-        sym,
-        name: 'Eval Test 5m',
-        sector: 'IT',
-        candles: [
-          { ts: 1797911100, o: 100, h: 102, l: 99, c: 101, v: 1000 },   // 2026-12-22 09:15 IST
-          { ts: 1797997500, o: 101, h: 104, l: 100, c: 103, v: 1200 }, // 2026-12-23 09:15 IST
-        ],
-      },
-    ], { stampPullMeta: false });
+    // Push 15 initial distinct IST days (Dec 01..Dec 15)
+    const baseSec = Math.floor(Date.parse('2026-12-01T09:15:00+05:30') / 1000);
+    const first14 = Array.from({ length: 14 }, (_, d) => ({
+      ts: baseSec + d * 86400,
+      o: 100 + d,
+      h: 102 + d,
+      l: 99 + d,
+      c: 101 + d,
+      v: 1000 + d * 10,
+    }));
+    store.upsertIntradayCandlesBatch([{ sym, name: 'Eval Test 5m', sector: 'IT', candles: first14 }], { stampPullMeta: false });
 
-    // Incremental pull returning ONLY Day 3 (Dec 24) must preserve Dec 22 & Dec 23 candles
+    // Incremental pull returning ONLY Day 15 must preserve Days 1..14
     store.upsertIntradayCandlesBatch([
-      {
-        sym,
-        name: 'Eval Test 5m',
-        sector: 'IT',
-        candles: [
-          { ts: 1798083900, o: 103, h: 106, l: 102, c: 105, v: 900 },  // 2026-12-24 09:15 IST
-        ],
-      },
+      { sym, name: 'Eval Test 5m', sector: 'IT', candles: [{ ts: baseSec + 14 * 86400, o: 114, h: 116, l: 113, c: 115, v: 1200 }] },
     ], { stampPullMeta: false });
-    const afterInc = store.getIntradayCandleRow(sym);
-    assert.deepEqual(afterInc.days, ['2026-12-22', '2026-12-23', '2026-12-24']);
-    assert.equal(afterInc.candleCount, 3);
-    assert.equal(afterInc.prevClose, 103, 'prevClose should fall back to previous session last bar when omitted');
+    const after15 = store.getIntradayCandleRow(sym);
+    assert.equal(after15.days.length, 15);
+    assert.equal(after15.days[0], '2026-12-01');
+    assert.equal(after15.days[14], '2026-12-15');
+    assert.equal(after15.candleCount, 15);
+    assert.equal(after15.prevClose, 114, 'prevClose should fall back to previous session last bar when omitted');
 
-    // Day 4 (Dec 25) pull must drop oldest day (Dec 22) and retain exactly 3 days
+    // Day 16 pull must drop oldest day (Dec 01) and retain exactly 15 days (Dec 02..Dec 16)
     store.upsertIntradayCandlesBatch([
-      {
-        sym,
-        name: 'Eval Test 5m',
-        sector: 'IT',
-        candles: [
-          { ts: 1798170300, o: 105, h: 108, l: 104, c: 107, v: 1100 }, // 2026-12-25 09:15 IST
-        ],
-      },
+      { sym, name: 'Eval Test 5m', sector: 'IT', candles: [{ ts: baseSec + 15 * 86400, o: 115, h: 118, l: 114, c: 117, v: 1300 }] },
     ], { stampPullMeta: false });
-    const after4th = store.getIntradayCandleRow(sym);
-    assert.deepEqual(after4th.days, ['2026-12-23', '2026-12-24', '2026-12-25']);
-    assert.equal(after4th.candleCount, 3);
+    const after16 = store.getIntradayCandleRow(sym);
+    assert.equal(after16.days.length, 15);
+    assert.equal(after16.days[0], '2026-12-02');
+    assert.equal(after16.days[14], '2026-12-16');
+    assert.equal(after16.candleCount, 15);
+
+    // Realtime Kite WebSocket 5m aggregator: in-place forming bar, incremental volume delta, 15:30 fold, rollover & flush
+    const { ingestKiteTickBatch, flushIntradayWsBarsNow, resetIntradayWsEngine } = await import('../server/utils/intradayWsEngine.mjs');
+    resetIntradayWsEngine();
+    const allow = new Set([sym]);
+    const t1 = Math.floor(Date.parse('2026-12-16T09:16:10+05:30') / 1000);
+    const t2 = Math.floor(Date.parse('2026-12-16T09:18:45+05:30') / 1000);
+    const t3 = Math.floor(Date.parse('2026-12-16T09:20:05+05:30') / 1000);
+    const tick1 = { sym, ltp: 119.5, volume: 50000, exchangeTs: t1, close: 115 };
+    const r1 = ingestKiteTickBatch([tick1], { allowedNiftySyms: allow, persist: false });
+    assert.equal(r1.updated, 1);
+    assert.equal(tick1.bar.istTime, '09:15', '09:16:10 tick must fold into 09:15 bucket');
+    assert.equal(tick1.bar.h, 119.5);
+    assert.equal(tick1.bar.v, 1300, 'First WS tick mid-session must anchor cumulative vol without spiking bar volume');
+
+    const tick2 = { sym, ltp: 113.2, volume: 51250, exchangeTs: t2, close: 115 };
+    ingestKiteTickBatch([tick2], { allowedNiftySyms: allow, persist: false });
+    assert.equal(tick2.bar.istTime, '09:15');
+    assert.equal(tick2.bar.l, 113.2);
+    assert.equal(tick2.bar.v, 2550, 'Subsequent WS tick must add exact incremental volume delta (1250)');
+
+    const tick3 = { sym, ltp: 121.0, volume: 52000, exchangeTs: t3, close: 115 };
+    const r3 = ingestKiteTickBatch([tick3], { allowedNiftySyms: allow, persist: false });
+    assert.equal(r3.rolledOver, true, '09:20:05 tick must roll over to fresh 09:20 5m bar');
+    assert.equal(tick3.bar.istTime, '09:20');
+    assert.equal(tick3.bar.o, 121.0);
+    assert.equal(tick3.bar.v, 750);
+
+    flushIntradayWsBarsNow();
+    const persistedAfterWs = store.getIntradayCandleRow(sym);
+    assert.equal(persistedAfterWs.candles[persistedAfterWs.candles.length - 1].istTime, '09:20');
+    assert.equal(persistedAfterWs.ltp, 121.0);
+    resetIntradayWsEngine();
     db.prepare('DELETE FROM intraday_candles WHERE sym = ?').run(sym);
   });
 

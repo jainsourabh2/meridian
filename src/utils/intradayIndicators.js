@@ -3,6 +3,7 @@ import {
   INTRADAY_BAR_SEC,
   INTRADAY_CLOSE_TICK_HHMM,
   INTRADAY_FIRST_BAR_HHMM,
+  INTRADAY_HARD_CAP_DAYS,
   INTRADAY_LAST_BAR_HHMM,
   INTRADAY_MAX_DAYS,
   INTRADAY_PURGE_HHMM,
@@ -86,7 +87,7 @@ function foldBucketChronologically(list) {
  * Candle object shape: { ts, istDate, istTime, o, h, l, c, v }
  */
 export function pruneCandlesToMaxDays(rawCandles, maxDays = INTRADAY_MAX_DAYS) {
-  const safeMax = Math.max(1, Math.min(3, Math.floor(optNum(maxDays) ?? INTRADAY_MAX_DAYS)));
+  const safeMax = Math.max(1, Math.min(INTRADAY_HARD_CAP_DAYS, Math.floor(optNum(maxDays) ?? INTRADAY_MAX_DAYS)));
   const byBucket = new Map();
   let maxBucketTs = 0;
 
@@ -380,6 +381,7 @@ export function computeIntradayIndicators(candles) {
   const ema9 = computeEmaArray(closes, 9);
   const ema21 = computeEmaArray(closes, 21);
   const ema50 = computeEmaArray(closes, 50);
+  const ema200 = computeEmaArray(closes, 200);
   const ema12 = computeEmaArray(closes, 12);
   const ema26 = computeEmaArray(closes, 26);
   const rsi14 = computeWilderRsi(closes, 14);
@@ -443,8 +445,10 @@ export function computeIntradayIndicators(candles) {
     }
   }
 
-  // Strictly causal Session VWAP, 15m ORB, Session Open, and Previous-Day High/Low/Close (PDC)
+  // Strictly causal Session VWAP + Volume-Weighted VWAP StdDev, 15m ORB, Session Open,
+  // Previous-Day High/Low/Close (PDC), Central Pivot Range (CPR), 5D Daily EMA & ADR%, and Time-of-Day Slot RVOL.
   const vwap = new Array(n).fill(null);
+  const vwapStd = new Array(n).fill(null);
   const orbHigh = new Array(n).fill(null);
   const orbLow = new Array(n).fill(null);
   const sessionBarIdx = new Array(n).fill(0);
@@ -452,9 +456,19 @@ export function computeIntradayIndicators(candles) {
   const prevDayHigh = new Array(n).fill(null);
   const prevDayLow = new Array(n).fill(null);
   const prevDayClose = new Array(n).fill(null);
+  const cprPivot = new Array(n).fill(null);
+  const cprTc = new Array(n).fill(null);
+  const cprBc = new Array(n).fill(null);
+  const cprWidthPct = new Array(n).fill(null);
+  const dailyEma5 = new Array(n).fill(null);
+  const adr5Pct = new Array(n).fill(null);
+  const slotRvol = new Array(n).fill(1);
 
+  const dayHist = []; // completed sessions { h, l, c, rangePct }
+  const slotVolHist = new Map(); // istTime -> last up to 12 prior-session bar volumes
   let curDay = '';
   let cumPV = 0;
+  let cumP2V = 0;
   let cumV = 0;
   let barInDay = 0;
   let curOrbHi = -Infinity;
@@ -462,10 +476,18 @@ export function computeIntradayIndicators(candles) {
   let curOrbCount = 0;
   let curDayHi = -Infinity;
   let curDayLo = Infinity;
+  let curDayClose = null;
   let curDayOpen = null;
+  let curSlotVols = [];
   let pDayHi = null;
   let pDayLo = null;
   let pDayCl = null;
+  let curCprPivot = null;
+  let curCprTc = null;
+  let curCprBc = null;
+  let curCprWidthPct = null;
+  let curDailyEma5 = null;
+  let curAdr5Pct = null;
 
   for (let i = 0; i < n; i += 1) {
     const b = candles[i];
@@ -474,9 +496,32 @@ export function computeIntradayIndicators(candles) {
         pDayHi = curDayHi;
         pDayLo = curDayLo;
         pDayCl = candles[i - 1].c;
+        const rangePct = pDayCl > 0 ? ((pDayHi - pDayLo) / pDayCl) * 100 : 0;
+        dayHist.push({ h: pDayHi, l: pDayLo, c: pDayCl, rangePct });
+        for (let sIdx = 0; sIdx < curSlotVols.length; sIdx += 1) {
+          const [tm, vol] = curSlotVols[sIdx];
+          let arr = slotVolHist.get(tm);
+          if (!arr) {
+            arr = [];
+            slotVolHist.set(tm, arr);
+          }
+          arr.push(vol);
+          if (arr.length > 12) arr.shift();
+        }
+        const piv = (pDayHi + pDayLo + pDayCl) / 3;
+        const bc = (pDayHi + pDayLo) / 2;
+        const tc = 2 * piv - bc;
+        curCprPivot = piv;
+        curCprTc = Math.max(tc, bc);
+        curCprBc = Math.min(tc, bc);
+        curCprWidthPct = piv > 0 ? ((curCprTc - curCprBc) / piv) * 100 : null;
+        const win5 = dayHist.slice(-5);
+        curAdr5Pct = win5.reduce((acc, x) => acc + x.rangePct, 0) / win5.length;
+        curDailyEma5 = curDailyEma5 == null ? pDayCl : pDayCl * (2 / 6) + curDailyEma5 * (4 / 6);
       }
       curDay = b.istDate;
       cumPV = 0;
+      cumP2V = 0;
       cumV = 0;
       barInDay = 0;
       curOrbHi = -Infinity;
@@ -484,25 +529,50 @@ export function computeIntradayIndicators(candles) {
       curOrbCount = 0;
       curDayHi = b.h;
       curDayLo = b.l;
+      curDayClose = b.c;
+      curSlotVols = [];
       // Only treat the first bar's open as official session open if it belongs to the opening bell window
       curDayOpen = typeof b.istTime === 'string' && b.istTime <= '09:20' ? b.o : null;
     } else {
       if (b.h > curDayHi) curDayHi = b.h;
       if (b.l < curDayLo) curDayLo = b.l;
+      curDayClose = b.c;
+    }
+
+    if (typeof b.istTime === 'string' && b.istTime) {
+      curSlotVols.push([b.istTime, b.v]);
+      const histVols = slotVolHist.get(b.istTime);
+      if (histVols && histVols.length >= 3) {
+        let sumHist = 0;
+        for (let k = 0; k < histVols.length; k += 1) sumHist += histVols[k];
+        const avgSlot = sumHist / histVols.length;
+        slotRvol[i] = avgSlot > 0 ? b.v / avgSlot : 1;
+      }
     }
 
     dayOpen[i] = curDayOpen;
     prevDayHigh[i] = pDayHi;
     prevDayLow[i] = pDayLo;
     prevDayClose[i] = pDayCl;
+    cprPivot[i] = curCprPivot;
+    cprTc[i] = curCprTc;
+    cprBc[i] = curCprBc;
+    cprWidthPct[i] = curCprWidthPct;
+    dailyEma5[i] = curDailyEma5;
+    adr5Pct[i] = curAdr5Pct;
 
     const typical = (b.h + b.l + b.c) / 3;
     if (b.v > 0) {
       cumPV += typical * b.v;
+      cumP2V += typical * typical * b.v;
       cumV += b.v;
-      vwap[i] = cumPV / cumV;
+      const mean = cumPV / cumV;
+      vwap[i] = mean;
+      vwapStd[i] = Math.sqrt(Math.max(0, cumP2V / cumV - mean * mean));
     } else {
-      vwap[i] = cumV > 0 ? cumPV / cumV : typical;
+      const mean = cumV > 0 ? cumPV / cumV : typical;
+      vwap[i] = mean;
+      vwapStd[i] = cumV > 0 ? Math.sqrt(Math.max(0, cumP2V / cumV - mean * mean)) : 0;
     }
     sessionBarIdx[i] = barInDay;
     const isOrbBar = typeof b.istTime === 'string' && b.istTime >= '09:15' && b.istTime <= '09:25';
@@ -520,9 +590,11 @@ export function computeIntradayIndicators(candles) {
 
   return {
     vwap,
+    vwapStd,
     ema9,
     ema21,
     ema50,
+    ema200,
     rsi14,
     adx14,
     plusDi14,
@@ -538,6 +610,7 @@ export function computeIntradayIndicators(candles) {
     macdSig,
     macdHist,
     volSma20,
+    slotRvol,
     orbHigh,
     orbLow,
     sessionBarIdx,
@@ -545,5 +618,45 @@ export function computeIntradayIndicators(candles) {
     prevDayHigh,
     prevDayLow,
     prevDayClose,
+    cprPivot,
+    cprTc,
+    cprBc,
+    cprWidthPct,
+    dailyEma5,
+    adr5Pct,
   };
+}
+
+/**
+ * Compute strictly causal Nifty 50 cross-sectional intraday market breadth at every 5-minute bar
+ * timestamp (`aboveVwapPct`, `count`) across all available Nifty 50 candle series.
+ */
+export function computeIntradayMarketBreadth(rows, indicatorsBySym = null) {
+  const agg = new Map();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const candles = row?.candles;
+    if (!Array.isArray(candles) || !candles.length) continue;
+    const ind = indicatorsBySym?.get(row.sym) || computeIntradayIndicators(candles);
+    const vwapArr = ind?.vwap;
+    for (let i = 0; i < candles.length; i += 1) {
+      const b = candles[i];
+      if (!b || !Number.isFinite(b.ts)) continue;
+      let rec = agg.get(b.ts);
+      if (!rec) {
+        rec = { n: 0, abVwap: 0 };
+        agg.set(b.ts, rec);
+      }
+      rec.n += 1;
+      const vw = vwapArr ? vwapArr[i] : null;
+      if (vw != null && b.c > vw) rec.abVwap += 1;
+    }
+  }
+  const out = new Map();
+  for (const [ts, rec] of agg.entries()) {
+    out.set(ts, {
+      aboveVwapPct: rec.n > 0 ? Number(((rec.abVwap / rec.n) * 100).toFixed(1)) : 50,
+      count: rec.n,
+    });
+  }
+  return out;
 }

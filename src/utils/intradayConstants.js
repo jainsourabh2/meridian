@@ -1,6 +1,10 @@
 import { optNum } from './safePrimitives.js';
 
-export const INTRADAY_MAX_DAYS = 3;
+export const INTRADAY_MAX_DAYS = 15;
+export const INTRADAY_HARD_CAP_DAYS = 30;
+export const INTRADAY_DEFAULT_CHART_DAYS = 3;
+export const INTRADAY_KITE_LOOKBACK_DAYS = 25;
+export const INTRADAY_WS_RECONCILE_MS = 15 * 60_000;
 export const INTRADAY_BAR_SEC = 300;
 export const INTRADAY_FIRST_BAR_HHMM = '09:15';
 export const INTRADAY_LAST_BAR_HHMM = '15:25';
@@ -8,7 +12,7 @@ export const INTRADAY_CLOSE_TICK_HHMM = '15:30';
 export const INTRADAY_PULL_INTERVAL_MS = 120_000;
 export const INTRADAY_PULL_INTERVAL_MIN = 2;
 export const INTRADAY_PURGE_HHMM = '08:30';
-export const INTRADAY_STRATEGY_VERSION = 'v3';
+export const INTRADAY_STRATEGY_VERSION = 'v4';
 export const DEFAULT_INTRADAY_STRATEGY_ID = 'alpha_consensus';
 
 export const INTRADAY_TRADE_STATUSES = Object.freeze([

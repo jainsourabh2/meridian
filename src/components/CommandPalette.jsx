@@ -29,7 +29,7 @@ const FEATURE_SHORTCUTS = [
   { key: 'feat:dcf', tab: 'compare', label: 'Side-by-Side DCF & Rebased-100 RS', subtitle: 'Research · Intrinsic valuation, Reverse-DCF & Relative Strength ratio', keywords: 'dcf reverse dcf valuation intrinsic margin of safety rebased 100 relative strength rs ratio' },
   { key: 'feat:conviction', tab: 'watchlist', label: '8-Point Pre-Trade Conviction Checklist', subtitle: 'Portfolio · Grade watchlist & stock drawer trade theses', keywords: 'conviction checklist pre-trade 8-point thesis guard' },
   { key: 'feat:tranches', tab: 'queue', label: 'Staged Tranches & Kite Basket Export', subtitle: 'Portfolio · 3-tranche pyramid legs & CSV/JSON basket export', keywords: 'tranche pyramid staged orders kite basket export csv json' },
-  { key: 'feat:intraday', tab: 'intraday', label: 'Intraday 5-Min Nifty 50 Desk & Trade Book', subtitle: 'Markets · 5m candles (3d), 2m auto-pull, 8 strategies & daily trade book', keywords: 'intraday 5m candles nifty 50 alpha consensus gap fill opening drive vwap supertrend orb trade book 2 min buy sell reversal' },
+  { key: 'feat:intraday', tab: 'intraday', label: 'Intraday 5-Min Nifty 50 Desk & Trade Book', subtitle: 'Markets · 5m candles (15d), realtime Kite WS, 8 strategies & daily trade book', keywords: 'intraday 5m candles nifty 50 websocket 15d ema200 cpr breadth alpha consensus gap fill vwap supertrend orb trade book buy sell reversal' },
 ];
 
 export default function CommandPalette({

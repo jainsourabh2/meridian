@@ -85,7 +85,7 @@ export function parseKiteTimestampMs(rawTs) {
 
 /**
  * Parse Kite Connect historical 5-minute candles [[isoTimestamp, o, h, l, c, v], ...]
- * into Meridian's canonical strictly-pruned 3-day NSE 5-minute payload.
+ * into Meridian's canonical strictly-pruned 15-day NSE 5-minute payload.
  */
 export function parseKite5mCandles(sym, kiteCandles, metaFallback = {}) {
   if (!Array.isArray(kiteCandles) || !kiteCandles.length) return null;

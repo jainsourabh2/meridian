@@ -45,6 +45,10 @@ export const IntradayHoverTooltip = memo(function IntradayHoverTooltip({ tooltip
         {tooltip.rsi14 != null && <span>RSI <strong>{tooltip.rsi14}</strong></span>}
         {tooltip.ema9 != null && <span>E9 <strong>{fmtCandlePx(tooltip.ema9)}</strong></span>}
         {tooltip.ema21 != null && <span>E21 <strong>{fmtCandlePx(tooltip.ema21)}</strong></span>}
+        {tooltip.ema200 != null && <span>E200 <strong>{fmtCandlePx(tooltip.ema200)}</strong></span>}
+        {tooltip.cprBc != null && tooltip.cprTc != null && (
+          <span>CPR <strong>{fmtCandlePx(tooltip.cprBc)}–{fmtCandlePx(tooltip.cprTc)}</strong></span>
+        )}
         {tooltip.stLine != null && (
           <span>
             ST <strong className={tooltip.stDir === 1 ? 'pos' : tooltip.stDir === -1 ? 'neg' : ''}>{fmtCandlePx(tooltip.stLine)}</strong>
@@ -71,28 +75,29 @@ export const IntradayHoverTooltip = memo(function IntradayHoverTooltip({ tooltip
   );
 });
 
-export const IntradayStatsStrip = memo(function IntradayStatsStrip({ stats = {}, latestSignal = null }) {
+export const IntradayStatsStrip = memo(function IntradayStatsStrip({ stats = {}, latestSignal = null, daysCount = 15 }) {
+  const dLbl = `${daysCount || 15}D`;
   return (
     <div className="intraday-stats-strip">
       <div className="intraday-stat-box">
-        <span className="intraday-stat-lbl">Signals (Today / 3D)</span>
+        <span className="intraday-stat-lbl">Signals (Today / {dLbl})</span>
         <strong className="num">{stats.todayCount ?? 0} / {stats.totalSignals ?? 0}</strong>
       </div>
       <div className="intraday-stat-box">
-        <span className="intraday-stat-lbl">Buy / Sell / Reversals</span>
+        <span className="intraday-stat-lbl">Buy / Sell / Targets</span>
         <strong className="num">
-          <span className="pos">{stats.buyCount ?? 0}B</span> · <span className="neg">{stats.sellCount ?? 0}S</span> · {stats.reversalCount ?? 0}R
+          <span className="pos">{stats.buyCount ?? 0}B</span> · <span className="neg">{stats.sellCount ?? 0}S</span> · <span className="pos">{stats.targetHits ?? 0}T</span>
         </strong>
       </div>
       <div className="intraday-stat-box">
-        <span className="intraday-stat-lbl">3D Win Rate / PF</span>
+        <span className="intraday-stat-lbl">{dLbl} Win Rate / PF</span>
         <strong className="num">
           {stats.winRatePct != null ? `${stats.winRatePct}% (${stats.wins}/${stats.completedTrades})` : '—'}
           {stats.profitFactor != null ? ` · PF ${stats.profitFactor.toFixed(2)}` : ''}
         </strong>
       </div>
       <div className="intraday-stat-box">
-        <span className="intraday-stat-lbl">3D Net Return</span>
+        <span className="intraday-stat-lbl">{dLbl} Net Return</span>
         <strong className={`num ${stats.netPnlPct == null ? 'muted' : stats.netPnlPct >= 0 ? 'pos' : 'neg'}`}>
           {fmtSigned(stats.netPnlPct)}
         </strong>

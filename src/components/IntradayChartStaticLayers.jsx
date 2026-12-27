@@ -94,6 +94,11 @@ const IntradayChartStaticLayers = memo(function IntradayChartStaticLayers({
       {geom.bbMidPath && <path d={geom.bbMidPath} fill="none" stroke="#818cf8" strokeWidth="1" opacity="0.6" />}
       {geom.bbLoPath && <path d={geom.bbLoPath} fill="none" stroke="#818cf8" strokeWidth="1.1" strokeDasharray="3 2" opacity="0.8" />}
 
+      {/* Central Pivot Range (CPR TC/BC) Shaded Zone */}
+      {geom.cprArea && <path d={geom.cprArea} fill="rgba(217, 119, 6, 0.11)" />}
+      {geom.cprTcPath && <path d={geom.cprTcPath} fill="none" stroke="#d97706" strokeWidth="1.2" strokeDasharray="4 3" opacity="0.88" />}
+      {geom.cprBcPath && <path d={geom.cprBcPath} fill="none" stroke="#d97706" strokeWidth="1.2" strokeDasharray="4 3" opacity="0.88" />}
+
       {/* ORB 15-min High/Low Bands & Previous Day Close (PDC) */}
       {geom.orbHiPath && <path d={geom.orbHiPath} fill="none" stroke="#10b981" strokeWidth="1.35" strokeDasharray="4 3" opacity="0.9" />}
       {geom.orbLoPath && <path d={geom.orbLoPath} fill="none" stroke="#ef4444" strokeWidth="1.35" strokeDasharray="4 3" opacity="0.9" />}
@@ -165,7 +170,8 @@ const IntradayChartStaticLayers = memo(function IntradayChartStaticLayers({
         );
       })}
 
-      {/* VWAP, EMA 9/21, SuperTrend Lines */}
+      {/* VWAP, EMA 9/21/200, SuperTrend Lines */}
+      {geom.ema200Path && <path d={geom.ema200Path} fill="none" stroke="#e11d48" strokeWidth="1.5" strokeDasharray="7 3" opacity="0.85" />}
       {geom.vwapPath && <path d={geom.vwapPath} fill="none" stroke="#8b5cf6" strokeWidth="1.65" strokeDasharray="5 3" />}
       {geom.ema9Path && <path d={geom.ema9Path} fill="none" stroke="#38bdf8" strokeWidth="1.4" />}
       {geom.ema21Path && <path d={geom.ema21Path} fill="none" stroke="#f59e0b" strokeWidth="1.4" />}

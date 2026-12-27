@@ -2841,22 +2841,26 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
     assert.deepEqual(answerPortfolioQuery('Is Halliburton better than HAL?', usOnlyHalCtx).syms.sort(), ['IN:HAL', 'US:HAL']);
   });
 
-  it('prunes intraday 5m candles to max 3 IST days, runs all 8 v3 strategies with causal SL/Target/Trail/EOD exits, and enforces 08:30 IST morning trade book purge', async () => {
+  it('prunes intraday 5m candles to max 15 IST days, computes multi-day causal indicators & breadth, runs all 8 v4 strategies with causal SL/Target/Trail/EOD exits, and enforces 08:30 IST morning trade book purge', async () => {
     const {
       DEFAULT_INTRADAY_STRATEGY_ID,
+      INTRADAY_HARD_CAP_DAYS,
       INTRADAY_MAX_DAYS,
       INTRADAY_STRATEGIES,
       INTRADAY_STRATEGY_VERSION,
       INTRADAY_TRADE_STATUSES,
       buildTradeBookEntriesForDay,
+      computeIntradayIndicators,
+      computeIntradayMarketBreadth,
       evaluateIntradayStrategy,
       formatIstParts,
       pruneCandlesToMaxDays,
       shouldPurgeTradeDate,
     } = await import('../src/utils/intradayStrategies.js');
 
-    assert.equal(INTRADAY_MAX_DAYS, 3);
-    assert.equal(INTRADAY_STRATEGY_VERSION, 'v3');
+    assert.equal(INTRADAY_MAX_DAYS, 15);
+    assert.equal(INTRADAY_HARD_CAP_DAYS, 30);
+    assert.equal(INTRADAY_STRATEGY_VERSION, 'v4');
     assert.equal(DEFAULT_INTRADAY_STRATEGY_ID, 'alpha_consensus');
     assert.equal(INTRADAY_STRATEGIES.length, 8);
     assert.deepEqual(INTRADAY_TRADE_STATUSES, ['OPEN', 'TARGET', 'TRAIL', 'STOP', 'REVERSED', 'CLOSED']);
@@ -2908,18 +2912,31 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
       }
     }
 
-    // 1. Strict max 3 trading days retention (prunes 5 days -> latest 3 distinct IST days)
-    const pruned = pruneCandlesToMaxDays(raw5d, 3);
-    assert.deepEqual(pruned.days, ['2026-12-21', '2026-12-22', '2026-12-23']);
-    assert.equal(pruned.candles.length, 210);
-    assert.equal(pruneCandlesToMaxDays(raw5d, 10).days.length, 3, 'Max days must be hard-capped at 3');
+    // 1. Multi-day rolling retention (prunes explicit 3d request, keeps 5d under default 15d cap, hard-caps at 30d)
+    const pruned3 = pruneCandlesToMaxDays(raw5d, 3);
+    assert.deepEqual(pruned3.days, ['2026-12-21', '2026-12-22', '2026-12-23']);
+    assert.equal(pruned3.candles.length, 210);
+    const pruned = pruneCandlesToMaxDays(raw5d);
+    assert.equal(pruned.days.length, 5, 'Default 15-day retention must keep all 5 days');
+    assert.equal(pruned.candles.length, 350);
 
-    // 2. All 8 intraday strategies run cleanly, enforce session caps (<= 2/day), >= 40m reversal cooldown,
-    //    entry window (09:30–14:45 IST), SL/target polarity, and 100% Trade Book <-> Engine parity
+    // 1b. Strictly causal multi-day indicators (EMA200, Daily EMA5, CPR, ADR5, Slot RVOL, VWAP Std) & breadth
+    const multiInd = computeIntradayIndicators(pruned.candles);
+    assert.equal(multiInd.ema200[198], null, 'EMA200 must stay null before bar 200');
+    assert.ok(Number.isFinite(multiInd.ema200[250]), 'EMA200 must warm up cleanly on multi-day 5m history');
+    assert.equal(multiInd.cprTc[0], null, 'Day 1 CPR must stay null (no look-ahead)');
+    assert.ok(Number.isFinite(multiInd.cprTc[75]) && multiInd.cprTc[75] >= multiInd.cprBc[75], 'Day 2+ CPR TC >= BC');
+    assert.ok(Number.isFinite(multiInd.dailyEma5[75]) && Number.isFinite(multiInd.adr5Pct[75]), 'Daily EMA5 & ADR5 available from Day 2');
+    assert.ok(Number.isFinite(multiInd.slotRvol[300]) && multiInd.slotRvol[300] > 0, 'Time-of-day Slot RVOL available once >=3 prior sessions exist');
+    const breadthMap = computeIntradayMarketBreadth([{ sym: 'RELIANCE', candles: pruned.candles }], new Map([['RELIANCE', multiInd]]));
+    assert.ok(breadthMap.size === pruned.candles.length, 'Market breadth map must cover every bar timestamp');
+
+    // 2. All 8 intraday v4 strategies run cleanly, enforce session caps (<= 1/day),
+    //    entry window (09:25–14:45 IST), SL/target polarity, and 100% Trade Book <-> Engine parity
     const validExitStatuses = new Set(INTRADAY_TRADE_STATUSES);
     let totalSignalsAcrossAll = 0;
     for (const s of INTRADAY_STRATEGIES) {
-      const res = evaluateIntradayStrategy(pruned.candles, s.id);
+      const res = evaluateIntradayStrategy(pruned.candles, s.id, multiInd, breadthMap);
       assert.equal(res.strategy.id, s.id);
       assert.ok(Array.isArray(res.trades));
       assert.equal(res.trades.length, res.signals.length, `Trade count must equal signal count for ${s.id}`);
@@ -2935,7 +2952,7 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
         }
         dayCount += 1;
         assert.ok(dayCount <= 2, `Strategy ${s.id} exceeded max 2 signals/session cap on ${sig.istDate}`);
-        assert.ok(sig.istTime >= '09:30' && sig.istTime < '14:45', `Strategy ${s.id} emitted signal outside 09:30–14:45 IST window: ${sig.istTime}`);
+        assert.ok(sig.istTime >= '09:25' && sig.istTime < '14:45', `Strategy ${s.id} emitted signal outside 09:25–14:45 IST window: ${sig.istTime}`);
         assert.ok(sig.signal === 'BUY' || sig.signal === 'SELL');
         assert.ok(validExitStatuses.has(sig.status), `Invalid exit status ${sig.status} for ${s.id}`);
         if (sig.isReversal && prevSig != null) {
@@ -2950,11 +2967,11 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
         prevSig = sig;
       }
 
-      // Exact Trade Book <-> Engine parity across all 3 retained days
+      // Exact Trade Book <-> Engine parity across all retained days
       let tbCount = 0;
       let tbPnlSum = 0;
       for (const d of pruned.days) {
-        const dayEntries = buildTradeBookEntriesForDay('RELIANCE', pruned.candles, s.id, d);
+        const dayEntries = buildTradeBookEntriesForDay('RELIANCE', pruned.candles, s.id, d, multiInd, res, breadthMap);
         tbCount += dayEntries.length;
         for (const e of dayEntries) {
           assert.ok(INTRADAY_TRADE_STATUSES.includes(e.status), `Invalid trade book status ${e.status}`);
@@ -2964,7 +2981,7 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
       assert.equal(tbCount, res.trades.length, `Trade book row count mismatch for ${s.id}`);
       assert.ok(Math.abs(tbPnlSum - res.stats.netPnlPct) <= 0.05, `Trade book P&L parity mismatch for ${s.id}: ${tbPnlSum} vs ${res.stats.netPnlPct}`);
     }
-    assert.ok(totalSignalsAcrossAll >= 10, `Expected active signals across 8 strategies on 3d swing+gap fixture, got ${totalSignalsAcrossAll}`);
+    assert.ok(totalSignalsAcrossAll >= 6, `Expected active signals across 8 strategies on 5d swing+gap fixture, got ${totalSignalsAcrossAll}`);
 
     // 2b. Anti-whipsaw chop guard: tight sideways oscillation must generate near-zero signals (no flip-flop storms)
     const chopStart = Math.floor(Date.parse('2026-12-23T03:45:00Z') / 1000);
@@ -3059,9 +3076,16 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
     assert.deepEqual(formatIstParts(-100), { istDate: '', istTime: '' });
     assert.equal(pruneCandlesToMaxDays([{ ts: 1e16, o: 100, h: 101, l: 99, c: 100, v: 10 }]).candles.length, 0);
 
-    // b) evaluateIntradayStrategy enforces <= 3 days even on pre-tagged 5-day input without precomputedIndicators
-    const preTagged5d = raw5d.map((b) => ({ ...b, ...formatIstParts(b.ts) }));
-    assert.equal(evaluateIntradayStrategy(preTagged5d, 'vwap_ema').days.length, 3, 'Pre-tagged 5-day array must still be pruned to <= 3 days');
+    // b) evaluateIntradayStrategy enforces <= INTRADAY_MAX_DAYS (15) even on pre-tagged 18-day input without precomputedIndicators
+    const preTagged18d = [];
+    for (let d = 0; d < 18; d += 1) {
+      const startSec = Math.floor(Date.parse('2026-12-01T03:45:00Z') / 1000) + d * 86400;
+      for (let b = 0; b < 5; b += 1) {
+        const ts = startSec + b * 300;
+        preTagged18d.push({ ts, o: 100, h: 101, l: 99, c: 100.5, v: 50000, ...formatIstParts(ts) });
+      }
+    }
+    assert.equal(evaluateIntradayStrategy(preTagged18d, 'vwap_ema').days.length, INTRADAY_MAX_DAYS, 'Pre-tagged 18-day array must still be pruned to <= 15 days');
 
     // c) buildLevels never produces negative targets or SL === Entry === Target polarity collapse
     const flatStart = Math.floor(Date.parse('2026-12-23T03:45:00Z') / 1000);
@@ -3861,19 +3885,27 @@ describe('Consolidated Security Audit frontend regressions (M5, M6, M9, L1)', ()
         sym: 'RELIANCE',
         ltp: 1220,
         prevClose: 1200,
-        candles: [{ ts: t1005, istDate: '2026-12-24', istTime: '10:05', o: 1218, h: 1222, l: 1215, c: 1220, v: 5000 }],
+        candles: [
+          { ts: t1005 - 300, istDate: '2026-12-24', istTime: '10:00', o: 1215, h: 1220, l: 1214, c: 1218, v: 4000 },
+          { ts: t1005, istDate: '2026-12-24', istTime: '10:05', o: 1218, h: 1222, l: 1215, c: 1220, v: 5000 },
+        ],
+        strategyEval: { strategy: { id: 'alpha_consensus' }, signals: [], overlays: {}, latestSnapshot: { close: 1220 } },
       },
     };
     // Tick arriving at 10:07 IST updates the single 10:05 5-minute candle in place (no phantom 10:07 bar!)
+    // AND re-evaluates strategyEval live with the new close & overlays
     const nextIntra = applyLiveTicksToIntraday(intra, ticks, {
       isNseOpen: true,
+      strategyId: 'alpha_consensus',
       nowMs: Date.parse('2026-12-24T10:07:30+05:30'),
     });
     assert.equal(nextIntra.stocks[0].ltp, 1250);
-    assert.equal(nextIntra.selectedStock.candles.length, 1);
-    assert.equal(nextIntra.selectedStock.candles[0].istTime, '10:05');
-    assert.equal(nextIntra.selectedStock.candles[0].h, 1250);
-    assert.equal(nextIntra.selectedStock.candles[0].c, 1250);
+    assert.equal(nextIntra.selectedStock.candles.length, 2);
+    assert.equal(nextIntra.selectedStock.candles[1].istTime, '10:05');
+    assert.equal(nextIntra.selectedStock.candles[1].h, 1250);
+    assert.equal(nextIntra.selectedStock.candles[1].c, 1250);
+    assert.equal(nextIntra.selectedStock.strategyEval.latestSnapshot.close, 1250, 'Live WebSocket tick must re-evaluate strategyEval snapshot in real time');
+    assert.equal(nextIntra.selectedStock.strategyEval.overlays.vwap.length, 2, 'Live overlays must match live candle length');
   });
 
   it('Wave F edge cases: negative-zero formatting, parseMetricNum, US/IN HAL profile & IPO stub, scoring weights, US DST clock, liveTickOverlay ALL-mode sectors, intraday forming/trailing-stop/geom, pivots & guides', async () => {

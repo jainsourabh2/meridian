@@ -265,11 +265,12 @@ export default function LandingPage({ authenticated, onOpenAuth, onGoWorkbench }
               <div className="bento-copy">
                 <h3>Intraday 5m Nifty 50 Desk, Signal Paper Lab &amp; Quant Analytics</h3>
                 <p>
-                  Monitor zoomable 5-minute Nifty 50 candlesticks (up to 3 trading days with prior
-                  candles, OHLCV hover crosshair, and clean in-place live bar updates every 2
-                  minutes or via Kite WebSocket) across 8 optimized BUY/SELL strategies (Alpha Consensus,
-                  Opening Gap-Fill, 30m Opening Drive, SuperTrend, EMA + MACD, VWAP + EMA, 15m ORB,
-                  and Bollinger + RSI) with a <strong>Target-Met</strong> highlighted Trade Book that auto-clears at <strong>08:30 IST</strong>. Plus Signal Paper
+                  Monitor zoomable 5-minute Nifty 50 candlesticks (15 trading days of multi-day
+                  history with 1D to 15D viewports, EMA 200, CPR bands, OHLCV hover crosshair,
+                  and realtime tick-by-tick 5-minute candle streaming via Zerodha Kite WebSocket)
+                  across 8 walk-forward optimized BUY/SELL strategies (Alpha Consensus,
+                  Opening Gap-Fill, VWAP Reclaim, SuperTrend, MACD + VWAP, CPR Breakout, 15m ORB, and
+                  Bollinger + VWAP-SD) with live Nifty 50 breadth and a <strong>Target-Met</strong> highlighted Trade Book that auto-clears at <strong>08:30 IST</strong>. Plus Signal Paper
                   Trading with weekly/monthly P&amp;L follow-ups, 16 chart patterns, Rebased-100 RS,
                   Monthly Returns matrices, 3-tranche pyramids, RRG rotation, 1Y backtests,
                   1,000-path Monte Carlo FIRE, and Black-Scholes beta hedging.

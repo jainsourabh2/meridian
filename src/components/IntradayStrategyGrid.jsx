@@ -1,7 +1,7 @@
 import React from 'react';
 import { optNum } from '../utils/safePrimitives';
 
-export default function IntradayStrategyGrid({ strategies = [], strategyId, activeStrategy, onSelectStrategy }) {
+export default function IntradayStrategyGrid({ strategies = [], strategyId, activeStrategy, daysCount = 15, onSelectStrategy }) {
   const onRadioKey = (idx) => (e) => {
     if (!strategies.length) return;
     let nextIdx = -1;
@@ -47,7 +47,7 @@ export default function IntradayStrategyGrid({ strategies = [], strategyId, acti
               {b && b.trades > 0 && (
                 <span className="intraday-strat-metrics num">
                   <span className={netPnl == null ? 'muted' : netPnl >= 0 ? 'pos' : 'neg'}>
-                    3D {netPnl == null ? '—' : `${netPnl >= 0 ? '+' : ''}${netPnl.toFixed(1)}%`}
+                    {daysCount || 15}D {netPnl == null ? '—' : `${netPnl >= 0 ? '+' : ''}${netPnl.toFixed(1)}%`}
                   </span>
                   <span>WR {b.winRatePct != null ? `${b.winRatePct}%` : '—'}</span>
                   <span>PF {pf != null ? pf.toFixed(2) : '—'}</span>

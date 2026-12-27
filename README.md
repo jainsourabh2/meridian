@@ -17,9 +17,9 @@ It runs entirely on your local machine (`http://127.0.0.1:5179`) with a React 19
 - **Overview Command Center:** Portfolio KPIs, Global Cues pre-open strip, proportional treemap heatmap, smart cash-deployment allocator, and 4-group Quick Launch hub.
 
 ### Intraday 5-Minute Nifty 50 Desk
-- **Live 5-Minute OHLCV:** Tracks all 50 Nifty 50 constituents with a rolling 3-day IST history and **in-place 5-minute bar merging** during 2-minute refreshes and WebSocket ticks (zero interim partial candles).
-- **Interactive Charts:** Mouse-wheel, button, and 2-finger pinch zoom & pan, OHLCV + IST datetime crosshair tooltips, and responsive mobile/tablet/desktop layout.
-- **8 Tuned Intraday Strategies & Trade Book:** Institutional Alpha Consensus, Opening Gap-Fill Mean Reversion, 30m Opening Drive, SuperTrend + VWAP, EMA/MACD Impulse, VWAP + EMA Trend Flow, 15m ORB Breakout, and Bollinger + RSI Reversion — with **Target Met** highlight rows and automatic **08:30 IST** morning trade-book purge.
+- **Realtime Kite WebSocket 5m Aggregation & 15-Day History:** Streams official Zerodha Kite Connect binary WebSocket ticks (`wss://ws.kite.trade`) directly into exact NSE 5-minute OHLCV buckets (`09:15–15:25 IST`, zero interim partial candles, real incremental bar volume deltas) backed by **15 trading days** (`~1,125` bars/stock) of multi-week history powering `EMA(200)`, `Daily EMA(5)`, Central Pivot Range (`CPR`), `10-day Time-of-Day Slot RVOL`, and live Nifty 50 breadth.
+- **Interactive Charts & Live Strategy Re-Evaluation:** 1D/3D/5D/10D/15D viewport switching, `EMA 200` & `CPR` overlays, mouse-wheel/button/2-finger pinch zoom & pan, OHLCV + IST datetime hover tooltips, and live browser strategy re-evaluation on every WebSocket tick.
+- **8 Walk-Forward Optimized v4 Strategies & Trade Book:** Institutional Alpha Consensus, Opening Gap-Fill Reversion, VWAP Fair-Value Reclaim + EMA200, SuperTrend(10,3.5) Multi-Day, Early MACD + VWAP + Daily EMA5, CPR Structural Breakout, 15m Morning ORB + RVOL, and Range-Regime BB + VWAP-SD — with **Target Met** highlight rows and automatic **08:30 IST** morning trade-book purge.
 
 ### 49 Indicators, Canonical Store & 7-Gate Data Integrity
 - **Customizable Indicator Registry:** 20 fundamental + 29 technical indicators with per-view keep/hide controls, 100-point scoring profiles (5 presets + 6-pillar sliders), and 198 curated India/US company business-profile hover cards.
@@ -246,7 +246,7 @@ When the server is running, `server/utils/scheduler.mjs` runs lightweight in-pro
 | `08:00` | Daily | USD/INR FX rate sync & atomic US portfolio revaluation |
 | `08:15` | Mon–Fri | Global Cues pre-open fetch (23 global + 3 Indian feeds) & morning alert dispatch |
 | `08:30` | Daily | Automatic Intraday Trade Book morning purge |
-| `09:15–15:35` | Mon–Fri (every 2m) | Nifty 50 5-minute OHLCV pull & in-place bar merge |
+| `09:15–15:35` | Mon–Fri (realtime) | Kite WebSocket Nifty 50 5m bar aggregation + 15m REST reconciliation (2m REST fallback when Kite is off) |
 | `19:30` | Mon–Fri | India EOD indicator refresh, 7-Gate audit & India post-close summary |
 
 ---

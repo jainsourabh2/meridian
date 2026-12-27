@@ -1,11 +1,14 @@
 import * as store from '../../db.mjs';
-import { DEFAULT_INTRADAY_STRATEGY_ID, resolveIntradayStrategy } from '../../src/utils/intradayStrategies.js';
+import { DEFAULT_INTRADAY_STRATEGY_ID, INTRADAY_MAX_DAYS, resolveIntradayStrategy } from '../../src/utils/intradayStrategies.js';
 import { checkRateLimit, isAdminSession, readBody, sanitizeSym } from '../security.mjs';
 import { isPlainObject, sendJson } from '../utils/http.mjs';
 import {
   buildIntradayWorkspacePayload,
+  isNseIntradayLiveNow,
   pullNifty50IntradayCandles,
 } from '../utils/intradayFetcher.mjs';
+import { isKiteSessionActive } from '../utils/kiteConnect.mjs';
+import { setKiteIntradayBackgroundHold } from '../utils/kiteTicker.mjs';
 
 export async function handleIntradayRoutes(req, res, url, { session, sub }) {
   const isAdmin = isAdminSession(session);
@@ -17,9 +20,12 @@ export async function handleIntradayRoutes(req, res, url, { session, sub }) {
     const strategyId = resolveIntradayStrategy(url.searchParams.get('strategy') || DEFAULT_INTRADAY_STRATEGY_ID).id;
     const sym = sanitizeSym(url.searchParams.get('sym') || '').replace(/\.(?:IN|NS|BO)$/i, '');
     const meta = store.getIntradayPullMeta();
-    // Bootstrap Nifty 50 5-min candles automatically on first visit if empty or severely degraded
-    if (meta.stockCount < 40) {
+    // Bootstrap or backfill 15-day Nifty 50 5-min history automatically if empty, degraded, or < 10 days retained
+    if (meta.stockCount < 40 || (meta.retainedDays?.length || 0) < Math.min(10, INTRADAY_MAX_DAYS)) {
       await pullNifty50IntradayCandles({ triggerSource: 'auto_init', force: false }).catch(() => null);
+    }
+    if (isKiteSessionActive() && isNseIntradayLiveNow()) {
+      setKiteIntradayBackgroundHold(true);
     }
     const payload = buildIntradayWorkspacePayload(sub, { strategyId, sym });
     return sendJson(res, payload);

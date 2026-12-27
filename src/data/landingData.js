@@ -38,7 +38,7 @@ export const FEATURE_GROUPS = [
     title: 'Charts, intraday & scanners',
     icon: 'activity',
     items: [
-      'Nifty 50 Intraday 5m Desk: 3-day candles, zoom/pan, OHLCV hover & in-place 2-min live updates',
+      'Nifty 50 Intraday 5m Desk: 15-day history, realtime Kite WebSocket 5m candles, EMA200/CPR overlays & zoom/pan',
       '8 optimized intraday BUY/SELL strategies & Target-Met highlighted Trade Book (clears 08:30 IST)',
       '1M to 1Y interactive Line & OHLC Candlestick charts with vs-Index overlay & Kite 1D bars',
       '16 auto-detected chart patterns overlaid with necklines, wedges & targets',

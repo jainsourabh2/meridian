@@ -2311,7 +2311,7 @@ describe('Static security & UI contract invariants', () => {
     assert.ok(kiteConnSrc.includes("parsed.status !== 'success'") && kiteConnSrc.includes('!Array.isArray(hResp.data)'), 'kiteConnect must reject non-success HTTP 200 envelopes and non-array holdings');
     assert.ok(!read('server/routes/brokers.mjs').includes('parsed.ok === false'), 'brokers.mjs must check parsed.ok !== true across all Python JSON tails');
     assert.ok(read('src/components/AuthGateView.jsx').includes('await handleSignedIn(data.user, true)'), 'AdminLoginPage must route through handleSignedIn(data.user, true)');
-    assert.ok(read('src/components/LandingPage.jsx').includes('Alpha Consensus') && read('src/components/LandingPage.jsx').includes('Opening Gap-Fill') && read('src/components/LandingPage.jsx').includes('30m Opening Drive'), 'LandingPage must list the actual 8 intraday strategy names');
+    assert.ok(read('src/components/LandingPage.jsx').includes('Alpha Consensus') && read('src/components/LandingPage.jsx').includes('Opening Gap-Fill') && read('src/components/LandingPage.jsx').includes('CPR Breakout'), 'LandingPage must list the actual 8 intraday strategy names');
     assert.ok(read('src/components/AccountMenu.jsx').includes('aria-label="Account menu"'), 'AccountMenu avatar button must have aria-label');
     assert.ok(read('src/components/PortfolioTreemap.jsx').includes("role={onSelectStock ? 'button' : undefined}"), 'PortfolioTreemap tiles must be keyboard accessible');
     assert.ok(read('src/components/CompareShareModal.jsx').includes('backdropMouseDownRef'), 'CompareShareModal must use mousedown+click backdrop close');

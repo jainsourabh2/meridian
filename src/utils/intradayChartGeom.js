@@ -263,12 +263,15 @@ export function alignIntraday5mSeries(rawCandles, rawDays, rawOverlays, rawSigna
 export function computeIntradayChartGeometry(
   candles,
   sliced,
-  { showVwap, showEma, showSuperTrend, showBb, showOrb, showPdc, innerW, priceH, padLeft, padTop }
+  { showVwap, showEma, showEma200, showCpr, showSuperTrend, showBb, showOrb, showPdc, innerW, priceH, padLeft, padTop }
 ) {
   if (!Array.isArray(candles) || !candles.length) return null;
   const vwapArr = Array.isArray(sliced?.vwap) ? sliced.vwap : [];
   const ema9Arr = Array.isArray(sliced?.ema9) ? sliced.ema9 : [];
   const ema21Arr = Array.isArray(sliced?.ema21) ? sliced.ema21 : [];
+  const ema200Arr = Array.isArray(sliced?.ema200) ? sliced.ema200 : [];
+  const cprTcArr = Array.isArray(sliced?.cprTc) ? sliced.cprTc : [];
+  const cprBcArr = Array.isArray(sliced?.cprBc) ? sliced.cprBc : [];
   const stLineArr = Array.isArray(sliced?.stLine) ? sliced.stLine : [];
   const stDirArr = Array.isArray(sliced?.stDir) ? sliced.stDir : [];
   const bbUpArr = Array.isArray(sliced?.bbUp) ? sliced.bbUp : [];
@@ -295,6 +298,14 @@ export function computeIntradayChartGeometry(
     if (showEma) {
       if (Number.isFinite(ema9Arr[i])) { lo = Math.min(lo, ema9Arr[i]); hi = Math.max(hi, ema9Arr[i]); }
       if (Number.isFinite(ema21Arr[i])) { lo = Math.min(lo, ema21Arr[i]); hi = Math.max(hi, ema21Arr[i]); }
+    }
+    if (showEma200 && Number.isFinite(ema200Arr[i])) {
+      lo = Math.min(lo, ema200Arr[i]);
+      hi = Math.max(hi, ema200Arr[i]);
+    }
+    if (showCpr) {
+      if (Number.isFinite(cprBcArr[i])) lo = Math.min(lo, cprBcArr[i]);
+      if (Number.isFinite(cprTcArr[i])) hi = Math.max(hi, cprTcArr[i]);
     }
     if (showSuperTrend && Number.isFinite(stLineArr[i])) {
       lo = Math.min(lo, stLineArr[i]);
@@ -367,6 +378,10 @@ export function computeIntradayChartGeometry(
     vwapPath: showVwap ? buildLinePath(vwapArr, xOf, yOf, dayArr) : '',
     ema9Path: showEma ? buildLinePath(ema9Arr, xOf, yOf) : '',
     ema21Path: showEma ? buildLinePath(ema21Arr, xOf, yOf) : '',
+    ema200Path: showEma200 ? buildLinePath(ema200Arr, xOf, yOf) : '',
+    cprArea: showCpr ? buildBandAreaPath(cprTcArr, cprBcArr, xOf, yOf) : '',
+    cprTcPath: showCpr ? buildLinePath(cprTcArr, xOf, yOf, dayArr) : '',
+    cprBcPath: showCpr ? buildLinePath(cprBcArr, xOf, yOf, dayArr) : '',
     stSegs: showSuperTrend ? buildSegmentedSuperTrendPaths(stLineArr, stDirArr, xOf, yOf, dayArr) : [],
     bbArea: showBb ? buildBandAreaPath(bbUpArr, bbLoArr, xOf, yOf) : '',
     bbUpPath: showBb ? buildLinePath(bbUpArr, xOf, yOf) : '',

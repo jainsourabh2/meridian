@@ -182,11 +182,15 @@ function WorkspaceApp() {
   const {
     kiteSessionActive,
     liveEnabled: liveStreamEnabled,
+    setLiveEnabled: setLiveStreamEnabled,
     toggleLiveStream,
     streamStatus: liveStreamStatus,
     liveTicks,
     refreshKiteStatus,
   } = useKiteStream({ authenticated: auth.authenticated, sessionEpochRef, onToast: showToast });
+  const enableLiveStream = useCallback(() => {
+    if (kiteSessionActive) setLiveStreamEnabled(true);
+  }, [kiteSessionActive, setLiveStreamEnabled]);
 
   const {
     livePortfolio,
@@ -789,6 +793,7 @@ function WorkspaceApp() {
           liveStreamStatus={liveStreamStatus}
           liveTicks={liveTicks}
           onToggleLiveStream={toggleLiveStream}
+          onEnableLiveStream={enableLiveStream}
           onOpenDataSources={handleOpenDataSources}
           showToast={showToast}
         />

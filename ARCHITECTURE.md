@@ -27,7 +27,7 @@ Meridian is designed around six core architectural tenets:
 | **Guided UX & Transparency** | **30 page guidebooks + 32 sub-tab walkthroughs (62 guides)** (`PageGuideBanner` + `PageGuidebookDrawer` + `?` shortcut), **4-tab Data Sources & Validation Drawer** (*Integrity Audit (7 Gates)*, *Sources (11 Feeds)*, *Rules (4 Pillars)*, *Formulas (10 References)*, live Kite Active pill, 1-click audit & refresh), sticky vertical/horizontal tables across all views |
 | **Indicators, Canonical Store & Profiles** | **49 customizable indicators** (**20 Fundamental** + **29 Technical**), **Canonical Master (`market_instruments`, 1,054 instruments: 534 IN + 520 US)** continuously verified by **7 Live Integrity Gates** (`0` anomalies) + **4 Bad-Data Quarantine Guards**, **100-Point Scoring Model** (5 presets + 6-pillar sliders), and **198 curated India/US company business profiles** (`CompanyHoverCard`) |
 | **Official Kite Connect & Live WebSocket** | **Zerodha Kite Connect API v3** (`api.kite.trade`) for official Indian live quotes, holdings sync, 5m intraday & 1Y daily history + zero-dependency **Binary WebSocket Ticker (`wss://ws.kite.trade`)** multiplexed over SSE (`GET /api/kite/stream`), opt-in `WS: Off` / `WS: Live` toggle respecting `Auto: Off` |
-| **Intraday 5-Minute Desk** | **Nifty 50 5-minute OHLCV desk** (`50` stocks, **3-day rolling IST history**), **in-place 5m bar merge** during 2-minute pulls & live WebSocket ticks (zero interim candles), wheel/button **zoom & pan**, **OHLCV + IST datetime hover**, **8 tuned intraday strategies**, and **Target-Met Trade Book** with automatic **08:30 IST** morning purge |
+| **Intraday 5-Minute Desk** | **Nifty 50 5-minute OHLCV desk** (`50` stocks, **15-day rolling IST history** for EMA200, Daily EMA5, CPR & Slot RVOL), **realtime Kite WebSocket 5m bar aggregation** (`intradayWsEngine.mjs`, zero interim candles, real incremental bar volume) + live browser strategy evaluation, 1D–15D viewport, wheel/pinch **zoom & pan**, **OHLCV + IST datetime hover**, **8 walk-forward optimized v4 strategies**, and **Target-Met Trade Book** with automatic **08:30 IST** morning purge |
 | **Global Cues, FX & Alerts** | **23 global feeds + 3 Indian benchmarks** auto-updated at **08:15 IST** (1h pre-NSE open) with composite Nifty gap impact; **08:00 IST** daily USD/INR FX sync & atomic US revaluation; **WhatsApp (Meta Cloud API & Twilio)**, Telegram & pinned HTTPS webhooks; India & US Day-End Post-Close summaries |
 | **Market Academy** | **30 interactive lessons** (Beginner / Intermediate / Advanced) with bespoke SVG visualizers, live portfolio examples, quiz checkpoints, and **46-term glossary** |
 | **API Surface** | **111 allowlisted `/api/*` endpoints** across **14 route modules** (`server/routes/*`) + **6 `/auth/*` OAuth/broker routes** (GitHub, LinkedIn, Zerodha Kite Connect) |
@@ -251,22 +251,22 @@ flowchart LR
 
 ### Intraday 5-Minute Nifty 50 Desk Architecture
 
-- **Data Acquisition & In-Place 5m Candle Hygiene (`server/utils/intradayFetcher.mjs` + `db/intraday.mjs`):**
-  - Pulls 5-minute OHLCV candles for all **50 Nifty 50** stocks every **2 minutes** during live NSE sessions (`09:15–15:35 IST`, plus on-demand bootstrap/manual refresh).
-  - Routes automatically through **official Zerodha Kite Connect Historical API** when a Kite session is active (falling back to pinned Yahoo Finance hosts via `yahooHosts.mjs` when inactive).
-  - Enforces a **maximum 3 IST trading-day rolling window** (`INTRADAY_MAX_DAYS = 3`) and folds 2-minute live pulls and live WebSocket ticks **in-place into the single current 5-minute bar bucket** (`ts % 300 === 0`, `09:15–15:25 IST`), eliminating interim partial candles on live charts.
-- **8 Tuned Intraday Strategies (`src/utils/intradayStrategies.js`):**
-  1. `alpha_consensus` — *Institutional Alpha Consensus* (default multi-factor confluence)
-  2. `gap_fill_reversion` — *Opening Gap-Fill Mean Reversion*
-  3. `opening_drive_30m` — *30-Min Opening Drive Momentum*
-  4. `supertrend_rsi` — *SuperTrend (10,3.5) + VWAP Regime*
-  5. `ema_macd_cross` — *EMA(9/21/50) + MACD Zero-Cross Impulse*
-  6. `vwap_ema` — *VWAP + EMA(9/21/50) Trend Flow*
-  7. `orb_15m` — *15-Min Morning ORB Breakout*
-  8. `bb_rsi_reversion` — *Bollinger (20,2) + RSI(14) Hook Reversion*
-- **Interactive Chart & Target-Met Trade Book:**
-  - `IntradayChart.jsx` supports previous-day session separators, wheel/button zoom in & out and horizontal pan (`useChartZoom.js`), and interactive crosshair hover tooltips showing exact `Open / High / Low / Close / Volume` and IST date/time.
-  - `IntradayTradeBook.jsx` persists generated `BUY` / `SELL` and reversal signals in `intraday_trade_book`, highlights trades that hit their profit target (`TARGET HIT`) with distinct positive closure styling, and automatically purges prior-day records every morning at **08:30 IST** (`purgeExpiredIntradayTradeBook()`).
+- **Realtime Kite WebSocket 5m Aggregation & 15-Day History (`server/utils/intradayWsEngine.mjs`, `server/utils/intradayFetcher.mjs`, `db/intraday.mjs`):**
+  - Streams official **Zerodha Kite Connect Binary WebSocket (`wss://ws.kite.trade`)** ticks across all **50 Nifty 50** stocks in real time during NSE sessions (`09:15–15:35 IST`), aggregating live ticks directly into exact NSE 5-minute OHLCV buckets (`ts % 300 === 0`, `09:15–15:25 IST`, folding `15:30` closing ticks into `15:25`) with real incremental bar volume deltas and zero interim partial candles, flushing to SQLite every 10s + immediately on 5m bar rollover, with 15-minute REST reconciliation (falling back to 2-minute pinned Yahoo `range=1mo` pulls when Kite is inactive).
+  - Retains **15 IST trading days** (`INTRADAY_MAX_DAYS = 15`, `~1,125` 5m bars/stock) via `lookbackDays: 25` Kite historical fetches to power strictly causal **EMA(200)**, **5-day Daily EMA**, **Central Pivot Range (CPR TC/BC/Width)**, **5-day ADR%**, **10-day Time-of-Day Slot RVOL**, **VWAP ±σ**, and **cross-sectional Nifty 50 breadth (`% > VWAP`)**.
+- **8 Walk-Forward Optimized v4 Intraday Strategies (`src/utils/intradayStrategies.js`):**
+  1. `alpha_consensus` — *Institutional Alpha Consensus* (default 3-pillar composite: Gap-Fill + VWAP Reclaim + Multi-Day SuperTrend)
+  2. `gap_fill_reversion` — *Opening Gap-Fill Mean Reversion* (breadth-aligned)
+  3. `vwap_ema` — *VWAP Fair-Value Reclaim + EMA200* (with Slot RVOL & breadth)
+  4. `supertrend_rsi` — *SuperTrend (10,3.5) + Multi-Day Trend* (EMA200 + Daily EMA5 + breadth)
+  5. `ema_macd_cross` — *Early MACD Signal + VWAP + Daily EMA5*
+  6. `opening_drive_30m` — *CPR Structural Breakout + Daily Trend*
+  7. `orb_15m` — *15-Min Morning ORB + EMA200 + RVOL*
+  8. `bb_rsi_reversion` — *Range-Regime BB + VWAP-SD Reversion*
+- **Interactive Chart, Live Tick Strategy Overlay & Target-Met Trade Book:**
+  - `liveTickOverlay.js` folds server-authoritative `tick.bar` OHLCV into the forming 5m candle and re-evaluates indicators, overlays, signals, and active-trade MTM in real time on every WebSocket tick.
+  - `IntradayChart.jsx` supports `1D / 3D / 5D / 10D / 15D` viewports (defaulting cleanly to `3D`), `EMA 200` & `CPR` overlays, previous-day session separators, wheel/button/2-finger pinch zoom & pan (`useChartZoom.js`), and interactive OHLCV + IST datetime hover tooltips.
+  - `IntradayTradeBook.jsx` persists generated `BUY` / `SELL` signals in `intraday_trade_book`, highlights trades that hit their profit target (`TARGET HIT`) with distinct positive closure styling, and automatically purges prior-day records every morning at **08:30 IST** (`purgeExpiredIntradayTradeBook()`).
 
 ### Server-Side Analytical, Kite, Sync & Automation Engines (`server/utils/` — 28 Modules)
 
