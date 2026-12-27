@@ -732,7 +732,6 @@ describe('Static security & UI contract invariants', () => {
   it('validates Market Academy curriculum, visual snapshots, topic filters, and glossary', async () => {
     const { LEVELS, LESSONS, GLOSSARY } = await import('../src/data/learnContent.js');
     const visualsSrc = [
-      'src/components/LearnVisuals.jsx',
       'src/components/learn/BeginnerVisuals.jsx',
       'src/components/learn/IntermediateVisuals.jsx',
       'src/components/learn/AdvancedVisuals.jsx',
@@ -1212,7 +1211,7 @@ describe('Static security & UI contract invariants', () => {
     const idxRefCheck = fs.readFileSync(path.join(ROOT, 'server/utils/indexRefresher.mjs'), 'utf8');
     const acctRtSrc = fs.readFileSync(path.join(ROOT, 'server/routes/account.mjs'), 'utf8');
     const idxScanSrc = fs.readFileSync(path.join(ROOT, 'src/components/IndicesScannerPanel.jsx'), 'utf8');
-    const lesRdrSrc = fs.readFileSync(path.join(ROOT, 'src/components/learn/LessonReader.jsx'), 'utf8');
+    const lesRdrSrc = fs.readFileSync(path.join(ROOT, 'src/components/learn/LazyLessonReader.jsx'), 'utf8');
     assert.ok(uStateSrc.includes('saveSeqRef.current += 1;') && uStateSrc.includes('useEffect(() => () =>'), 'useUserState must invalidate in-flight saves on reset/unmount');
     assert.ok(uThemeSrc.includes('if (!auth.authenticated)') && uThemeSrc.includes('saveSeqRef.current += 1;'), 'useThemeAndSettings must invalidate in-flight saves on sign-out');
     assert.ok(uBrkSrc.includes('mountedRef') && pBotSrc.includes('mountedRef'), 'useBrokerActions and PortfolioBot must guard async callbacks with mountedRef');
