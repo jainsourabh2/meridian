@@ -36,7 +36,7 @@ export default function LandingHeroPreview() {
       return {
         label1: 'Nifty 50 Intraday Desk (5m)',
         val: '50 Stocks · In-Place 5m',
-        valSub: '3D zoom & OHLCV hover · 8 strategies · Kite WS or 2m pull',
+        valSub: '15D zoom & OHLCV hover · 10 strategies · Auto 09:00 IST Kite WS',
         label2: 'Daily Signal Trade Book',
         pnl: 'Target-Met Highlights',
         pnlSub: 'Live MTM P&L · Auto-deletes 08:30 IST next morning',

@@ -111,8 +111,8 @@ export default function LandingLowerSections({ renderPrimaryCta }) {
               <p>
                 Start each morning with automatic <strong>08:00 IST USD/INR FX</strong> updates and{' '}
                 <strong>08:15 IST Global Cues</strong> delivered to <strong>WhatsApp</strong>, track
-                zoomable <strong>Nifty 50 5-minute candles</strong> (OHLCV hover, in-place 2-minute
-                live updates, 8 strategies &amp; a Target-Met daily Trade Book), verify every ratio
+                zoomable <strong>Nifty 50 5-minute candles</strong> (15D history, OHLCV hover,
+                automatic 09:00 IST Kite WebSocket live updates, 10 strategies &amp; a Target-Met daily Trade Book), verify every ratio
                 via the <strong>Data Sources &amp; 7-Gate Integrity Audit</strong> drawer, explore
                 Treemap heatmaps and 49 indicators across 1,050+ India &amp; US stocks, run DCF
                 valuation, 5-Factor &amp; Brinson attribution, VaR stress replays, Deploy Fresh

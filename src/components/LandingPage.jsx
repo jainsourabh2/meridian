@@ -267,10 +267,11 @@ export default function LandingPage({ authenticated, onOpenAuth, onGoWorkbench }
                 <p>
                   Monitor zoomable 5-minute Nifty 50 candlesticks (15 trading days of multi-day
                   history with 1D to 15D viewports, EMA 200, CPR bands, OHLCV hover crosshair,
-                  and realtime tick-by-tick 5-minute candle streaming via Zerodha Kite WebSocket)
-                  across 8 walk-forward optimized BUY/SELL strategies (Alpha Consensus,
-                  Opening Gap-Fill, VWAP Reclaim, SuperTrend, MACD + VWAP, CPR Breakout, 15m ORB, and
-                  Bollinger + VWAP-SD) with live Nifty 50 breadth and a <strong>Target-Met</strong> highlighted Trade Book that auto-clears at <strong>08:30 IST</strong>. Plus Signal Paper
+                  and automatic 09:00 IST pre-market Kite WebSocket streaming) across 10
+                  walk-forward optimized BUY/SELL strategies (Alpha Consensus, Trend Sniper,
+                  Opening Gap-Fill, TTM Squeeze, SuperTrend 15m HTF, VWAP Reclaim, CPR Breakout,
+                  ORB Failure Trap, MACD + VWAP, and Bollinger + VWAP-SD) with live Nifty 50
+                  breadth and a <strong>Target-Met</strong> highlighted Trade Book that auto-clears at <strong>08:30 IST</strong>. Plus Signal Paper
                   Trading with weekly/monthly P&amp;L follow-ups, 16 chart patterns, Rebased-100 RS,
                   Monthly Returns matrices, 3-tranche pyramids, RRG rotation, 1Y backtests,
                   1,000-path Monte Carlo FIRE, and Black-Scholes beta hedging.
@@ -278,8 +279,8 @@ export default function LandingPage({ authenticated, onOpenAuth, onGoWorkbench }
               </div>
               <div className="bv-chart-box">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 4 }}>
-                  <span className="pat-pill pat-bull" style={{ fontSize: '0.66rem' }}>5m Intraday · Zoom · OHLCV Hover · 8 Strategies</span>
-                  <span className="muted num" style={{ fontSize: '0.66rem' }}>In-Place 5m Bar · 3D Max · Target-Met Trade Book</span>
+                  <span className="pat-pill pat-bull" style={{ fontSize: '0.66rem' }}>5m Intraday · Zoom · OHLCV Hover · 10 Strategies</span>
+                  <span className="muted num" style={{ fontSize: '0.66rem' }}>Kite WS Pre-Market Auto · 15D History · Target-Met Trade Book</span>
                 </div>
                 <svg viewBox="0 0 360 92" fill="none" className="bv-chart-svg" aria-hidden="true">
                   <rect x="26" y="30" width="282" height="20" fill="#7C3AED" opacity="0.08" />

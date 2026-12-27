@@ -152,7 +152,7 @@ export default function IntradayTab({
         if (r.pullWarning && (mode === 'manual' || syncAllStrategies)) {
           onToast?.(r.pullWarning);
         } else if (syncAllStrategies) {
-          const stratCount = r.strategies?.length || 8;
+          const stratCount = r.strategies?.length || 10;
           onToast?.(`Scanned all ${stratCount} strategies across Nifty 50 (${r.tradeBook?.items?.length ?? 0} trade book entries)`);
         } else if (mode === 'manual') {
           onToast?.(r.cached ? '5-minute candles are already up to date' : 'Pulled latest 5-minute Nifty 50 candles');
@@ -360,7 +360,7 @@ export default function IntradayTab({
             />
           </h2>
           <p className="sheet-desc">
-            Realtime Kite WebSocket 5-minute candlesticks &amp; multi-day v4 strategies across all{' '}
+            Realtime Kite WebSocket 5-minute candlesticks &amp; multi-day v5 strategies across all{' '}
             <strong>{meta.stockCount || stocks.length || 50} Nifty 50</strong> stocks (<strong>{retainedDaysCount} trading days</strong> history
             {retainedDays.length ? `: ${retainedDays[0]} → ${retainedDays[retainedDays.length - 1]}` : ''} for EMA200, Daily EMA5, CPR &amp; Slot RVOL), with live in-place bar evaluation and an auto-clearing daily Trade Book (purges every morning at{' '}
             <strong>{meta.purgeHhmmIst || '08:30'} IST</strong>).

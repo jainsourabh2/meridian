@@ -12,7 +12,7 @@ export const INTRADAY_CLOSE_TICK_HHMM = '15:30';
 export const INTRADAY_PULL_INTERVAL_MS = 120_000;
 export const INTRADAY_PULL_INTERVAL_MIN = 2;
 export const INTRADAY_PURGE_HHMM = '08:30';
-export const INTRADAY_STRATEGY_VERSION = 'v4';
+export const INTRADAY_STRATEGY_VERSION = 'v5';
 export const DEFAULT_INTRADAY_STRATEGY_ID = 'alpha_consensus';
 
 export const INTRADAY_TRADE_STATUSES = Object.freeze([

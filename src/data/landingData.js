@@ -114,11 +114,11 @@ export const FEATURE_GROUPS = [
 ];
 
 export const COMPARE_ROWS = [
-  ['Official Zerodha Kite Connect API + opt-in real-time WebSocket live ticks (WS: Live) & 1D/5m feeds', true, 'Partial', false],
+  ['Official Zerodha Kite Connect API + auto 09:00 IST pre-market WebSocket live ticks (WS: Live) & 1D/5m feeds', true, 'Partial', false],
   ['7-Gate Indicator Integrity Audit, bad-data quarantine & source provenance badges across all views', true, false, false],
   ['India + US equities, cross-broker merge & 08:00 IST daily USD/INR FX revaluation', true, false, 'Manual'],
   ['08:15 IST Global Cues & India Pre-Open Impact + morning WhatsApp alerts (Meta / Twilio)', true, false, false],
-  ['Nifty 50 Intraday 5-min Desk (3d zoom/hover candles, 8 strategies & Target-Met Trade Book)', true, 'Chart only', false],
+  ['Nifty 50 Intraday 5-min Desk (15D zoom/hover candles, 10 v5 strategies & Target-Met Trade Book)', true, 'Chart only', false],
   ['Nifty 50/100/500 + US Nasdaq 100 & S&P 500 live monitor & Market Breadth Regime', true, false, false],
   ['Custom 41-factor Screener, 49 show/hide indicators, RRG Rotation & 1Y Backtester', true, false, false],
   ['Portfolio vs Nifty X-Ray (Active Share, Beta, Alpha) & Stock+Fund Look-Through Overlap', true, false, false],

@@ -2879,7 +2879,7 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
     assert.deepEqual(answerPortfolioQuery('Is Halliburton better than HAL?', usOnlyHalCtx).syms.sort(), ['IN:HAL', 'US:HAL']);
   });
 
-  it('prunes intraday 5m candles to max 15 IST days, computes multi-day causal indicators & breadth, runs all 8 v4 strategies with causal SL/Target/Trail/EOD exits, and enforces 08:30 IST morning trade book purge', async () => {
+  it('prunes intraday 5m candles to max 15 IST days, computes multi-day causal indicators & breadth, runs all 10 v5 strategies with causal SL/Target/Trail/EOD exits, and enforces 08:30 IST morning trade book purge', async () => {
     const {
       DEFAULT_INTRADAY_STRATEGY_ID,
       INTRADAY_HARD_CAP_DAYS,
@@ -2898,9 +2898,9 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
 
     assert.equal(INTRADAY_MAX_DAYS, 15);
     assert.equal(INTRADAY_HARD_CAP_DAYS, 30);
-    assert.equal(INTRADAY_STRATEGY_VERSION, 'v4');
+    assert.equal(INTRADAY_STRATEGY_VERSION, 'v5');
     assert.equal(DEFAULT_INTRADAY_STRATEGY_ID, 'alpha_consensus');
-    assert.equal(INTRADAY_STRATEGIES.length, 8);
+    assert.equal(INTRADAY_STRATEGIES.length, 10);
     assert.deepEqual(INTRADAY_TRADE_STATUSES, ['OPEN', 'TARGET', 'TRAIL', 'STOP', 'REVERSED', 'CLOSED']);
 
     // Build 5 synthetic IST trading days with realistic overnight gaps, morning breakouts, sustained trends, and afternoon swings (70 bars/day = 350 bars)
@@ -2958,19 +2958,24 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
     assert.equal(pruned.days.length, 5, 'Default 15-day retention must keep all 5 days');
     assert.equal(pruned.candles.length, 350);
 
-    // 1b. Strictly causal multi-day indicators (EMA200, Daily EMA5, CPR, ADR5, Slot RVOL, VWAP Std) & breadth
+    // 1b. Strictly causal multi-day indicators (EMA200, Daily EMA5, CPR, ADR5, ADR used, 15m HTF trend, TTM Squeeze, Slot RVOL, VWAP Std) & breadth
     const multiInd = computeIntradayIndicators(pruned.candles);
     assert.equal(multiInd.ema200[198], null, 'EMA200 must stay null before bar 200');
     assert.ok(Number.isFinite(multiInd.ema200[250]), 'EMA200 must warm up cleanly on multi-day 5m history');
     assert.equal(multiInd.cprTc[0], null, 'Day 1 CPR must stay null (no look-ahead)');
     assert.ok(Number.isFinite(multiInd.cprTc[75]) && multiInd.cprTc[75] >= multiInd.cprBc[75], 'Day 2+ CPR TC >= BC');
     assert.ok(Number.isFinite(multiInd.dailyEma5[75]) && Number.isFinite(multiInd.adr5Pct[75]), 'Daily EMA5 & ADR5 available from Day 2');
+    assert.ok(Number.isFinite(multiInd.adrUsed[150]) && multiInd.adrUsed[150] >= 0, 'Causal ADR exhaustion ratio computed');
+    assert.ok(multiInd.bar15Trend[150] === 1 || multiInd.bar15Trend[150] === -1, 'Causal 15m HTF trend computed');
+    assert.equal(typeof multiInd.bbSqueeze[150], 'boolean', 'Causal TTM Squeeze boolean computed');
     assert.ok(Number.isFinite(multiInd.slotRvol[300]) && multiInd.slotRvol[300] > 0, 'Time-of-day Slot RVOL available once >=3 prior sessions exist');
     const breadthMap = computeIntradayMarketBreadth([{ sym: 'RELIANCE', candles: pruned.candles }], new Map([['RELIANCE', multiInd]]));
     assert.ok(breadthMap.size === pruned.candles.length, 'Market breadth map must cover every bar timestamp');
+    const sampleBr = breadthMap.get(pruned.candles[100].ts);
+    assert.ok(Number.isFinite(sampleBr?.aboveVwapPct) && Number.isFinite(sampleBr?.nifty15mMomPct) && Number.isFinite(sampleBr?.niftyGapPct), 'Cross-sectional tape includes breadth, gap & 15m momentum');
 
-    // 2. All 8 intraday v4 strategies run cleanly, enforce session caps (<= 1/day),
-    //    entry window (09:25–14:45 IST), SL/target polarity, and 100% Trade Book <-> Engine parity
+    // 2. All 10 intraday v5 strategies run cleanly, enforce session caps (<= 1/day),
+    //    entry window (09:20–14:45 IST), SL/target polarity, and 100% Trade Book <-> Engine parity
     const validExitStatuses = new Set(INTRADAY_TRADE_STATUSES);
     let totalSignalsAcrossAll = 0;
     for (const s of INTRADAY_STRATEGIES) {
@@ -2990,7 +2995,7 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
         }
         dayCount += 1;
         assert.ok(dayCount <= 2, `Strategy ${s.id} exceeded max 2 signals/session cap on ${sig.istDate}`);
-        assert.ok(sig.istTime >= '09:25' && sig.istTime < '14:45', `Strategy ${s.id} emitted signal outside 09:25–14:45 IST window: ${sig.istTime}`);
+        assert.ok(sig.istTime >= '09:20' && sig.istTime < '14:45', `Strategy ${s.id} emitted signal outside 09:20–14:45 IST window: ${sig.istTime}`);
         assert.ok(sig.signal === 'BUY' || sig.signal === 'SELL');
         assert.ok(validExitStatuses.has(sig.status), `Invalid exit status ${sig.status} for ${s.id}`);
         if (sig.isReversal && prevSig != null) {
@@ -3055,17 +3060,28 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
     assert.equal(gapStopEv.signals[0].status, 'STOP', 'Same-bar SL & Target collision MUST resolve conservatively to STOP');
     assert.ok(gapStopEv.signals[0].pnlPct < 0, 'STOP exit must record a negative loss');
 
-    // Trailing profit lock test: move strongly in favor on bar 4 (+1.2%), then retrace on bar 5 -> exits as TRAIL with locked positive profit!
-    const gapTrailFixture = gapSameBarFixture.slice(0, -1).concat([
-      { ts: gd2 + 4 * 300, o: 1010.0, h: 1010.5, l: 998.0, c: 999.0, v: 90000 }, // peak moves +1.2% favorably (arms trail on bar 4 close!)
-      { ts: gd2 + 5 * 300, o: 999.5, h: 1007.5, l: 999.0, c: 1006.0, v: 80000 }, // retraces through armed trail stop -> locks profit!
-    ]);
-    const gapTrailEv = evaluateIntradayStrategy(gapTrailFixture, 'gap_fill_reversion');
-    assert.equal(gapTrailEv.signals.length, 1);
-    assert.equal(gapTrailEv.signals[0].status, 'TRAIL', 'Favorable move followed by pullback must exit via causal TRAIL stop');
-    assert.ok(gapTrailEv.signals[0].pnlPct > 0, 'Causal TRAIL stop must lock positive profit');
+    // Trailing profit lock test on VWAP Reclaim (clean runner trail): favorable move (+1.5%) arms trail, next bar retraces -> exits as TRAIL with positive profit!
+    const vwapTrailBars = [];
+    for (let b = 0; b < 25; b += 1) {
+      const base = b % 2 === 0 ? 1000 : 1001;
+      vwapTrailBars.push({ ts: gd1 + b * 300, o: base - 0.5, h: base + 1.2, l: base - 1.2, c: base, v: 50000 });
+    }
+    // Day 2: open 1001, drift slightly below VWAP (998.5), then reclaim above VWAP (~999.9) & EMA9 at 09:40 (bar 5) with RSI ~56 & breadth=58%
+    vwapTrailBars.push({ ts: gd2 + 0 * 300, o: 1001, h: 1002, l: 1000, c: 1001, v: 60000 });
+    vwapTrailBars.push({ ts: gd2 + 1 * 300, o: 1001, h: 1001.5, l: 999.5, c: 1000.5, v: 60000 });
+    vwapTrailBars.push({ ts: gd2 + 2 * 300, o: 1000.5, h: 1001, l: 999, c: 999.8, v: 60000 });
+    vwapTrailBars.push({ ts: gd2 + 3 * 300, o: 999.8, h: 1000.2, l: 998.5, c: 999.2, v: 60000 });
+    vwapTrailBars.push({ ts: gd2 + 4 * 300, o: 999.2, h: 999.6, l: 998.0, c: 998.6, v: 60000 });
+    vwapTrailBars.push({ ts: gd2 + 5 * 300, o: 998.6, h: 1001.4, l: 998.5, c: 1001.2, v: 95000 }); // 09:40 BUY reclaim above VWAP & EMA9
+    vwapTrailBars.push({ ts: gd2 + 6 * 300, o: 1001.4, h: 1016.0, l: 1001.2, c: 1015.0, v: 90000 }); // +1.5% favorable surge (arms trail on bar 6 close!)
+    vwapTrailBars.push({ ts: gd2 + 7 * 300, o: 1014.5, h: 1015.0, l: 1004.0, c: 1005.0, v: 80000 }); // retraces through armed trail stop -> locks profit!
+    const bullBreadth = new Map(vwapTrailBars.map((bar) => [bar.ts, { aboveVwapPct: 58, niftyGapPct: 0.1, nifty15mMomPct: 0.05, count: 50 }]));
+    const vwapTrailEv = evaluateIntradayStrategy(vwapTrailBars, 'vwap_ema', null, bullBreadth);
+    assert.equal(vwapTrailEv.signals.length, 1, 'VWAP Reclaim fixture should emit 1 BUY signal');
+    assert.equal(vwapTrailEv.signals[0].status, 'TRAIL', 'Favorable move followed by pullback must exit via causal TRAIL stop');
+    assert.ok(vwapTrailEv.signals[0].pnlPct > 0, 'Causal TRAIL stop must lock positive profit');
 
-    // Extreme >3.5% breakaway gap must be skipped by gap_fill_reversion (never fade news breakaways!)
+    // Extreme >2.8% breakaway gap must be skipped by gap_fill_reversion (never fade news breakaways!)
     const extremeGapFixture = gapSameBarFixture.slice(0, 25).concat([
       { ts: gd2 + 0 * 300, o: 1050, h: 1052, l: 1048, c: 1050, v: 80000 },
       { ts: gd2 + 1 * 300, o: 1050, h: 1052, l: 1048, c: 1050, v: 80000 },

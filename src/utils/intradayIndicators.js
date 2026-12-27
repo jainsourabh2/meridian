@@ -463,6 +463,11 @@ export function computeIntradayIndicators(candles) {
   const dailyEma5 = new Array(n).fill(null);
   const adr5Pct = new Array(n).fill(null);
   const slotRvol = new Array(n).fill(1);
+  const dayHighSoFar = new Array(n).fill(null);
+  const dayLowSoFar = new Array(n).fill(null);
+  const adrUsed = new Array(n).fill(0.5);
+  const bar15Trend = new Array(n).fill(0);
+  const bbSqueeze = new Array(n).fill(false);
 
   const dayHist = []; // completed sessions { h, l, c, rangePct }
   const slotVolHist = new Map(); // istTime -> last up to 12 prior-session bar volumes
@@ -488,6 +493,8 @@ export function computeIntradayIndicators(candles) {
   let curCprWidthPct = null;
   let curDailyEma5 = null;
   let curAdr5Pct = null;
+  let e15Fast = null;
+  let e15Slow = null;
 
   for (let i = 0; i < n; i += 1) {
     const b = candles[i];
@@ -551,6 +558,8 @@ export function computeIntradayIndicators(candles) {
     }
 
     dayOpen[i] = curDayOpen;
+    dayHighSoFar[i] = Number.isFinite(curDayHi) ? curDayHi : b.h;
+    dayLowSoFar[i] = Number.isFinite(curDayLo) ? curDayLo : b.l;
     prevDayHigh[i] = pDayHi;
     prevDayLow[i] = pDayLo;
     prevDayClose[i] = pDayCl;
@@ -560,6 +569,29 @@ export function computeIntradayIndicators(candles) {
     cprWidthPct[i] = curCprWidthPct;
     dailyEma5[i] = curDailyEma5;
     adr5Pct[i] = curAdr5Pct;
+    if (curAdr5Pct != null && curAdr5Pct > 0 && curDayOpen != null && curDayOpen > 0 && Number.isFinite(curDayHi) && Number.isFinite(curDayLo)) {
+      adrUsed[i] = (((curDayHi - curDayLo) / curDayOpen) * 100) / curAdr5Pct;
+    }
+
+    // Strictly causal 15-minute higher-timeframe trend (EMA8 vs EMA21 updated on completed 15m blocks: :10, :25, :40, :55)
+    if (typeof b.istTime === 'string' && b.istTime.length >= 5) {
+      const mm = Number(b.istTime.slice(3, 5));
+      if (Number.isInteger(mm) && mm % 15 === 10) {
+        if (e15Fast == null) {
+          e15Fast = b.c;
+          e15Slow = b.c;
+        } else {
+          e15Fast = b.c * (2 / 9) + e15Fast * (7 / 9);
+          e15Slow = b.c * (2 / 22) + e15Slow * (20 / 22);
+        }
+      }
+    }
+    bar15Trend[i] = e15Fast != null && e15Slow != null ? (e15Fast > e15Slow ? 1 : -1) : 0;
+
+    // Strictly causal TTM Volatility Squeeze (Bollinger(20, 2) width tighter than Keltner 3.2*ATR)
+    if (bbUp[i] != null && bbLo[i] != null && atr14[i] != null && atr14[i] > 0) {
+      bbSqueeze[i] = (bbUp[i] - bbLo[i]) < (3.2 * atr14[i]);
+    }
 
     const typical = (b.h + b.l + b.c) / 3;
     if (b.v > 0) {
@@ -624,12 +656,18 @@ export function computeIntradayIndicators(candles) {
     cprWidthPct,
     dailyEma5,
     adr5Pct,
+    dayHighSoFar,
+    dayLowSoFar,
+    adrUsed,
+    bar15Trend,
+    bbSqueeze,
   };
 }
 
 /**
- * Compute strictly causal Nifty 50 cross-sectional intraday market breadth at every 5-minute bar
- * timestamp (`aboveVwapPct`, `count`) across all available Nifty 50 candle series.
+ * Compute strictly causal Nifty 50 cross-sectional intraday market breadth and index tape metrics
+ * at every 5-minute bar timestamp (`aboveVwapPct`, `niftyRetOpenPct`, `niftyGapPct`, `nifty15mMomPct`, `count`)
+ * across all available Nifty 50 candle series.
  */
 export function computeIntradayMarketBreadth(rows, indicatorsBySym = null) {
   const agg = new Map();
@@ -638,23 +676,52 @@ export function computeIntradayMarketBreadth(rows, indicatorsBySym = null) {
     if (!Array.isArray(candles) || !candles.length) continue;
     const ind = indicatorsBySym?.get(row.sym) || computeIntradayIndicators(candles);
     const vwapArr = ind?.vwap;
+    const dOpArr = ind?.dayOpen;
+    const pdcArr = ind?.prevDayClose;
     for (let i = 0; i < candles.length; i += 1) {
       const b = candles[i];
       if (!b || !Number.isFinite(b.ts)) continue;
       let rec = agg.get(b.ts);
       if (!rec) {
-        rec = { n: 0, abVwap: 0 };
+        rec = { day: b.istDate || '', n: 0, abVwap: 0, sumRetOpen: 0, openCnt: 0, sumGap: 0, gapCnt: 0 };
         agg.set(b.ts, rec);
       }
       rec.n += 1;
       const vw = vwapArr ? vwapArr[i] : null;
       if (vw != null && b.c > vw) rec.abVwap += 1;
+      const dOp = dOpArr ? dOpArr[i] : null;
+      const pdc = pdcArr ? pdcArr[i] : null;
+      if (dOp != null && dOp > 0) {
+        rec.openCnt += 1;
+        rec.sumRetOpen += ((b.c - dOp) / dOp) * 100;
+        if (pdc != null && pdc > 0) {
+          rec.gapCnt += 1;
+          rec.sumGap += ((dOp - pdc) / pdc) * 100;
+        }
+      }
     }
   }
+  const sortedTs = [...agg.keys()].sort((a, b) => a - b);
   const out = new Map();
-  for (const [ts, rec] of agg.entries()) {
+  for (let k = 0; k < sortedTs.length; k += 1) {
+    const ts = sortedTs[k];
+    const rec = agg.get(ts);
+    const aboveVwapPct = rec.n > 0 ? Number(((rec.abVwap / rec.n) * 100).toFixed(1)) : 50;
+    const niftyRetOpenPct = rec.openCnt > 0 ? Number((rec.sumRetOpen / rec.openCnt).toFixed(3)) : 0;
+    const niftyGapPct = rec.gapCnt > 0 ? Number((rec.sumGap / rec.gapCnt).toFixed(3)) : 0;
+    let nifty15mMomPct = 0;
+    if (k >= 3) {
+      const prev = out.get(sortedTs[k - 3]);
+      if (prev && prev.day === rec.day) {
+        nifty15mMomPct = Number((niftyRetOpenPct - prev.niftyRetOpenPct).toFixed(3));
+      }
+    }
     out.set(ts, {
-      aboveVwapPct: rec.n > 0 ? Number(((rec.abVwap / rec.n) * 100).toFixed(1)) : 50,
+      day: rec.day,
+      aboveVwapPct,
+      niftyRetOpenPct,
+      niftyGapPct,
+      nifty15mMomPct,
       count: rec.n,
     });
   }

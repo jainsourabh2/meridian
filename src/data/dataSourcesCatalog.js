@@ -41,7 +41,7 @@ export const DATA_SOURCES_LIST = [
     cadence: 'Realtime Kite WebSocket 5m bar aggregation + 15m REST reconciliation (2m REST fallback when Kite is off)',
     primary: 'Zerodha Kite Connect Binary WebSocket (wss://ws.kite.trade) aggregated in real time + Historical API (/instruments/historical/{token}/5minute, 25 calendar days)',
     fallback: 'Yahoo Finance /v8/finance/chart 5m range=1mo (.NS) when Kite daily session is expired or disconnected',
-    detail: 'Retains 15 NSE trading days (~1,125 bars/stock, 09:15–15:25 IST) to power EMA(200), Daily EMA(5), Central Pivot Range (CPR), Time-of-Day Slot RVOL, and live Nifty 50 breadth; aggregates real-time WebSocket ticks in place with exact incremental volume deltas (zero interim candles), re-evaluates 8 walk-forward optimized v4 strategies live, and purges prior-day Trade Book entries at 08:30 IST.',
+    detail: 'Retains 15 NSE trading days (~1,125 bars/stock, 09:15–15:25 IST) to power EMA(200), Daily EMA(5), 15m HTF trend, TTM Volatility Squeeze, CPR, ADR exhaustion, Time-of-Day Slot RVOL, and live Nifty 50 breadth + 15m index momentum; aggregates real-time WebSocket ticks in place with exact incremental volume deltas (zero interim candles), re-evaluates 10 walk-forward optimized v5 strategies live, and purges prior-day Trade Book entries at 08:30 IST.',
   },
   {
     id: 'in_ohlcv',
@@ -171,7 +171,7 @@ export const VALIDATION_PILLARS = [
       'Consistent USD / INR scaling everywhere: Price-denominated US technicals (SMAs, EMAs, Bollinger, Keltner, Donchian, VWAP, SuperTrend, PSAR, Ichimoku, S1/R1/SL, and signed MACD Line & Histogram) scale proportionally across Technicals, Compare, Sector Peers, Stock Drawer, and Exports.',
       'Strict outbound feed & credential security: All external fetchers enforce HTTPS-only, explicit host allowlists, DNS-pinned SSRF blocks, response byte caps, Kite API rate-limit pacing (360ms historical / 1,050ms quote chunks), and HKDF-SHA256 + AAD AES-256-GCM encryption for stored broker & channel secrets.',
       '7-Gate Live Integrity Audit + Anomaly Alerts: Automatically verifies canonical coverage, cross-table parity, score conservation, accounting invariants, OHLCV recomputation parity, freshness/canary checks, and split-cliff continuity after every sync — surfacing live health in the top bar.',
-      'Automated 124-test eval suite across 17 suites (npm run eval:full): Re-validates domain math, Kite Connect parsers/binary WebSocket decoder, 8 intraday strategies, Python pipelines, canonical DB parity, static security & cross-device responsive invariants, and live HTTP API smoke tests on every update.',
+      'Automated 124-test eval suite across 17 suites (npm run eval:full): Re-validates domain math, Kite Connect parsers/binary WebSocket decoder, 10 intraday v5 strategies, Python pipelines, canonical DB parity, static security & cross-device responsive invariants, and live HTTP API smoke tests on every update.',
     ],
   },
 ];
@@ -204,7 +204,7 @@ export const METHODOLOGY_NOTES = [
   },
   {
     title: 'Intraday 5-Minute Candle & Live Refresh Hygiene',
-    body: 'Kite WebSocket auto-connects at 09:00 IST when NSE pre-market begins (through 15:35 IST). During regular NSE trading hours (09:15–15:25 IST), real-time WebSocket ticks and 15-minute REST reconciliation (or 2-minute fallback pulls) update only the single active 5-minute bar bucket in-place (ts % 300 === 0) so interim partial candles never appear on the chart. History retains 15 IST trading days (~1,125 bars/stock), all 8 v4 strategies evaluate causally bar-by-bar without look-ahead bias, Target-Met trade-book closures are highlighted automatically, and prior-day trade-book rows purge at 08:30 IST.',
+    body: 'Kite WebSocket auto-connects at 09:00 IST when NSE pre-market begins (through 15:35 IST). During regular NSE trading hours (09:15–15:25 IST), real-time WebSocket ticks and 15-minute REST reconciliation (or 2-minute fallback pulls) update only the single active 5-minute bar bucket in-place (ts % 300 === 0) so interim partial candles never appear on the chart. History retains 15 IST trading days (~1,125 bars/stock), all 10 v5 strategies evaluate causally bar-by-bar without look-ahead bias, Target-Met trade-book closures are highlighted automatically, and prior-day trade-book rows purge at 08:30 IST.',
   },
   {
     title: 'Honest Scope & Analytics Disclaimer',

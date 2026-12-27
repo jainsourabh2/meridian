@@ -66,80 +66,107 @@ export const INTRADAY_STRATEGIES = [
     id: 'alpha_consensus',
     name: 'Institutional Alpha Consensus',
     shortName: 'Alpha Consensus',
-    category: 'Multi-Factor',
-    badge: 'Top Edge',
-    overlays: ['vwap', 'ema9', 'ema200', 'supertrend', 'pdc'],
-    summary: 'Walk-forward optimized (39D Nifty 50) A+ composite engine selecting the single highest-edge setup per stock/day across Breadth-Aligned Gap-Fill, VWAP Fair-Value Reclaim, and Multi-Day SuperTrend.',
-    buyRule: '1/day A+: Gap-Down (<= -0.35%) reclaim on breadth >= 42%, OR fresh VWAP+EMA9 reclaim > EMA200 with Slot RVOL >= 1.1x & breadth >= 52%, OR SuperTrend(10,3.5) bull flip > VWAP, EMA200 & Daily EMA5.',
-    sellRule: '1/day A+: Gap-Up (>= +0.35%) VWAP fade on breadth <= 55%, OR fresh VWAP+EMA9 rejection < EMA200 with Slot RVOL >= 1.1x & breadth <= 48%, OR SuperTrend(10,3.5) bear flip < VWAP, EMA200 & Daily EMA5.',
+    category: '6-Pillar Alpha',
+    badge: 'Top Return',
+    overlays: ['vwap', 'ema9', 'ema200', 'supertrend', 'cpr', 'pdc'],
+    summary: 'Walk-forward optimized (64D Nifty 50) 6-pillar flagship selecting the highest-edge setup per stock/day across Gap-Fill, TTM Squeeze, Tight CPR, VWAP Reclaim, 15m-HTF SuperTrend, and MACD with per-pillar runner exits.',
+    buyRule: '1/day A+: Gap-Down (-0.35% to -2.8%) reclaim (09:20–10:15), OR TTM Squeeze release > VWAP/EMA200/DailyEMA5, OR Narrow CPR breakout, OR VWAP Fair-Value Reclaim, OR 15m-HTF SuperTrend flip, OR Tight MACD cross.',
+    sellRule: '1/day A+: Gap-Up (+0.35% to +2.8%) VWAP fade (09:20–10:15), OR TTM Squeeze breakdown < VWAP/EMA200/DailyEMA5, OR Narrow CPR breakdown, OR VWAP Rejection, OR 15m-HTF SuperTrend flip, OR Tight MACD cross.',
+  },
+  {
+    id: 'trend_sniper',
+    name: 'Trend & Squeeze Sniper',
+    shortName: 'Trend Sniper',
+    category: 'Low-DD Alpha',
+    badge: '10× Ret/DD',
+    overlays: ['vwap', 'ema9', 'ema200', 'supertrend', 'cpr', 'bb'],
+    summary: 'Low-drawdown 5-pillar trend & volatility composite (zero gap-shock exposure) combining TTM Squeeze, Narrow CPR Breakout, VWAP Reclaim, 15m-HTF SuperTrend, and Tight MACD with 10× return-to-drawdown.',
+    buyRule: '09:25–14:45 IST (1/day): TTM Squeeze expansion, Narrow CPR breakout, VWAP Reclaim, 15m-HTF SuperTrend bull flip, or Tight MACD cross — all breadth & ADR-exhaustion filtered.',
+    sellRule: '09:25–14:45 IST (1/day): TTM Squeeze breakdown, Narrow CPR breakdown, VWAP Rejection, 15m-HTF SuperTrend bear flip, or Tight MACD cross — all breadth & ADR-exhaustion filtered.',
   },
   {
     id: 'gap_fill_reversion',
     name: 'Opening Gap-Fill Mean Reversion',
     shortName: 'Gap-Fill',
     category: 'Gap Reversion',
-    badge: 'High PF',
+    badge: 'High Edge',
     overlays: ['pdc', 'vwap'],
-    summary: 'Breadth-aligned overnight imbalance fade (09:25–10:20 IST) capturing 0.35%–3.5% opening gaps that revert toward & through Previous Day Close (PDC) with Nifty 50 tape confirmation.',
-    buyRule: '09:25–10:20 IST: Gap-Down (-0.35% to -3.5% vs PDC) reclaiming VWAP or bullish bar below PDC with Nifty 50 breadth >= 42%; 1/day, volatility SL + trailing target beyond PDC.',
-    sellRule: '09:25–10:20 IST: Gap-Up (+0.35% to +3.5% vs PDC) rejected below VWAP with bearish bar above PDC & Nifty 50 breadth <= 55%; 1/day, volatility SL + trailing target beyond PDC.',
+    summary: 'Tape-protected opening imbalance fade (09:20–10:15 IST) capturing 0.35%–2.8% overnight gaps with mega-index-gap protection (|Nifty gap| <= 1.25%), Nifty 15m momentum check, and runner exits into 15:15 MIS close.',
+    buyRule: '09:20–10:15 IST: Gap-Down (-0.35% to -2.8% vs PDC, |Nifty gap| <= 1.25%) reclaiming VWAP or bullish bar below PDC, breadth >= 44%, Nifty 15m mom >= -0.10%; 1/day runner exit.',
+    sellRule: '09:20–10:15 IST: Gap-Up (+0.35% to +2.8% vs PDC, |Nifty gap| <= 1.25%) rejected < VWAP with bearish bar above PDC, breadth <= 54%, Nifty 15m mom <= +0.10%; 1/day runner exit.',
+  },
+  {
+    id: 'ttm_squeeze_break',
+    name: 'TTM Volatility Squeeze Breakout',
+    shortName: 'TTM Squeeze',
+    category: 'Volatility Coil',
+    badge: 'Peak PF',
+    overlays: ['bb', 'vwap', 'ema9', 'ema200'],
+    summary: 'Institutional volatility compression release firing when Bollinger(20,2) exits a tight Keltner (< 3.2×ATR) squeeze aligned with VWAP, EMA9/21, EMA200, Daily EMA5, Slot RVOL, breadth, and ADR room.',
+    buyRule: '09:30–14:15 IST (ex-lunch): Squeeze releases with strong bullish close > VWAP, EMA9 > EMA21, > EMA200 & Daily EMA5, Slot RVOL >= 1.0x, breadth >= 52%, ADR used <= 85%.',
+    sellRule: '09:30–14:15 IST (ex-lunch): Squeeze releases with strong bearish close < VWAP, EMA9 < EMA21, < EMA200 & Daily EMA5, Slot RVOL >= 1.0x, breadth <= 48%, ADR used <= 85%.',
+  },
+  {
+    id: 'supertrend_rsi',
+    name: 'SuperTrend (10,3.5) + 15m HTF',
+    shortName: 'SuperTrend',
+    category: 'Multi-TF Trend',
+    badge: 'High PF',
+    overlays: ['supertrend', 'vwap', 'ema200'],
+    summary: 'ATR-adaptive SuperTrend(10,3.5) flips gated by causal 15-minute EMA(8/21) higher-timeframe trend, 15-day EMA(200), 5-day Daily EMA, Session VWAP, and Nifty 50 breadth (52/48) with runner trailing.',
+    buyRule: 'Ex-lunch: SuperTrend(10,3.5) bull flip > VWAP, EMA200 & Daily EMA5 with 15m HTF bullish, breadth >= 52%, green close, RSI 50–74 (1/day, wide runner trail).',
+    sellRule: 'Ex-lunch: SuperTrend(10,3.5) bear flip < VWAP, EMA200 & Daily EMA5 with 15m HTF bearish, breadth <= 48%, red close, RSI 26–50 (1/day, wide runner trail).',
   },
   {
     id: 'vwap_ema',
     name: 'VWAP Fair-Value Reclaim + EMA200',
     shortName: 'VWAP Reclaim',
     category: 'Fair Value',
-    badge: 'Best OOS',
+    badge: '66% +Days',
     overlays: ['vwap', 'ema9', 'ema200'],
-    summary: 'Institutional fair-value entry catching fresh VWAP + EMA(9) reclaims aligned with 15-day EMA(200), time-of-day Slot RVOL >= 1.1x, and Nifty 50 breadth — eliminating extended chase entries.',
+    summary: 'Institutional fair-value entry catching fresh VWAP + EMA(9) reclaims aligned with 15-day EMA(200), Time-of-Day Slot RVOL >= 1.1x, and Nifty 50 breadth — delivering 66% profitable sessions.',
     buyRule: '09:35–14:00 IST (ex-lunch): Fresh close from < VWAP to > VWAP & EMA9 (<= 1.2 ATR from VWAP), > EMA200, Slot RVOL >= 1.1x, breadth >= 52%, RSI 48–68.',
     sellRule: '09:35–14:00 IST (ex-lunch): Fresh close from > VWAP to < VWAP & EMA9 (<= 1.2 ATR from VWAP), < EMA200, Slot RVOL >= 1.1x, breadth <= 48%, RSI 32–52.',
-  },
-  {
-    id: 'supertrend_rsi',
-    name: 'SuperTrend (10,3.5) + Multi-Day Trend',
-    shortName: 'SuperTrend',
-    category: 'Volatility Trend',
-    overlays: ['supertrend', 'vwap', 'ema200'],
-    summary: 'ATR-adaptive SuperTrend(10,3.5) regime flips strictly aligned with 15-day EMA(200), 5-day Daily EMA, Session VWAP, and Nifty 50 breadth (ex-lunch 11:15–12:30 IST).',
-    buyRule: 'Ex-lunch: SuperTrend(10,3.5) flips Bullish with green close > VWAP & EMA200, >= Daily EMA5, breadth >= 48%, RSI 50–74 (1/day, ATR trailing profit lock).',
-    sellRule: 'Ex-lunch: SuperTrend(10,3.5) flips Bearish with red close < VWAP & EMA200, <= Daily EMA5, breadth <= 52%, RSI 26–50 (1/day, ATR trailing profit lock).',
-  },
-  {
-    id: 'ema_macd_cross',
-    name: 'Early MACD Signal + VWAP + Daily EMA5',
-    shortName: 'MACD + VWAP',
-    category: 'Momentum Turn',
-    overlays: ['vwap', 'ema9', 'ema21', 'ema200'],
-    summary: 'Early MACD(12,26,9) signal-line inflection triggered right near Session VWAP (<= 1.6 ATR), anchored to 15-day EMA(200), 5-day Daily EMA, and Nifty 50 breadth.',
-    buyRule: '09:30–14:15 IST (ex-lunch): MACD Histogram turns > 0 near/above VWAP (<= 1.6 ATR), > EMA200 & Daily EMA5, breadth >= 52%, bullish bar, RSI 48–68.',
-    sellRule: '09:30–14:15 IST (ex-lunch): MACD Histogram turns < 0 near/below VWAP (<= 1.6 ATR), < EMA200 & Daily EMA5, breadth <= 48%, bearish bar, RSI 32–52.',
   },
   {
     id: 'opening_drive_30m',
     name: 'CPR Structural Breakout + Daily Trend',
     shortName: 'CPR Breakout',
     category: 'Pivot Breakout',
+    badge: 'Tight CPR',
     overlays: ['cpr', 'vwap', 'supertrend'],
-    summary: 'Institutional Central Pivot Range (CPR <= 0.65% coiled width) directional breakout aligned with 5-day Daily EMA, Session VWAP, SuperTrend, and EMA(9/21) stack (09:25–13:30 IST).',
-    buyRule: '09:25–13:30 IST: Narrow/normal CPR (<= 0.65%) breakout above CPR TC & VWAP, > Daily EMA5, SuperTrend Bullish, EMA9 > EMA21, strong bullish bar.',
-    sellRule: '09:25–13:30 IST: Narrow/normal CPR (<= 0.65%) breakdown below CPR BC & VWAP, < Daily EMA5, SuperTrend Bearish, EMA9 < EMA21, strong bearish bar.',
+    summary: 'Coiled Central Pivot Range (CPR <= 0.55% width) breakout aligned with 5-day Daily EMA, Session VWAP, SuperTrend, strong Nifty 50 breadth (56/44), and ADR <= 85% exhaustion guard.',
+    buyRule: '09:25–13:30 IST: Tight CPR (<= 0.55%) breakout > CPR TC & VWAP, > Daily EMA5, SuperTrend Bullish, breadth >= 56%, ADR used <= 85%, strong bull bar.',
+    sellRule: '09:25–13:30 IST: Tight CPR (<= 0.55%) breakdown < CPR BC & VWAP, < Daily EMA5, SuperTrend Bearish, breadth <= 44%, ADR used <= 85%, strong bear bar.',
   },
   {
     id: 'orb_15m',
-    name: '15-Min Morning ORB + EMA200 + RVOL',
-    shortName: 'ORB 15m',
-    category: 'Morning ORB',
-    overlays: ['orb', 'vwap', 'ema200'],
-    summary: 'Morning NSE breakout (09:30–11:15 IST) beyond 15m ORB + ATR buffer, filtered by 15-day EMA(200) structural trend, exact Time-of-Day Slot RVOL >= 1.1x, VWAP, and ADX >= 17.',
-    buyRule: '09:30–11:15 IST: Bullish close > ORB High + 0.08×ATR, > VWAP & EMA200, EMA9 > EMA21, Slot RVOL >= 1.1x, ADX >= 17, RSI 52–76.',
-    sellRule: '09:30–11:15 IST: Bearish close < ORB Low − 0.08×ATR, < VWAP & EMA200, EMA9 < EMA21, Slot RVOL >= 1.1x, ADX >= 17, RSI 24–48.',
+    name: '15-Min ORB Failure Trap (Stop-Hunt)',
+    shortName: 'ORB Trap',
+    category: 'Smart Trap',
+    badge: 'Best OOS',
+    overlays: ['orb', 'vwap'],
+    summary: 'Institutional stop-hunt reversal fading failed 15-minute ORB breakouts when price slams back inside the opening range aligned with Daily EMA5, Nifty breadth, and 15m index momentum.',
+    buyRule: '09:35–12:30 IST: Prior bar breaks below 15m ORB Low, current strong bull bar reclaims > ORB Low with Daily EMA5 support, breadth >= 48%, Nifty 15m mom >= -0.08%.',
+    sellRule: '09:35–12:30 IST: Prior bar breaks above 15m ORB High, current strong bear bar slams < ORB High with Daily EMA5 cap, breadth <= 52%, Nifty 15m mom <= +0.08%.',
+  },
+  {
+    id: 'ema_macd_cross',
+    name: 'Early MACD Signal + VWAP + RVOL',
+    shortName: 'MACD + VWAP',
+    category: 'Momentum Turn',
+    badge: '61% WR',
+    overlays: ['vwap', 'ema9', 'ema21', 'ema200'],
+    summary: 'High-precision MACD(12,26,9) zero-line inflection triggered right near Session VWAP (<= 1.4 ATR), anchored to EMA200, Daily EMA5, Slot RVOL >= 1.1x, breadth (54/46), and ADR <= 85%.',
+    buyRule: '09:30–14:15 IST (ex-lunch): MACD Histogram turns > 0 near/above VWAP (<= 1.4 ATR), > EMA200 & Daily EMA5, Slot RVOL >= 1.1x, breadth >= 54%, ADR <= 85%, strong bull bar, RSI 48–68.',
+    sellRule: '09:30–14:15 IST (ex-lunch): MACD Histogram turns < 0 near/below VWAP (<= 1.4 ATR), < EMA200 & Daily EMA5, Slot RVOL >= 1.1x, breadth <= 46%, ADR <= 85%, strong bear bar, RSI 32–52.',
   },
   {
     id: 'bb_rsi_reversion',
     name: 'Range-Regime BB + VWAP-SD Reversion',
     shortName: 'BB + VWAP-SD',
     category: 'Mean Reversion',
+    badge: 'Low DD',
     overlays: ['bb', 'vwap'],
     summary: 'Trend-protected counter-trend reversion firing ONLY on neutral range tapes (35%–65% Nifty breadth, ADX <= 30) when RSI(14) hooks back from Bollinger(20,2) + 1.25σ VWAP extremes.',
     buyRule: '09:40–14:20 IST: Neutral tape (35%–65% breadth, ADX <= 30, CPR >= 0.25%), RSI(14) crosses up through 32 near Lower BB & <= VWAP − 1.25σ above PDL.',
@@ -157,15 +184,22 @@ export function resolveIntradayStrategy(id) {
   return (typeof id === 'string' && STRATEGY_MAP.get(id)) || STRATEGY_MAP.get(DEFAULT_INTRADAY_STRATEGY_ID) || INTRADAY_STRATEGIES[0];
 }
 
+const GAP_RUNNER_RP = { maxPerDay: 1, allowReversal: false, slAtr: 4.8, minSlPct: 0.90, tgtAtr: 14.0, minTgtPct: 2.60, trailActAtr: null, trailDistAtr: null };
+const TREND_RUNNER_RP = { maxPerDay: 1, allowReversal: false, slAtr: 4.8, minSlPct: 0.85, tgtAtr: 12.5, minTgtPct: 2.20, trailActAtr: 5.5, trailDistAtr: 2.8 };
+const CLEAN_RUNNER_RP = { maxPerDay: 1, allowReversal: false, slAtr: 4.5, minSlPct: 0.80, tgtAtr: 10.0, minTgtPct: 1.80, trailActAtr: 4.4, trailDistAtr: 2.4 };
+const RANGE_REV_RP = { maxPerDay: 1, allowReversal: false, slAtr: 4.5, minSlPct: 0.85, tgtAtr: 7.5, minTgtPct: 1.30, trailActAtr: 4.0, trailDistAtr: 2.2 };
+
 const RISK_PROFILES = {
-  alpha_consensus: { maxPerDay: 1, allowReversal: false, slAtr: 4.8, minSlPct: 0.85, tgtAtr: 7.5, minTgtPct: 1.40, trailActAtr: 3.6, trailDistAtr: 2.2 },
-  gap_fill_reversion: { maxPerDay: 1, allowReversal: false, slAtr: 4.8, minSlPct: 0.90, tgtAtr: 7.2, minTgtPct: 1.40, trailActAtr: 3.8, trailDistAtr: 2.3 },
-  vwap_ema: { maxPerDay: 1, allowReversal: false, slAtr: 4.5, minSlPct: 0.80, tgtAtr: 7.5, minTgtPct: 1.40, trailActAtr: 3.5, trailDistAtr: 2.2 },
-  supertrend_rsi: { maxPerDay: 1, allowReversal: false, slAtr: 4.8, minSlPct: 0.85, tgtAtr: 8.5, minTgtPct: 1.60, trailActAtr: 4.0, trailDistAtr: 2.5 },
-  ema_macd_cross: { maxPerDay: 1, allowReversal: false, slAtr: 4.5, minSlPct: 0.80, tgtAtr: 7.5, minTgtPct: 1.40, trailActAtr: 3.5, trailDistAtr: 2.2 },
-  opening_drive_30m: { maxPerDay: 1, allowReversal: false, slAtr: 4.5, minSlPct: 0.75, tgtAtr: 7.5, minTgtPct: 1.40, trailActAtr: 3.5, trailDistAtr: 2.2 },
-  orb_15m: { maxPerDay: 1, allowReversal: false, slAtr: 4.5, minSlPct: 0.80, tgtAtr: 8.0, minTgtPct: 1.50, trailActAtr: 3.8, trailDistAtr: 2.3 },
-  bb_rsi_reversion: { maxPerDay: 1, allowReversal: false, slAtr: 4.5, minSlPct: 0.85, tgtAtr: 6.0, minTgtPct: 1.10, trailActAtr: 3.4, trailDistAtr: 2.0 },
+  alpha_consensus: TREND_RUNNER_RP,
+  trend_sniper: TREND_RUNNER_RP,
+  gap_fill_reversion: GAP_RUNNER_RP,
+  ttm_squeeze_break: TREND_RUNNER_RP,
+  supertrend_rsi: TREND_RUNNER_RP,
+  vwap_ema: CLEAN_RUNNER_RP,
+  opening_drive_30m: TREND_RUNNER_RP,
+  orb_15m: TREND_RUNNER_RP,
+  ema_macd_cross: CLEAN_RUNNER_RP,
+  bb_rsi_reversion: RANGE_REV_RP,
 };
 
 function buildLevels(side, price, atr, overrideSl, overrideTarget, riskProfile) {
@@ -211,199 +245,212 @@ function buildLevels(side, price, atr, overrideSl, overrideTarget, riskProfile) 
   return { stopLoss: slR, target: tgtR };
 }
 
-function isBullCandle(bar) {
-  return bar.c > bar.o && (bar.h > bar.l ? (bar.c - bar.l) / (bar.h - bar.l) >= 0.52 : true);
+function isBullCandle(bar, minRatio = 0.52) {
+  return bar.c > bar.o && (bar.h > bar.l ? (bar.c - bar.l) / (bar.h - bar.l) >= minRatio : true);
 }
 
-function isBearCandle(bar) {
-  return bar.c < bar.o && (bar.h > bar.l ? (bar.h - bar.c) / (bar.h - bar.l) >= 0.52 : true);
+function isBearCandle(bar, minRatio = 0.52) {
+  return bar.c < bar.o && (bar.h > bar.l ? (bar.h - bar.c) / (bar.h - bar.l) >= minRatio : true);
+}
+
+function evalGapFill(ctx, prefix = '') {
+  const { b, sameDay, vw, atr, pdc, dOp, abVwapPct, niftyGapPct, nifty15mMomPct } = ctx;
+  if (!sameDay || b.istTime < '09:20' || b.istTime > '10:15' || pdc == null || pdc <= 0 || dOp == null || dOp <= 0 || vw == null) return null;
+  if (Math.abs(niftyGapPct) > 1.25) return null;
+  const gapPct = ((dOp - pdc) / pdc) * 100;
+  if (gapPct <= -0.35 && gapPct >= -2.8 && b.c < pdc - 0.2 * atr && (b.c > vw || isBullCandle(b, 0.52)) && abVwapPct >= 44 && nifty15mMomPct >= -0.10) {
+    return {
+      want: 'BUY',
+      riskProfile: GAP_RUNNER_RP,
+      reason: `${prefix}Gap-Down ${gapPct.toFixed(2)}% reclaimed below PDC ₹${round2(pdc)} (VWAP ₹${round2(vw)}, breadth ${abVwapPct.toFixed(0)}%)`,
+    };
+  }
+  if (gapPct >= 0.35 && gapPct <= 2.8 && b.c > pdc + 0.2 * atr && b.c < vw && isBearCandle(b, 0.52) && abVwapPct <= 54 && nifty15mMomPct <= 0.10) {
+    return {
+      want: 'SELL',
+      riskProfile: GAP_RUNNER_RP,
+      reason: `${prefix}Gap-Up +${gapPct.toFixed(2)}% rejected < VWAP ₹${round2(vw)} above PDC ₹${round2(pdc)} (breadth ${abVwapPct.toFixed(0)}%)`,
+    };
+  }
+  return null;
+}
+
+function evalTtmSqueeze(ctx, prefix = '') {
+  const { b, sameDay, vw, e9, e21, e200, de5, slotRvol, hasSlotRvolHist, abVwapPct, adrUsed, bbSqueeze, pBbSqueeze } = ctx;
+  if (!sameDay || b.istTime < '09:30' || b.istTime > '14:15' || (b.istTime >= '11:30' && b.istTime < '12:30')) return null;
+  if (vw == null || e9 == null || e21 == null || !pBbSqueeze || bbSqueeze) return null;
+  const rvolOk = slotRvol >= 1.0 || !hasSlotRvolHist;
+  if (b.c > vw && e9 > e21 && (e200 == null || b.c > e200) && (de5 == null || b.c >= de5 * 0.995) && abVwapPct >= 52 && rvolOk && adrUsed <= 0.85 && isBullCandle(b, 0.55)) {
+    return {
+      want: 'BUY',
+      riskProfile: TREND_RUNNER_RP,
+      reason: `${prefix}TTM Volatility Squeeze expansion > VWAP ₹${round2(vw)}, EMA200 & Daily EMA5 (RVOL ${slotRvol.toFixed(1)}x, breadth ${abVwapPct.toFixed(0)}%)`,
+    };
+  }
+  if (b.c < vw && e9 < e21 && (e200 == null || b.c < e200) && (de5 == null || b.c <= de5 * 1.005) && abVwapPct <= 48 && rvolOk && adrUsed <= 0.85 && isBearCandle(b, 0.55)) {
+    return {
+      want: 'SELL',
+      riskProfile: TREND_RUNNER_RP,
+      reason: `${prefix}TTM Volatility Squeeze breakdown < VWAP ₹${round2(vw)}, EMA200 & Daily EMA5 (RVOL ${slotRvol.toFixed(1)}x, breadth ${abVwapPct.toFixed(0)}%)`,
+    };
+  }
+  return null;
+}
+
+function evalCprBreakout(ctx, prefix = '') {
+  const { b, p, sameDay, vw, de5, stD, cprTc, cprBc, cprW, abVwapPct, adrUsed } = ctx;
+  if (!sameDay || b.istTime < '09:25' || b.istTime > '13:30' || vw == null || cprTc == null || cprBc == null || cprW == null || cprW > 0.55) return null;
+  if (b.c > cprTc && p.c <= cprTc && b.c > vw && (de5 == null || b.c > de5) && stD === 1 && abVwapPct >= 56 && adrUsed <= 0.85 && isBullCandle(b, 0.55)) {
+    return {
+      want: 'BUY',
+      riskProfile: TREND_RUNNER_RP,
+      reason: `${prefix}Tight CPR Breakout > TC ₹${round2(cprTc)} (width ${cprW.toFixed(2)}%, breadth ${abVwapPct.toFixed(0)}%) above VWAP, Daily EMA5 & SuperTrend`,
+    };
+  }
+  if (b.c < cprBc && p.c >= cprBc && b.c < vw && (de5 == null || b.c < de5) && stD === -1 && abVwapPct <= 44 && adrUsed <= 0.85 && isBearCandle(b, 0.55)) {
+    return {
+      want: 'SELL',
+      riskProfile: TREND_RUNNER_RP,
+      reason: `${prefix}Tight CPR Breakdown < BC ₹${round2(cprBc)} (width ${cprW.toFixed(2)}%, breadth ${abVwapPct.toFixed(0)}%) below VWAP, Daily EMA5 & SuperTrend`,
+    };
+  }
+  return null;
+}
+
+function evalVwapReclaim(ctx, prefix = '') {
+  const { b, p, sameDay, vw, pVw, e9, e200, rsi, atr, slotRvol, hasSlotRvolHist, abVwapPct } = ctx;
+  if (!sameDay || b.istTime < '09:35' || b.istTime > '14:00' || (b.istTime >= '11:30' && b.istTime < '12:30') || vw == null || pVw == null || e9 == null) return null;
+  const rvolOk = slotRvol >= 1.1 || !hasSlotRvolHist;
+  if (p.c < pVw && b.c > vw && b.c > e9 && isBullCandle(b, 0.52) && (b.c - vw) <= 1.2 * atr && rvolOk && abVwapPct >= 52 && (e200 == null || b.c > e200) && (rsi == null || (rsi >= 48 && rsi <= 68))) {
+    return {
+      want: 'BUY',
+      riskProfile: CLEAN_RUNNER_RP,
+      reason: `${prefix}Fresh VWAP Reclaim > ₹${round2(vw)} & EMA9/200 (RVOL ${slotRvol.toFixed(1)}x, breadth ${abVwapPct.toFixed(0)}%, RSI ${round2(rsi) ?? '—'})`,
+    };
+  }
+  if (p.c > pVw && b.c < vw && b.c < e9 && isBearCandle(b, 0.52) && (vw - b.c) <= 1.2 * atr && rvolOk && abVwapPct <= 48 && (e200 == null || b.c < e200) && (rsi == null || (rsi <= 52 && rsi >= 32))) {
+    return {
+      want: 'SELL',
+      riskProfile: CLEAN_RUNNER_RP,
+      reason: `${prefix}Fresh VWAP Rejection < ₹${round2(vw)} & EMA9/200 (RVOL ${slotRvol.toFixed(1)}x, breadth ${abVwapPct.toFixed(0)}%, RSI ${round2(rsi) ?? '—'})`,
+    };
+  }
+  return null;
+}
+
+function evalSuperTrendHtf(ctx, prefix = '') {
+  const { b, sameDay, vw, e200, de5, rsi, stD, pStD, stVal, abVwapPct, bar15Trend } = ctx;
+  if (!sameDay || b.istTime < '09:30' || (b.istTime >= '11:15' && b.istTime < '12:30') || stD === 0 || pStD === 0 || stD === pStD || vw == null || stVal == null) return null;
+  if (stD === 1 && abVwapPct >= 52 && b.c > b.o && b.c > vw && (e200 == null || b.c > e200) && (de5 == null || b.c >= de5 * 0.995) && bar15Trend >= 0 && (rsi == null || (rsi >= 50 && rsi <= 74))) {
+    return {
+      want: 'BUY',
+      riskProfile: TREND_RUNNER_RP,
+      reason: `${prefix}SuperTrend(10,3.5) bull flip > ₹${round2(stVal)}, VWAP, EMA200 & 15m HTF (breadth ${abVwapPct.toFixed(0)}%, RSI ${round2(rsi) ?? '—'})`,
+    };
+  }
+  if (stD === -1 && abVwapPct <= 48 && b.c < b.o && b.c < vw && (e200 == null || b.c < e200) && (de5 == null || b.c <= de5 * 1.005) && bar15Trend <= 0 && (rsi == null || (rsi <= 50 && rsi >= 26))) {
+    return {
+      want: 'SELL',
+      riskProfile: TREND_RUNNER_RP,
+      reason: `${prefix}SuperTrend(10,3.5) bear flip < ₹${round2(stVal)}, VWAP, EMA200 & 15m HTF (breadth ${abVwapPct.toFixed(0)}%, RSI ${round2(rsi) ?? '—'})`,
+    };
+  }
+  return null;
+}
+
+function evalMacdTight(ctx, prefix = '') {
+  const { b, sameDay, vw, e200, de5, rsi, atr, slotRvol, hasSlotRvolHist, adrUsed, ind, i, abVwapPct } = ctx;
+  const mh = ind.macdHist[i];
+  const pMh = ind.macdHist[i - 1];
+  if (!sameDay || b.istTime < '09:30' || b.istTime > '14:15' || (b.istTime >= '11:30' && b.istTime < '12:30') || vw == null || mh == null || pMh == null) return null;
+  const rvolOk = slotRvol >= 1.1 || !hasSlotRvolHist;
+  if (pMh <= 0 && mh > 0 && abVwapPct >= 54 && b.c > vw && (b.c - vw) <= 1.4 * atr && (e200 == null || b.c > e200) && (de5 == null || b.c > de5) && rvolOk && adrUsed <= 0.85 && isBullCandle(b, 0.55) && (rsi == null || (rsi >= 48 && rsi <= 68))) {
+    return {
+      want: 'BUY',
+      riskProfile: CLEAN_RUNNER_RP,
+      reason: `${prefix}MACD Signal Cross > 0 near VWAP ₹${round2(vw)}, > EMA200 & Daily EMA5 (RVOL ${slotRvol.toFixed(1)}x, Hist +${mh.toFixed(2)})`,
+    };
+  }
+  if (pMh >= 0 && mh < 0 && abVwapPct <= 46 && b.c < vw && (vw - b.c) <= 1.4 * atr && (e200 == null || b.c < e200) && (de5 == null || b.c < de5) && rvolOk && adrUsed <= 0.85 && isBearCandle(b, 0.55) && (rsi == null || (rsi <= 52 && rsi >= 32))) {
+    return {
+      want: 'SELL',
+      riskProfile: CLEAN_RUNNER_RP,
+      reason: `${prefix}MACD Signal Cross < 0 near VWAP ₹${round2(vw)}, < EMA200 & Daily EMA5 (RVOL ${slotRvol.toFixed(1)}x, Hist ${mh.toFixed(2)})`,
+    };
+  }
+  return null;
 }
 
 const STRATEGY_EVALUATORS = {
   alpha_consensus(ctx) {
-    const { b, p, sameDay, vw, pVw, e9, e200, de5, rsi, atr, slotRvol, pdc, dOp, stD, pStD, abVwapPct } = ctx;
-    if (!sameDay || vw == null) return null;
+    return (
+      evalGapFill(ctx, 'Alpha · ') ||
+      evalTtmSqueeze(ctx, 'Alpha · ') ||
+      evalCprBreakout(ctx, 'Alpha · ') ||
+      evalVwapReclaim(ctx, 'Alpha · ') ||
+      evalSuperTrendHtf(ctx, 'Alpha · ') ||
+      evalMacdTight(ctx, 'Alpha · ')
+    );
+  },
 
-    // Pillar 1 (09:25–10:15 IST): Breadth-Aligned Opening Gap-Fill Reversion (PF 1.43)
-    if (b.istTime >= '09:25' && b.istTime <= '10:15' && pdc != null && pdc > 0 && dOp != null && dOp > 0) {
-      const gapPct = ((dOp - pdc) / pdc) * 100;
-      if (gapPct <= -0.35 && gapPct >= -3.5 && b.c < pdc - 0.2 * atr && (b.c > vw || isBullCandle(b)) && abVwapPct >= 42) {
-        return {
-          want: 'BUY',
-          reason: `Alpha Gap-Down Reclaim (${gapPct.toFixed(2)}% vs PDC ₹${round2(pdc)}, breadth ${abVwapPct.toFixed(0)}%)`,
-          customSl: b.c - Math.max(4.8 * atr, b.c * 0.009),
-          customTgt: b.c + Math.max(Math.abs(pdc - b.c) * 1.4, 7.2 * atr, b.c * 0.014),
-        };
-      }
-      if (gapPct >= 0.35 && gapPct <= 3.5 && b.c > pdc + 0.2 * atr && b.c < vw && isBearCandle(b) && abVwapPct <= 55) {
-        return {
-          want: 'SELL',
-          reason: `Alpha Gap-Up Fade (+${gapPct.toFixed(2)}% vs PDC ₹${round2(pdc)}, breadth ${abVwapPct.toFixed(0)}%)`,
-          customSl: b.c + Math.max(4.8 * atr, b.c * 0.009),
-          customTgt: b.c - Math.max(Math.abs(b.c - pdc) * 1.4, 7.2 * atr, b.c * 0.014),
-        };
-      }
-    }
-
-    // Pillar 2 (09:35–14:00 IST ex-lunch): VWAP Fair-Value Reclaim + EMA9 + EMA200 + Slot RVOL (PF 1.47, OOS PF 1.65)
-    if (b.istTime >= '09:35' && b.istTime <= '14:00' && !(b.istTime >= '11:30' && b.istTime < '12:30') && pVw != null && e9 != null) {
-      const rvolOk = slotRvol >= 1.1 || !ctx.hasSlotRvolHist;
-      if (p.c < pVw && b.c > vw && b.c > e9 && isBullCandle(b) && (b.c - vw) <= 1.2 * atr && rvolOk && abVwapPct >= 52 && (e200 == null || b.c > e200) && (rsi == null || (rsi >= 48 && rsi <= 68))) {
-        return {
-          want: 'BUY',
-          reason: `Alpha VWAP Fair-Value Reclaim > ₹${round2(vw)} & EMA200 (RVOL ${slotRvol.toFixed(1)}x, breadth ${abVwapPct.toFixed(0)}%)`,
-        };
-      }
-      if (p.c > pVw && b.c < vw && b.c < e9 && isBearCandle(b) && (vw - b.c) <= 1.2 * atr && rvolOk && abVwapPct <= 48 && (e200 == null || b.c < e200) && (rsi == null || (rsi <= 52 && rsi >= 32))) {
-        return {
-          want: 'SELL',
-          reason: `Alpha VWAP Rejection < ₹${round2(vw)} & EMA200 (RVOL ${slotRvol.toFixed(1)}x, breadth ${abVwapPct.toFixed(0)}%)`,
-        };
-      }
-    }
-
-    // Pillar 3 (09:30–14:45 IST ex-lunch): Multi-Day SuperTrend(10,3.5) + EMA200 + DailyEMA5 + Breadth (PF 1.35)
-    if (b.istTime >= '09:30' && !(b.istTime >= '11:15' && b.istTime < '12:30') && stD !== 0 && pStD !== 0 && stD !== pStD) {
-      if (stD === 1 && abVwapPct >= 48 && b.c > b.o && b.c > vw && (e200 == null || b.c > e200) && (de5 == null || b.c >= de5 * 0.995) && (rsi == null || (rsi >= 50 && rsi <= 74))) {
-        return {
-          want: 'BUY',
-          reason: `Alpha SuperTrend(10,3.5) bull flip > VWAP ₹${round2(vw)}, EMA200 & Daily EMA5 (RSI ${round2(rsi) ?? '—'})`,
-        };
-      }
-      if (stD === -1 && abVwapPct <= 52 && b.c < b.o && b.c < vw && (e200 == null || b.c < e200) && (de5 == null || b.c <= de5 * 1.005) && (rsi == null || (rsi <= 50 && rsi >= 26))) {
-        return {
-          want: 'SELL',
-          reason: `Alpha SuperTrend(10,3.5) bear flip < VWAP ₹${round2(vw)}, EMA200 & Daily EMA5 (RSI ${round2(rsi) ?? '—'})`,
-        };
-      }
-    }
-
-    return null;
+  trend_sniper(ctx) {
+    return (
+      evalTtmSqueeze(ctx, 'Sniper · ') ||
+      evalCprBreakout(ctx, 'Sniper · ') ||
+      evalVwapReclaim(ctx, 'Sniper · ') ||
+      evalSuperTrendHtf(ctx, 'Sniper · ') ||
+      evalMacdTight(ctx, 'Sniper · ')
+    );
   },
 
   gap_fill_reversion(ctx) {
-    const { b, sameDay, vw, atr, pdc, dOp, abVwapPct } = ctx;
-    if (!sameDay || b.istTime < '09:25' || b.istTime > '10:20' || pdc == null || pdc <= 0 || dOp == null || dOp <= 0 || vw == null) return null;
-    const gapPct = ((dOp - pdc) / pdc) * 100;
-    if (gapPct <= -0.35 && gapPct >= -3.5 && b.c < pdc - 0.2 * atr && (b.c > vw || isBullCandle(b)) && abVwapPct >= 42) {
-      return {
-        want: 'BUY',
-        reason: `Gap-Down ${gapPct.toFixed(2)}% reclaimed below PDC ₹${round2(pdc)} (VWAP ₹${round2(vw)}, breadth ${abVwapPct.toFixed(0)}%)`,
-        customSl: b.c - Math.max(4.8 * atr, b.c * 0.009),
-        customTgt: b.c + Math.max(Math.abs(pdc - b.c) * 1.4, 7.2 * atr, b.c * 0.014),
-      };
-    }
-    if (gapPct >= 0.35 && gapPct <= 3.5 && b.c > pdc + 0.2 * atr && b.c < vw && isBearCandle(b) && abVwapPct <= 55) {
-      return {
-        want: 'SELL',
-        reason: `Gap-Up +${gapPct.toFixed(2)}% rejected < VWAP ₹${round2(vw)} above PDC ₹${round2(pdc)} (breadth ${abVwapPct.toFixed(0)}%)`,
-        customSl: b.c + Math.max(4.8 * atr, b.c * 0.009),
-        customTgt: b.c - Math.max(Math.abs(b.c - pdc) * 1.4, 7.2 * atr, b.c * 0.014),
-      };
-    }
-    return null;
+    return evalGapFill(ctx, '');
   },
 
-  vwap_ema(ctx) {
-    const { b, p, sameDay, vw, pVw, e9, e200, rsi, atr, slotRvol, hasSlotRvolHist, abVwapPct } = ctx;
-    if (!sameDay || b.istTime < '09:35' || b.istTime > '14:00' || (b.istTime >= '11:30' && b.istTime < '12:30') || vw == null || pVw == null || e9 == null) return null;
-    const rvolOk = slotRvol >= 1.1 || !hasSlotRvolHist;
-    const reclaimUp = p.c < pVw && b.c > vw && b.c > e9 && isBullCandle(b) && (b.c - vw) <= 1.2 * atr && rvolOk;
-    const rejectDn = p.c > pVw && b.c < vw && b.c < e9 && isBearCandle(b) && (vw - b.c) <= 1.2 * atr && rvolOk;
-    if (reclaimUp && abVwapPct >= 52 && (e200 == null || b.c > e200) && (rsi == null || (rsi >= 48 && rsi <= 68))) {
-      return {
-        want: 'BUY',
-        reason: `Fresh VWAP Reclaim > ₹${round2(vw)} & EMA9/200 (RVOL ${slotRvol.toFixed(1)}x, breadth ${abVwapPct.toFixed(0)}%, RSI ${round2(rsi) ?? '—'})`,
-      };
-    }
-    if (rejectDn && abVwapPct <= 48 && (e200 == null || b.c < e200) && (rsi == null || (rsi <= 52 && rsi >= 32))) {
-      return {
-        want: 'SELL',
-        reason: `Fresh VWAP Rejection < ₹${round2(vw)} & EMA9/200 (RVOL ${slotRvol.toFixed(1)}x, breadth ${abVwapPct.toFixed(0)}%, RSI ${round2(rsi) ?? '—'})`,
-      };
-    }
-    return null;
+  ttm_squeeze_break(ctx) {
+    return evalTtmSqueeze(ctx, '');
   },
 
   supertrend_rsi(ctx) {
-    const { b, sameDay, vw, e200, de5, rsi, stD, pStD, stVal, abVwapPct } = ctx;
-    if (!sameDay || b.istTime < '09:30' || (b.istTime >= '11:15' && b.istTime < '12:30') || stD === 0 || pStD === 0 || stD === pStD || vw == null || stVal == null) return null;
-    if (stD === 1 && abVwapPct >= 48 && b.c > b.o && b.c > vw && (e200 == null || b.c > e200) && (de5 == null || b.c >= de5 * 0.995) && (rsi == null || (rsi >= 50 && rsi <= 74))) {
+    return evalSuperTrendHtf(ctx, '');
+  },
+
+  vwap_ema(ctx) {
+    return evalVwapReclaim(ctx, '');
+  },
+
+  opening_drive_30m(ctx) {
+    return evalCprBreakout(ctx, '');
+  },
+
+  orb_15m(ctx) {
+    const { b, p, sameDay, barNo, vw, de5, atr, oHi, oLo, abVwapPct, nifty15mMomPct } = ctx;
+    if (!sameDay || barNo < 4 || b.istTime < '09:35' || b.istTime > '12:30' || oHi == null || oLo == null || vw == null) return null;
+    const orbRng = oHi - oLo;
+    if (orbRng < 0.35 * atr || orbRng > 6.5 * atr) return null;
+    const bearTrap = p.l < oLo && p.c < oLo && b.c > oLo && isBullCandle(b, 0.55)
+      && abVwapPct >= 48 && nifty15mMomPct >= -0.08 && (de5 == null || b.c >= de5 * 0.995);
+    const bullTrap = p.h > oHi && p.c > oHi && b.c < oHi && isBearCandle(b, 0.55)
+      && abVwapPct <= 52 && nifty15mMomPct <= 0.08 && (de5 == null || b.c <= de5 * 1.005);
+    if (bearTrap) {
       return {
         want: 'BUY',
-        reason: `SuperTrend(10,3.5) bull flip > ₹${round2(stVal)}, VWAP & EMA200 (Daily EMA5 aligned, RSI ${round2(rsi) ?? '—'})`,
+        riskProfile: TREND_RUNNER_RP,
+        reason: `15m ORB Bear Trap reclaim > ORB Low ₹${round2(oLo)} (Daily EMA5 support, breadth ${abVwapPct.toFixed(0)}%)`,
       };
     }
-    if (stD === -1 && abVwapPct <= 52 && b.c < b.o && b.c < vw && (e200 == null || b.c < e200) && (de5 == null || b.c <= de5 * 1.005) && (rsi == null || (rsi <= 50 && rsi >= 26))) {
+    if (bullTrap) {
       return {
         want: 'SELL',
-        reason: `SuperTrend(10,3.5) bear flip < ₹${round2(stVal)}, VWAP & EMA200 (Daily EMA5 aligned, RSI ${round2(rsi) ?? '—'})`,
+        riskProfile: TREND_RUNNER_RP,
+        reason: `15m ORB Bull Trap rejection < ORB High ₹${round2(oHi)} (Daily EMA5 cap, breadth ${abVwapPct.toFixed(0)}%)`,
       };
     }
     return null;
   },
 
   ema_macd_cross(ctx) {
-    const { b, sameDay, vw, e200, de5, rsi, atr, ind, i, abVwapPct } = ctx;
-    const mh = ind.macdHist[i];
-    const pMh = ind.macdHist[i - 1];
-    if (!sameDay || b.istTime < '09:30' || b.istTime > '14:15' || (b.istTime >= '11:30' && b.istTime < '12:30') || vw == null || mh == null || pMh == null) {
-      return null;
-    }
-    if (pMh <= 0 && mh > 0 && abVwapPct >= 52 && b.c > vw && (b.c - vw) <= 1.6 * atr && (e200 == null || b.c > e200) && (de5 == null || b.c > de5) && isBullCandle(b) && (rsi == null || (rsi >= 48 && rsi <= 68))) {
-      return {
-        want: 'BUY',
-        reason: `MACD Signal Cross > 0 near VWAP ₹${round2(vw)}, > EMA200 & Daily EMA5 (Hist +${mh.toFixed(2)}, RSI ${round2(rsi) ?? '—'})`,
-      };
-    }
-    if (pMh >= 0 && mh < 0 && abVwapPct <= 48 && b.c < vw && (vw - b.c) <= 1.6 * atr && (e200 == null || b.c < e200) && (de5 == null || b.c < de5) && isBearCandle(b) && (rsi == null || (rsi <= 52 && rsi >= 32))) {
-      return {
-        want: 'SELL',
-        reason: `MACD Signal Cross < 0 near VWAP ₹${round2(vw)}, < EMA200 & Daily EMA5 (Hist ${mh.toFixed(2)}, RSI ${round2(rsi) ?? '—'})`,
-      };
-    }
-    return null;
-  },
-
-  opening_drive_30m(ctx) {
-    const { b, p, sameDay, vw, e9, e21, de5, stD, cprTc, cprBc, cprW } = ctx;
-    if (!sameDay || b.istTime < '09:25' || b.istTime > '13:30' || vw == null || cprTc == null || cprBc == null || cprW == null || cprW > 0.65) return null;
-    if (b.c > cprTc && p.c <= cprTc && b.c > vw && (de5 == null || b.c > de5) && stD === 1 && (e9 == null || e21 == null || e9 > e21) && isBullCandle(b)) {
-      return {
-        want: 'BUY',
-        reason: `CPR Breakout > TC ₹${round2(cprTc)} (width ${cprW.toFixed(2)}%) above VWAP, Daily EMA5 & SuperTrend`,
-      };
-    }
-    if (b.c < cprBc && p.c >= cprBc && b.c < vw && (de5 == null || b.c < de5) && stD === -1 && (e9 == null || e21 == null || e9 < e21) && isBearCandle(b)) {
-      return {
-        want: 'SELL',
-        reason: `CPR Breakdown < BC ₹${round2(cprBc)} (width ${cprW.toFixed(2)}%) below VWAP, Daily EMA5 & SuperTrend`,
-      };
-    }
-    return null;
-  },
-
-  orb_15m(ctx) {
-    const { b, p, sameDay, barNo, vw, e9, e21, e200, rsi, adx, atr, slotRvol, hasSlotRvolHist, volRatio, oHi, oLo } = ctx;
-    if (!sameDay || barNo < 3 || b.istTime < '09:30' || b.istTime >= '11:15' || oHi == null || oLo == null || vw == null || e9 == null || e21 == null) return null;
-    const orbRng = oHi - oLo;
-    const validRange = orbRng >= 0.4 * atr && orbRng <= 6.0 * atr;
-    const effRvol = hasSlotRvolHist ? slotRvol : volRatio;
-    const trendOk = validRange && (adx == null || adx >= 17) && effRvol >= 1.1;
-    const buf = 0.08 * atr;
-    if (trendOk && b.c > oHi + buf && p.c <= oHi + buf && b.c > vw && e9 > e21 && (e200 == null || b.c > e200) && isBullCandle(b) && (rsi == null || (rsi >= 52 && rsi <= 76))) {
-      return {
-        want: 'BUY',
-        reason: `15m ORB High Breakout > ₹${round2(oHi)} above VWAP & EMA200 (${effRvol.toFixed(1)}x RVOL, ADX ${round2(adx) ?? '—'})`,
-      };
-    }
-    if (trendOk && b.c < oLo - buf && p.c >= oLo - buf && b.c < vw && e9 < e21 && (e200 == null || b.c < e200) && isBearCandle(b) && (rsi == null || (rsi <= 48 && rsi >= 24))) {
-      return {
-        want: 'SELL',
-        reason: `15m ORB Low Breakdown < ₹${round2(oLo)} below VWAP & EMA200 (${effRvol.toFixed(1)}x RVOL, ADX ${round2(adx) ?? '—'})`,
-      };
-    }
-    return null;
+    return evalMacdTight(ctx, '');
   },
 
   bb_rsi_reversion(ctx) {
@@ -419,20 +466,18 @@ const STRATEGY_EVALUATORS = {
     if (!regimeOk) return null;
     const stretchedLo = (b.l <= lo + 0.3 * atr || (pLo != null && p.l <= pLo + 0.3 * atr)) && (vwapSd == null || b.c <= vw - 1.25 * vwapSd) && (pdl == null || b.c >= pdl * 0.996);
     const stretchedHi = (b.h >= up - 0.3 * atr || (pUp != null && p.h >= pUp - 0.3 * atr)) && (vwapSd == null || b.c >= vw + 1.25 * vwapSd) && (pdh == null || b.c <= pdh * 1.004);
-    if (stretchedLo && pRsi < 32 && rsi >= 32 && isBullCandle(b)) {
+    if (stretchedLo && pRsi < 32 && rsi >= 32 && isBullCandle(b, 0.52)) {
       return {
         want: 'BUY',
+        riskProfile: RANGE_REV_RP,
         reason: `Range-Regime RSI(${round2(pRsi)}→${round2(rsi)}) bounce off Lower BB & −1.25σ VWAP (ADX ${round2(adx) ?? '—'})`,
-        customSl: b.c - Math.max(4.5 * atr, b.c * 0.0085),
-        customTgt: Math.max(vw, b.c + Math.max(5.2 * atr, b.c * 0.010)),
       };
     }
-    if (stretchedHi && pRsi > 68 && rsi <= 68 && isBearCandle(b)) {
+    if (stretchedHi && pRsi > 68 && rsi <= 68 && isBearCandle(b, 0.52)) {
       return {
         want: 'SELL',
+        riskProfile: RANGE_REV_RP,
         reason: `Range-Regime RSI(${round2(pRsi)}→${round2(rsi)}) fade off Upper BB & +1.25σ VWAP (ADX ${round2(adx) ?? '—'})`,
-        customSl: b.c + Math.max(4.5 * atr, b.c * 0.0085),
-        customTgt: Math.min(vw, b.c - Math.max(5.2 * atr, b.c * 0.010)),
       };
     }
     return null;
@@ -440,7 +485,7 @@ const STRATEGY_EVALUATORS = {
 };
 
 /**
- * Evaluate one of the 8 intraday v4 strategies across the retained multi-day 5-min candle series.
+ * Evaluate one of the 10 intraday v5 strategies across the retained multi-day 5-min candle series.
  *
  * Strictly causal execution contract (zero look-ahead bias):
  * - Entries occur on bar `i` close within the strategy's active IST window using strictly causal
@@ -525,6 +570,7 @@ export function evaluateIntradayStrategy(
 
     // 1. Strictly causal bar-by-bar risk & exit execution on active position
     if (pos) {
+      const posRp = pos.riskProfile || rp;
       const isBuy = pos.side === 'BUY';
       const activeSl = pos.trailSl != null
         ? (isBuy ? Math.max(pos.stopLoss, pos.trailSl) : Math.min(pos.stopLoss, pos.trailSl))
@@ -541,11 +587,11 @@ export function evaluateIntradayStrategy(
         closeOpenPos(pos.target, b, i, 'TARGET');
       } else if (b.istTime >= MIS_SQUARE_OFF_HHMM) {
         closeOpenPos(b.c, b, i, 'CLOSED');
-      } else if (rp.trailActAtr != null) {
+      } else if (posRp.trailActAtr != null) {
         const rawBarAtr = ind.atr14[i] ?? ind.atr10[i];
         const barAtr = rawBarAtr != null && rawBarAtr > 0 ? rawBarAtr : Math.max(b.c * 0.004, 0.05);
-        const actDist = Math.max(rp.trailActAtr * pos.entryAtr, pos.price * 0.0055);
-        const trailDist = Math.max(rp.trailDistAtr * barAtr, pos.price * 0.0035);
+        const actDist = Math.max(posRp.trailActAtr * pos.entryAtr, pos.price * 0.0055);
+        const trailDist = Math.max(posRp.trailDistAtr * barAtr, pos.price * 0.0035);
         if (isBuy) {
           if (b.h > pos.peak) pos.peak = b.h;
           if (pos.peak - pos.price >= actDist) {
@@ -570,9 +616,9 @@ export function evaluateIntradayStrategy(
       }
     }
 
-    // Avoid opening-bell auction noise (< 09:25 IST), late-session square-off chop (>= 14:45 IST),
+    // Avoid opening-bell 09:15 auction noise (< 09:20 IST), late-session square-off chop (>= 14:45 IST),
     // and over-trading beyond strategy's per-session signal cap.
-    if (b.istTime < '09:25' || b.istTime >= '14:45') continue;
+    if (b.istTime < '09:20' || b.istTime >= '14:45') continue;
     if (daySignalCount >= rp.maxPerDay) continue;
 
     const vw = ind.vwap[i];
@@ -604,28 +650,36 @@ export function evaluateIntradayStrategy(
     const stD = ind.stDir[i];
     const pStD = ind.stDir[i - 1];
     const stVal = ind.stLine[i];
+    const adrUsed = ind.adrUsed && Number.isFinite(ind.adrUsed[i]) ? ind.adrUsed[i] : 0.5;
+    const bar15Trend = ind.bar15Trend ? (ind.bar15Trend[i] || 0) : 0;
+    const bbSqueeze = ind.bbSqueeze ? Boolean(ind.bbSqueeze[i]) : false;
+    const pBbSqueeze = sameDay && ind.bbSqueeze ? Boolean(ind.bbSqueeze[i - 1]) : false;
     const brRec = marketBreadthByTs && typeof marketBreadthByTs.get === 'function' ? marketBreadthByTs.get(b.ts) : null;
     const abVwapPct = brRec && Number.isFinite(brRec.aboveVwapPct) ? brRec.aboveVwapPct : 50;
+    const niftyGapPct = brRec && Number.isFinite(brRec.niftyGapPct) ? brRec.niftyGapPct : 0;
+    const nifty15mMomPct = brRec && Number.isFinite(brRec.nifty15mMomPct) ? brRec.nifty15mMomPct : 0;
 
     const evalHit = evalRule
       ? evalRule({
           b, p, sameDay, barNo, vw, pVw, vwapSd, e9, e21, e50, e200, de5,
           cprTc, cprBc, cprW, rsi, pRsi, adx, atr, volRatio, slotRvol, hasSlotRvolHist,
-          pdh, pdl, pdc, dOp, oHi, oLo, stD, pStD, stVal, abVwapPct, ind, i,
+          pdh, pdl, pdc, dOp, oHi, oLo, stD, pStD, stVal, adrUsed, bar15Trend, bbSqueeze, pBbSqueeze,
+          abVwapPct, niftyGapPct, nifty15mMomPct, ind, i,
         })
       : null;
     const want = evalHit?.want || null;
     const reason = evalHit?.reason || '';
     const customSl = evalHit?.customSl ?? null;
     const customTgt = evalHit?.customTgt ?? null;
+    const activeRp = evalHit?.riskProfile || rp;
 
     if (want && pos?.side !== want) {
       const isReversal = Boolean(pos && pos.side !== want);
-      if (isReversal && (!rp.allowReversal || (i - pos.idx) < MIN_REVERSAL_COOLDOWN_BARS)) continue;
+      if (isReversal && (!activeRp.allowReversal || (i - pos.idx) < MIN_REVERSAL_COOLDOWN_BARS)) continue;
       if (isReversal) {
         closeOpenPos(b.c, b, i, 'REVERSED');
       }
-      const { stopLoss, target } = buildLevels(want, b.c, atr, customSl, customTgt, rp);
+      const { stopLoss, target } = buildLevels(want, b.c, atr, customSl, customTgt, activeRp);
       const sigObj = {
         idx: i,
         ts: b.ts,
@@ -661,6 +715,7 @@ export function evaluateIntradayStrategy(
         trailActive: false,
         peak: b.c,
         entryAtr: atr,
+        riskProfile: activeRp,
         idx: i,
         ts: b.ts,
         istDate: b.istDate,
