@@ -1,10 +1,10 @@
 import * as store from '../../db.mjs';
 import { DEFAULT_INTRADAY_STRATEGY_ID, INTRADAY_MAX_DAYS, resolveIntradayStrategy } from '../../src/utils/intradayStrategies.js';
+import { isNsePreMarketOrOpen } from '../../src/utils/marketClock.js';
 import { checkRateLimit, isAdminSession, readBody, sanitizeSym } from '../security.mjs';
 import { isPlainObject, sendJson } from '../utils/http.mjs';
 import {
   buildIntradayWorkspacePayload,
-  isNseIntradayLiveNow,
   pullNifty50IntradayCandles,
 } from '../utils/intradayFetcher.mjs';
 import { isKiteSessionActive } from '../utils/kiteConnect.mjs';
@@ -24,7 +24,7 @@ export async function handleIntradayRoutes(req, res, url, { session, sub }) {
     if (meta.stockCount < 40 || (meta.retainedDays?.length || 0) < Math.min(10, INTRADAY_MAX_DAYS)) {
       await pullNifty50IntradayCandles({ triggerSource: 'auto_init', force: false }).catch(() => null);
     }
-    if (isKiteSessionActive() && isNseIntradayLiveNow()) {
+    if (isKiteSessionActive() && isNsePreMarketOrOpen()) {
       setKiteIntradayBackgroundHold(true);
     }
     const payload = buildIntradayWorkspacePayload(sub, { strategyId, sym });

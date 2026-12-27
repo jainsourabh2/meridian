@@ -28,10 +28,10 @@ export const DATA_SOURCES_LIST = [
     category: 'Indian Live Prices (WebSocket & REST)',
     market: 'IN',
     filterGroup: 'IN',
-    cadence: 'Real-time tick stream (opt-in WS: Live) + manual / interval refresh',
+    cadence: 'Auto-on at 09:00 IST NSE pre-market (WS: Live through 15:35 IST) + manual toggle / interval refresh',
     primary: 'Zerodha Kite Connect Ticker WebSocket (wss://ws.kite.trade over local SSE) & REST /quote/ohlc when daily session is active',
     fallback: 'TickerTape live screener API (api.tickertape.in), Official NSE Daily CM Bhavcopy, & Yahoo Finance /v7/finance/quote (.NS / .BO)',
-    detail: 'Opt-in binary WebSocket decoder (WS: Off by default to respect Auto: Off) streams live NSE/BSE ticks into Portfolio, Watchlist, Overview, Stock Drawer, and the active Intraday 5m candle without spawning interim bars, and stops automatically if the Kite session ends.',
+    detail: 'Zero-dependency binary WebSocket decoder automatically connects at 09:00 IST when NSE pre-market begins (through 15:35 IST close buffer, staying WS: Off after hours unless manually enabled) to stream live NSE/BSE ticks into Portfolio, Watchlist, Overview, Stock Drawer, and the active Intraday 5m candle without spawning interim bars, and stops automatically if the Kite session ends.',
   },
   {
     id: 'in_intraday',
@@ -204,7 +204,7 @@ export const METHODOLOGY_NOTES = [
   },
   {
     title: 'Intraday 5-Minute Candle & Live Refresh Hygiene',
-    body: 'During NSE trading hours (09:15–15:25 IST), 2-minute refreshes and optional Kite WebSocket ticks update only the single active 5-minute bar bucket in-place (ts % 300 === 0) so interim partial candles never appear on the chart. History is strictly pruned to the latest 3 IST trading days, all 8 strategies evaluate causally bar-by-bar without look-ahead bias, Target-Met trade-book closures are highlighted automatically, and prior-day trade-book rows purge at 08:30 IST.',
+    body: 'Kite WebSocket auto-connects at 09:00 IST when NSE pre-market begins (through 15:35 IST). During regular NSE trading hours (09:15–15:25 IST), real-time WebSocket ticks and 15-minute REST reconciliation (or 2-minute fallback pulls) update only the single active 5-minute bar bucket in-place (ts % 300 === 0) so interim partial candles never appear on the chart. History retains 15 IST trading days (~1,125 bars/stock), all 8 v4 strategies evaluate causally bar-by-bar without look-ahead bias, Target-Met trade-book closures are highlighted automatically, and prior-day trade-book rows purge at 08:30 IST.',
   },
   {
     title: 'Honest Scope & Analytics Disclaimer',

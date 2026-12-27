@@ -12,7 +12,7 @@ It runs entirely on your local machine (`http://127.0.0.1:5179`) with a React 19
 
 ### Portfolio & Official Broker Ingestion (Read-Only)
 - **Dual-Market Holdings:** Unified INR/USD valuation across Indian (NSE/BSE) and US (NASDAQ/NYSE) equities with strict market isolation for colliding tickers (e.g., NSE `HAL` vs NYSE `HAL`).
-- **Official Zerodha Kite Connect v3 + Binary WebSocket:** Official NSE/BSE live quotes, holdings sync, 5-minute intraday & 1-year daily OHLCV history, plus an opt-in binary WebSocket live-price ticker (`wss://ws.kite.trade`) multiplexed to the browser via SSE (`WS: Off` / `WS: Live`, respecting `Auto: Off`).
+- **Official Zerodha Kite Connect v3 + Binary WebSocket:** Official NSE/BSE live quotes, holdings sync, 5-minute intraday & 1-year daily OHLCV history, plus a binary WebSocket live-price ticker (`wss://ws.kite.trade`) multiplexed to the browser via SSE that **auto-enables when NSE pre-market begins at 09:00 IST** through 15:35 IST (respecting manual toggles and staying `WS: Off` off-hours).
 - **Multi-Broker Support:** 8 broker connectors across Kite Connect v3, hosted MCP servers (Zerodha, INDmoney, Groww, Upstox, Dhan), local MCP (Angel One, ICICI Direct), and generic CSV imports. Read-only posture — Meridian never places broker orders.
 - **Overview Command Center:** Portfolio KPIs, Global Cues pre-open strip, proportional treemap heatmap, smart cash-deployment allocator, and 4-group Quick Launch hub.
 
@@ -149,7 +149,7 @@ Shared concurrently between Node (`node:sqlite`) and Python (`sqlite3`) in **SQL
 | :--- | :---: | :--- |
 | **Identity & Auth** | 3 | `users`, `user_brokers`, `user_state` |
 | **Portfolio & Watchlist** | 5 | `user_portfolios`, `holdings`, `broker_holdings`, `user_charts` (market-tagged), `watchlist_items` (dual PK `(sub, sym, market)`) |
-| **Canonical, Indices, Intraday & Meta** | 15 | `market_instruments`, `intraday_candles` (<= 3 IST days), `intraday_trade_book`, `index_benchmarks`, `index_stocks`, `index_charts`, `us_index_stocks`, `us_index_charts`, `global_market_snapshots`, `instruments` (18,325+), `ipos`, `corporate_actions`, `enrichment_cache`, `meta`, `api_metrics` |
+| **Canonical, Indices, Intraday & Meta** | 15 | `market_instruments`, `intraday_candles` (<= 15 IST days), `intraday_trade_book`, `index_benchmarks`, `index_stocks`, `index_charts`, `us_index_stocks`, `us_index_charts`, `global_market_snapshots`, `instruments` (18,325+), `ipos`, `corporate_actions`, `enrichment_cache`, `meta`, `api_metrics` |
 | **Analytics, Alerts & Risk** | 6 | `portfolio_snapshots`, `user_alerts`, `trailing_stops` (dual UNIQUE), `rebalance_targets`, `saved_views`, `tax_lots` |
 | **Research, Labs & Wealth Ledger** | 14 | `trade_journal`, `filing_notes`, `conviction_checklists`, `earnings_notes`, `other_assets` (AMFI/FD), `closed_trades`, `cashflows`, `financial_goals`, `sips`, `family_members`, `news_items`, `insider_deals`, `paper_portfolios`, `paper_trades` |
 | **Sharing, Channels & Automation** | 3 | `notification_channels` (`enc:v2:` encrypted), `shared_snapshots`, `user_schedules` |
@@ -246,7 +246,7 @@ When the server is running, `server/utils/scheduler.mjs` runs lightweight in-pro
 | `08:00` | Daily | USD/INR FX rate sync & atomic US portfolio revaluation |
 | `08:15` | Mon–Fri | Global Cues pre-open fetch (23 global + 3 Indian feeds) & morning alert dispatch |
 | `08:30` | Daily | Automatic Intraday Trade Book morning purge |
-| `09:15–15:35` | Mon–Fri (realtime) | Kite WebSocket Nifty 50 5m bar aggregation + 15m REST reconciliation (2m REST fallback when Kite is off) |
+| `09:00–15:35` | Mon–Fri (NSE trading days) | Auto-enable Kite WebSocket at NSE pre-market start (`09:00 IST`), real-time 5m bar aggregation (`09:15–15:25`), 15m REST reconcile (2m fallback when Kite is off), and 5m closing-bell flush |
 | `19:30` | Mon–Fri | India EOD indicator refresh, 7-Gate audit & India post-close summary |
 
 ---

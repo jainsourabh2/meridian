@@ -13,6 +13,7 @@ import {
   getIntradayWsEngineStats,
   ingestKiteTickBatch,
 } from './intradayWsEngine.mjs';
+import { isNsePreMarketOrOpen } from '../../src/utils/marketClock.js';
 
 const KITE_WS_ENDPOINT = 'wss://ws.kite.trade';
 const MAX_SUBSCRIBED_TOKENS = 2500; // Kite limit is 3000 per WS connection
@@ -157,6 +158,9 @@ onKiteSessionActivated((newToken) => {
     pendingTicks = Object.create(null);
     pendingTickSeqs = Object.create(null);
     try { old.close(1000, 'reauthenticated'); } catch {}
+  }
+  if (isNsePreMarketOrOpen()) {
+    intradayBgHold = true;
   }
   if (clients.size > 0 || intradayBgHold) {
     ensureKiteTickerConnected();
@@ -626,8 +630,8 @@ function removeClient(client) {
 }
 
 /**
- * Enable/disable server-side background Kite WebSocket feed for Nifty 50 5-minute intraday
- * candle aggregation during live NSE market hours (09:15–15:35 IST).
+ * Enable/disable server-side background Kite WebSocket feed for Nifty 50 realtime ticks &
+ * 5-minute intraday candle aggregation from NSE pre-market open through close (09:00–15:35 IST).
  */
 export function setKiteIntradayBackgroundHold(active) {
   const next = Boolean(active) && isKiteSessionActive();
@@ -648,6 +652,14 @@ export function setKiteIntradayBackgroundHold(active) {
     }
   }
   return intradayBgHold;
+}
+
+/**
+ * Automatically keep the server Kite WebSocket connected from NSE pre-market start (09:00 IST)
+ * through closing-bell flush (15:35 IST) whenever a Kite Connect daily session is active.
+ */
+export function syncKitePreMarketAutoHold(now = new Date()) {
+  return setKiteIntradayBackgroundHold(isNsePreMarketOrOpen(now) && isKiteSessionActive());
 }
 
 export function isKiteIntradayWsStreaming() {

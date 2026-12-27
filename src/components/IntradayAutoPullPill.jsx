@@ -17,6 +17,8 @@ function fmtCountdown(sec) {
 const IntradayAutoPullPill = memo(function IntradayAutoPullPill({
   autoPull,
   isNseOpen,
+  isNsePreOpen = false,
+  kiteSessionActive = false,
   wsLive = false,
   wsConnecting = false,
   intervalMs = INTRADAY_PULL_INTERVAL_MS,
@@ -73,18 +75,22 @@ const IntradayAutoPullPill = memo(function IntradayAutoPullPill({
     ? 'live'
     : !autoPull
     ? 'paused'
-    : isNseOpen
+    : isNseOpen || isNsePreOpen
     ? 'live'
     : 'idle';
 
   const livePillText = wsLive
-    ? (isNseOpen ? 'WS Live · Realtime 5m' : 'WS Connected · Ready for NSE Open')
+    ? (isNseOpen ? 'WS Live · Realtime 5m' : isNsePreOpen ? 'WS Live · Pre-Market (09:00–09:15)' : 'WS Connected · Ready for NSE Open')
     : wsConnecting
     ? 'WS Connecting...'
     : !autoPull
     ? 'Auto-Pull Paused'
     : isNseOpen
     ? `Auto 2m · ${fmtCountdown(countdownSec)}`
+    : isNsePreOpen
+    ? 'Pre-Market · Opens 09:15 IST'
+    : kiteSessionActive
+    ? 'NSE Closed · WS Auto 09:00 IST'
     : 'NSE Closed · 15D Ready';
 
   return (

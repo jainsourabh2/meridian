@@ -32,7 +32,6 @@ export default function IntradayTab({
   liveStreamStatus = null,
   liveTicks = null,
   onToggleLiveStream = null,
-  onEnableLiveStream = null,
 }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -50,12 +49,12 @@ export default function IntradayTab({
   const [scannerSort, setScannerSort] = useState('SIGNAL');
 
   const isNseOpen = marketStatus?.state === 'open';
+  const isNsePreOpen = marketStatus?.state === 'preopen';
   const wsLive = Boolean(liveStreamEnabled && liveStreamStatus?.state === 'connected');
   const wsConnecting = Boolean(liveStreamEnabled && liveStreamStatus?.state === 'connecting');
   const busy = refreshing || syncingAll || clearing;
 
   const mountedRef = useMountedRef();
-  const autoEnabledWsRef = useRef(false);
   const refreshingRef = useRef(false);
   const clearingRef = useRef(false);
   const navSeqRef = useRef(0);
@@ -115,16 +114,6 @@ export default function IntradayTab({
     loadWorkspace(selectedSymRef.current, strategyIdRef.current, true);
     return () => { navSeqRef.current += 1; };
   }, [loadWorkspace]);
-
-  // Automatically connect realtime Kite WebSocket when entering the Intraday Desk with an active Kite session
-  // (once per visit so manually toggling WS: Off is strictly respected).
-  useEffect(() => {
-    if (!kiteSessionActive || !onEnableLiveStream) return;
-    if (liveStreamEnabled || autoEnabledWsRef.current) return;
-    if (liveStreamStatus?.state === 'error') return;
-    autoEnabledWsRef.current = true;
-    onEnableLiveStream();
-  }, [kiteSessionActive, liveStreamEnabled, liveStreamStatus?.state, onEnableLiveStream]);
 
   const triggerPull = useCallback(async ({ mode = 'manual', force = false, syncAllStrategies = false } = {}) => {
     if (refreshingRef.current || clearingRef.current) return;
@@ -360,6 +349,8 @@ export default function IntradayTab({
             <IntradayAutoPullPill
               autoPull={autoPull}
               isNseOpen={isNseOpen}
+              isNsePreOpen={isNsePreOpen}
+              kiteSessionActive={kiteSessionActive}
               wsLive={wsLive}
               wsConnecting={wsConnecting}
               intervalMs={INTRADAY_PULL_INTERVAL_MS}
@@ -389,7 +380,7 @@ export default function IntradayTab({
                   ? `Kite WebSocket ${liveStreamStatus?.state === 'connected' ? 'streaming live NSE ticks into active 5m bar' : 'connecting...'} — click to stop`
                   : liveStreamStatus?.state === 'error'
                   ? `${liveStreamStatus.error || 'Live stream disconnected'} — click to reconnect`
-                  : 'Stream real-time NSE ticks into Nifty 50 scanner & active 5m candle via Kite WebSocket'
+                  : 'Auto-connects at 09:00 IST when NSE pre-market begins — click to connect now'
               }
             >
               {liveStreamEnabled ? (

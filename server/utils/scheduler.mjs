@@ -7,8 +7,7 @@ import { refreshGlobalMarketCues } from './globalCuesFetcher.mjs';
 import { DAILY_FX_UPDATE_HHMM, refreshUsdInrRate } from './fxRateSync.mjs';
 import { getIndicatorEodSchedule, isIndicatorSyncRunning, runIndicatorSync } from './indicatorSync.mjs';
 import { isIntradayPullDue, pullNifty50IntradayCandles } from './intradayFetcher.mjs';
-import { isKiteSessionActive } from './kiteConnect.mjs';
-import { setKiteIntradayBackgroundHold } from './kiteTicker.mjs';
+import { syncKitePreMarketAutoHold } from './kiteTicker.mjs';
 import { checkRateLimit } from '../security.mjs';
 import { PREOPEN_UPDATE_HHMM, computeIndiaOpeningImpact } from '../../src/utils/globalCuesModel.js';
 import { isTradingDayIso } from '../../src/utils/marketClock.js';
@@ -394,10 +393,10 @@ async function tickGlobalTasks() {
       console.error('[scheduler:intraday:purge]', err?.message || err);
     }
 
-    // Realtime Kite WebSocket intraday 5-minute feed during live NSE hours (09:15–15:35 IST),
-    // with automatic 15m REST reconciliation (or 2m REST fallback when Kite session is inactive).
+    // Auto-start Kite WebSocket when NSE pre-market begins (09:00 IST) through 15:35 IST closing-bell flush,
+    // and run 15m REST reconciliation (or 2m REST fallback when Kite session is inactive) during 09:15–15:35 IST.
+    syncKitePreMarketAutoHold();
     const nseIntradayLive = isNseTradingDay && hhmm >= '09:15' && hhmm <= '15:35';
-    setKiteIntradayBackgroundHold(nseIntradayLive && isKiteSessionActive());
     if (nseIntradayLive && isIntradayPullDue()) {
       pullNifty50IntradayCandles({ triggerSource: 'scheduled_2m', force: false })
         .catch((err) => console.error('[scheduler:intraday:pull]', err?.message || err));

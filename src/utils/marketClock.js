@@ -46,6 +46,10 @@ const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 const PREOPEN_MIN = 9 * 60;      // 09:00 IST
 const OPEN_MIN = 9 * 60 + 15;    // 09:15 IST
 const CLOSE_MIN = 15 * 60 + 30;  // 15:30 IST
+const WS_CLOSE_BUFFER_MIN = 15 * 60 + 35; // 15:35 IST (5m post-close buffer for closing-bell ticks & final 5m bar flush)
+
+export const NSE_PREOPEN_HHMM = '09:00';
+export const NSE_WS_END_HHMM = '15:35';
 
 const DAYS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const DAYS_LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -73,6 +77,16 @@ export function isTradingDayIso(isoDate, weekday) {
   const h = Object.hasOwn(HOLIDAY_MAP, isoDate) ? HOLIDAY_MAP[isoDate] : null;
   if (h) return { ok: false, reason: h.name };
   return { ok: true, reason: '' };
+}
+
+/**
+ * True when NSE pre-market or regular session is active for automatic live Kite WebSocket streaming:
+ * 09:00 IST (pre-open call auction start) through 15:35 IST (5m closing-bell flush buffer) on NSE trading days.
+ */
+export function isNsePreMarketOrOpen(now = new Date()) {
+  const p = getIstParts(now);
+  if (!isTradingDayIso(p.isoDate, p.weekday).ok) return false;
+  return p.mins >= PREOPEN_MIN && p.mins <= WS_CLOSE_BUFFER_MIN;
 }
 
 export function fmtCountdown(totalMins) {
@@ -124,11 +138,13 @@ export function daysBetweenIso(fromIso, toIso) {
 export function getMarketStatus(now = new Date()) {
   const p = getIstParts(now);
   const todayCheck = isTradingDayIso(p.isoDate, p.weekday);
+  const wsAutoWindow = Boolean(todayCheck.ok && p.mins >= PREOPEN_MIN && p.mins <= WS_CLOSE_BUFFER_MIN);
 
   if (todayCheck.ok && p.mins >= OPEN_MIN && p.mins < CLOSE_MIN) {
     const minsLeft = CLOSE_MIN - p.mins;
     return {
       state: 'open',
+      wsAutoWindow,
       label: 'Market open',
       shortLabel: 'IN open',
       shortDetail: `Closes 3:30 PM (${fmtCountdown(minsLeft)})`,
@@ -144,6 +160,7 @@ export function getMarketStatus(now = new Date()) {
     const minsLeft = OPEN_MIN - p.mins;
     return {
       state: 'preopen',
+      wsAutoWindow,
       label: 'Pre-open',
       shortLabel: 'IN pre-open',
       shortDetail: `Opens 9:15 AM (${fmtCountdown(minsLeft)})`,
@@ -187,6 +204,7 @@ export function getMarketStatus(now = new Date()) {
         : 'After market close';
       return {
         state: 'closed',
+        wsAutoWindow,
         label: 'Market closed',
         shortLabel: 'IN closed',
         shortDetail: `Opens ${targetDateLabel} 9:15 AM (${fmtCountdown(minsUntil)})`,
@@ -202,6 +220,7 @@ export function getMarketStatus(now = new Date()) {
 
   return {
     state: 'closed',
+    wsAutoWindow,
     label: 'Market closed',
     shortLabel: 'IN closed',
     shortDetail: '09:15 AM – 03:30 PM IST',

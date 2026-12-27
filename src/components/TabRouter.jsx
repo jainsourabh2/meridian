@@ -101,7 +101,6 @@ function TabRouter({
   liveStreamStatus = null,
   liveTicks = null,
   onToggleLiveStream = null,
-  onEnableLiveStream = null,
   onOpenDataSources = null,
   showToast,
 }) {
@@ -395,7 +394,6 @@ function TabRouter({
             liveStreamStatus={liveStreamStatus}
             liveTicks={liveTicks}
             onToggleLiveStream={onToggleLiveStream}
-            onEnableLiveStream={onEnableLiveStream}
           />
         )}
 

@@ -19,7 +19,7 @@ import {
 import { classifyCapAndStyle, computeXirr, parseMcapCr } from '../src/utils/xirr.js';
 import { buildPositionedGuides, computeChartGeometry, computeFibonacci } from '../src/utils/chartMath.js';
 import { detectChartPatterns, downsampleCloses } from '../src/utils/chartPatterns.js';
-import { daysBetweenIso, fmtCountdown, formatIsoDate, getMarketStatus, getUsMarketStatus } from '../src/utils/marketClock.js';
+import { daysBetweenIso, fmtCountdown, formatIsoDate, getMarketStatus, getUsMarketStatus, isNsePreMarketOrOpen } from '../src/utils/marketClock.js';
 import { buildScopedPortfolio, getHoldingMarket } from '../src/utils/portfolioScope.js';
 import {
   buildFdMaturityLadder,
@@ -244,9 +244,47 @@ describe('marketClock.js', () => {
   it('returns valid India and US market statuses and helper calculations', () => {
     const sun = new Date('2026-12-20T06:00:00Z'); // Sunday
     assert.equal(getMarketStatus(sun).state, 'closed');
+    assert.equal(getMarketStatus(sun).wsAutoWindow, false);
+    assert.equal(isNsePreMarketOrOpen(sun), false);
     assert.equal(getUsMarketStatus(sun).state, 'closed');
-    const monIn = new Date('2026-12-21T05:30:00Z'); // Monday 11:00 IST
+
+    // NSE pre-market auto-WS window boundaries on trading day Mon 2026-12-21 (IST = UTC+05:30)
+    const beforePre = new Date('2026-12-21T03:29:00Z'); // 08:59 IST
+    const atPreStart = new Date('2026-12-21T03:30:00Z'); // 09:00 IST (pre-market begins!)
+    const preMid = new Date('2026-12-21T03:44:00Z'); // 09:14 IST
+    const monIn = new Date('2026-12-21T05:30:00Z'); // 11:00 IST
+    const atClose = new Date('2026-12-21T10:00:00Z'); // 15:30 IST (closing-bell grace)
+    const closeGraceEnd = new Date('2026-12-21T10:05:00Z'); // 15:35 IST
+    const afterCloseGrace = new Date('2026-12-21T10:06:00Z'); // 15:36 IST
+    const xmasHoliday = new Date('2026-12-25T03:35:00Z'); // 09:05 IST on Christmas (NSE holiday)
+
+    assert.equal(getMarketStatus(beforePre).state, 'closed');
+    assert.equal(getMarketStatus(beforePre).wsAutoWindow, false);
+    assert.equal(isNsePreMarketOrOpen(beforePre), false);
+
+    assert.equal(getMarketStatus(atPreStart).state, 'preopen');
+    assert.equal(getMarketStatus(atPreStart).wsAutoWindow, true);
+    assert.equal(isNsePreMarketOrOpen(atPreStart), true);
+
+    assert.equal(getMarketStatus(preMid).state, 'preopen');
+    assert.equal(getMarketStatus(preMid).wsAutoWindow, true);
+    assert.equal(isNsePreMarketOrOpen(preMid), true);
+
     assert.equal(getMarketStatus(monIn).state, 'open');
+    assert.equal(getMarketStatus(monIn).wsAutoWindow, true);
+    assert.equal(isNsePreMarketOrOpen(monIn), true);
+
+    assert.equal(getMarketStatus(atClose).state, 'closed');
+    assert.equal(getMarketStatus(atClose).wsAutoWindow, true);
+    assert.equal(isNsePreMarketOrOpen(atClose), true);
+    assert.equal(isNsePreMarketOrOpen(closeGraceEnd), true);
+
+    assert.equal(getMarketStatus(afterCloseGrace).wsAutoWindow, false);
+    assert.equal(isNsePreMarketOrOpen(afterCloseGrace), false);
+
+    assert.equal(getMarketStatus(xmasHoliday).state, 'closed');
+    assert.equal(getMarketStatus(xmasHoliday).wsAutoWindow, false);
+    assert.equal(isNsePreMarketOrOpen(xmasHoliday), false);
     assert.equal(daysBetweenIso('2026-01-01', '2026-01-11'), 10);
     assert.ok(Number.isNaN(daysBetweenIso(null, '2026-01-11')));
     assert.ok(fmtCountdown(95).includes('1h'));

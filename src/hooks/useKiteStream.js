@@ -11,11 +11,13 @@ const EMPTY_STREAM = {
 };
 
 /**
- * Opt-in real-time NSE/BSE live quote stream backed by Zerodha Kite Ticker WebSocket
+ * Real-time NSE/BSE live quote stream backed by Zerodha Kite Ticker WebSocket
  * multiplexed over Server-Sent Events (GET /api/kite/stream).
- * Defaults to OFF so Auto: Off preferences are strictly respected.
+ * Automatically turns ON when NSE pre-market begins (09:00 IST) through closing-bell flush
+ * (15:35 IST) whenever a Kite Connect daily session is active, while respecting manual
+ * user toggles (turning WS off manually stays off for the rest of the current IST session).
  */
-export function useKiteStream({ authenticated = false, sessionEpochRef = null, onToast } = {}) {
+export function useKiteStream({ authenticated = false, marketStatus = null, sessionEpochRef = null, onToast } = {}) {
   const [kiteSessionActive, setKiteSessionActive] = useState(false);
   const [liveEnabled, setLiveEnabled] = useState(false);
   const [streamStatus, setStreamStatus] = useState(EMPTY_STREAM);
@@ -23,14 +25,29 @@ export function useKiteStream({ authenticated = false, sessionEpochRef = null, o
   const esRef = useRef(null);
   const liveEnabledRef = useRef(false);
   liveEnabledRef.current = liveEnabled;
+  const streamStateRef = useRef(EMPTY_STREAM.state);
+  streamStateRef.current = streamStatus.state;
+  const manualOffDayRef = useRef('');
+  const autoActivatedRef = useRef(false);
+  const prevWsAutoWindowRef = useRef(null);
   const onToastRef = useRef(onToast);
   onToastRef.current = onToast;
   const statusSeqRef = useRef(0);
+  const wsAutoWindow = Boolean(
+    marketStatus?.wsAutoWindow ||
+    marketStatus?.state === 'preopen' ||
+    marketStatus?.state === 'open'
+  );
+  const marketDayIst = marketStatus?.istDate || '';
+  const marketState = marketStatus?.state || 'closed';
   const { mountedRef, authRef, getEpoch, makeTrackedController, releaseController } = useSessionAbort({
     authenticated,
     sessionEpochRef,
     onReset: () => {
       statusSeqRef.current += 1;
+      manualOffDayRef.current = '';
+      autoActivatedRef.current = false;
+      prevWsAutoWindowRef.current = null;
     },
   });
 
@@ -71,10 +88,50 @@ export function useKiteStream({ authenticated = false, sessionEpochRef = null, o
       setLiveEnabled(false);
       setLiveTicks({});
       setStreamStatus(EMPTY_STREAM);
+      manualOffDayRef.current = '';
+      autoActivatedRef.current = false;
+      prevWsAutoWindowRef.current = null;
       return;
     }
     refreshKiteStatus();
   }, [authenticated, refreshKiteStatus]);
+
+  // Automatically enable Kite WebSocket when NSE pre-market begins (09:00 IST) through 15:35 IST close buffer,
+  // and cleanly disconnect auto-started sessions after 15:35 IST so idle tabs re-arm for the next morning.
+  useEffect(() => {
+    if (!authenticated) return;
+    const prevWin = prevWsAutoWindowRef.current;
+    prevWsAutoWindowRef.current = wsAutoWindow;
+
+    if (wsAutoWindow) {
+      if (prevWin === false && !kiteSessionActive) {
+        // Tab stayed open across 09:00 IST pre-market start — re-check if Kite session was activated elsewhere
+        refreshKiteStatus();
+        return;
+      }
+      if (!kiteSessionActive) return;
+      if (liveEnabledRef.current) return;
+      if (manualOffDayRef.current && manualOffDayRef.current === marketDayIst) return;
+      if (streamStateRef.current === 'error' && prevWin !== false) return;
+      autoActivatedRef.current = true;
+      setLiveEnabled(true);
+      if (prevWin === false) {
+        onToastRef.current?.(
+          marketState === 'preopen'
+            ? 'NSE pre-market started (09:00 IST) — Kite WebSocket auto-connected.'
+            : 'NSE market live — Kite WebSocket auto-connected.'
+        );
+      }
+      return;
+    }
+
+    if (prevWin === true && liveEnabledRef.current && autoActivatedRef.current) {
+      autoActivatedRef.current = false;
+      setLiveEnabled(false);
+      setLiveTicks({});
+      setStreamStatus(EMPTY_STREAM);
+    }
+  }, [authenticated, kiteSessionActive, wsAutoWindow, marketDayIst, marketState, refreshKiteStatus]);
 
   useEffect(() => {
     if (!authenticated || !liveEnabled || !kiteSessionActive) {
@@ -183,13 +240,19 @@ export function useKiteStream({ authenticated = false, sessionEpochRef = null, o
       return;
     }
     if (liveEnabledRef.current) {
+      if (wsAutoWindow && marketDayIst) {
+        manualOffDayRef.current = marketDayIst;
+      }
+      autoActivatedRef.current = false;
       setLiveEnabled(false);
       setLiveTicks({});
       setStreamStatus(EMPTY_STREAM);
     } else {
+      manualOffDayRef.current = '';
+      autoActivatedRef.current = false;
       setLiveEnabled(true);
     }
-  }, [kiteSessionActive, onToast]);
+  }, [kiteSessionActive, wsAutoWindow, marketDayIst, onToast]);
 
   return {
     kiteSessionActive,
