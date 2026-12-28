@@ -3231,6 +3231,55 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
     const vwapEv = evaluateIntradayStrategy(crossDayBars, 'vwap_ema');
     const bad0915 = vwapEv.signals.find((s) => s.istDate === '2026-12-23' && s.istTime === '09:15');
     assert.equal(bad0915, undefined, 'Day 2 09:15 bar must not trigger cross-session entry against Day 1 EOD VWAP');
+
+    // f) MIS cost-clearance volatility floor (ATR% < 0.16%) skips ultra-quiet setups that cannot clear charges,
+    //    and Gap-Fill anti-knife guard skips fading >1.5% beyond Daily EMA5
+    const quietGapBars = [];
+    for (let b = 0; b < 25; b += 1) {
+      quietGapBars.push({ ts: d1t + b * 300, o: 1000, h: 1000.3, l: 999.7, c: 1000, v: 50000 });
+    }
+    quietGapBars.push({ ts: d2t + 0 * 300, o: 1006, h: 1006.3, l: 1005.7, c: 1006, v: 60000 });
+    quietGapBars.push({ ts: d2t + 1 * 300, o: 1006, h: 1006.3, l: 1005.7, c: 1006, v: 60000 });
+    quietGapBars.push({ ts: d2t + 2 * 300, o: 1006, h: 1006.3, l: 1005.7, c: 1006, v: 60000 });
+    quietGapBars.push({ ts: d2t + 3 * 300, o: 1006, h: 1006.1, l: 1005.1, c: 1005.2, v: 80000 }); // ATR% ~0.07% < 0.16%
+    assert.equal(
+      evaluateIntradayStrategy(quietGapBars, 'gap_fill_reversion').signals.length,
+      0,
+      'Low-ATR (<0.16%) gap setup must be skipped by MIS cost-clearance floor'
+    );
+
+    // Gap-Up > 1.5% above Daily EMA5 (1000 -> 1022 open, closes 1020 > 1015) must be skipped by anti-knife guard
+    const knifeGapBars = gapSameBarFixture.slice(0, 25).concat([
+      { ts: d2t + 0 * 300, o: 1022, h: 1023, l: 1021, c: 1022, v: 60000 },
+      { ts: d2t + 1 * 300, o: 1022, h: 1023, l: 1021, c: 1022, v: 60000 },
+      { ts: d2t + 2 * 300, o: 1022, h: 1023, l: 1021, c: 1022, v: 60000 },
+      { ts: d2t + 3 * 300, o: 1022, h: 1022.2, l: 1019.8, c: 1020.0, v: 80000 },
+    ]);
+    assert.equal(
+      evaluateIntradayStrategy(knifeGapBars, 'gap_fill_reversion').signals.length,
+      0,
+      'Gap-Up >1.5% above Daily EMA5 must be skipped by anti-knife trend guard'
+    );
+
+    // g) 15m ORB Failure Trap (ORB_RUNNER_RP) is promoted into both alpha_consensus (7-pillar) and trend_sniper (6-pillar)
+    const { ORB_RUNNER_RP, RISK_PROFILES } = await import('../src/data/intradayStrategyCatalog.js');
+    assert.equal(RISK_PROFILES.orb_15m, ORB_RUNNER_RP);
+    const orbTrapBars = [];
+    for (let b = 0; b < 25; b += 1) {
+      orbTrapBars.push({ ts: d1t + b * 300, o: 1000, h: 1001.2, l: 998.8, c: 1000, v: 50000 });
+    }
+    // Day 2 15m ORB [998, 1004] (bars 0..2), bar 3 breaks below ORB Low (997), bar 4 bull-reclaims back > 998 (1000.8)
+    orbTrapBars.push({ ts: d2t + 0 * 300, o: 1001, h: 1004, l: 999, c: 1002, v: 60000 });
+    orbTrapBars.push({ ts: d2t + 1 * 300, o: 1002, h: 1003, l: 998, c: 999, v: 60000 });
+    orbTrapBars.push({ ts: d2t + 2 * 300, o: 999, h: 1001, l: 998, c: 998.5, v: 60000 });
+    orbTrapBars.push({ ts: d2t + 3 * 300, o: 998.5, h: 999.0, l: 995.5, c: 996.2, v: 70000 });
+    orbTrapBars.push({ ts: d2t + 4 * 300, o: 996.4, h: 1001.0, l: 996.2, c: 1000.6, v: 120000 });
+    const orbSniperEv = evaluateIntradayStrategy(orbTrapBars, 'trend_sniper');
+    const orbAlphaEv = evaluateIntradayStrategy(orbTrapBars, 'alpha_consensus');
+    assert.equal(orbSniperEv.signals.length, 1, 'trend_sniper must capture promoted 15m ORB Bear Trap');
+    assert.equal(orbAlphaEv.signals.length, 1, 'alpha_consensus must capture promoted 15m ORB Bear Trap');
+    assert.match(orbSniperEv.signals[0].reason, /ORB Bear Trap/i);
+    assert.match(orbAlphaEv.signals[0].reason, /ORB Bear Trap/i);
   });
 });
 
