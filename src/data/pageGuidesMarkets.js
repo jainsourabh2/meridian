@@ -37,7 +37,7 @@ export const MARKETS_PAGE_GUIDES = {
     benefits: [
       { title: 'Realtime Kite WebSocket 5m bar aggregation & live strategy ticks', detail: 'Auto-connects at 09:00 IST pre-market and aggregates official wss://ws.kite.trade ticks directly into exact 09:15–15:25 IST 5-minute bars (zero interim candles) with real incremental bar volume and live browser strategy re-evaluation, falling back smoothly to 2-minute REST pulls when Kite is inactive.' },
       { title: '15-day history with 1D–15D viewport, zoom, pan & OHLCV hover', detail: 'Retains 15 NSE trading days (~1,125 bars/stock) to warm up EMA(200), Daily EMA(5), 15m HTF trend, CPR, and 12-day Time-of-Day Slot RVOL, with a crisp 3D default chart viewport, 1D/3D/5D/10D/15D switching, wheel/pinch zoom, and exact OHLCV hover tooltips.' },
-      { title: '10 walk-forward & MIS-charge optimized v5 strategies', detail: 'Compare Alpha Consensus (9-pillar flagship including Gap-Fill, PDH/PDL Trap, ORB Trap & Neutral-Range BB), Trend Sniper (low-DD 8-pillar), Opening Gap-Fill, Fresh TTM Squeeze, AM SuperTrend + 15m HTF, VWAP Reclaim, Tight CPR Breakout, 15m ORB Failure Trap, AM MACD + VWAP, and Range-Regime BB + VWAP-SD with 15D 50-stock Win Rate, Net Return %, and Profit Factor.' },
+      { title: '10 walk-forward & MIS-charge optimized v5 strategies', detail: 'Compare Alpha Consensus (10-pillar flagship including Gap-Fill, 1-or-2-Bar PDH/PDL & 3D Swing Sweeps, ORB Trap & BB/±2.05σ VWAP Exhaustion), Trend Sniper (low-DD 9-pillar), Opening Gap-Fill, Fresh TTM Squeeze, AM SuperTrend + 15m HTF, VWAP Reclaim, Tight CPR Breakout, 15m ORB Failure Trap, AM MACD + VWAP, and Range-Regime BB + VWAP-SD with 15D 50-stock Win Rate, Net Return %, and Profit Factor.' },
       { title: 'Target-Met Trade Book with 08:30 IST auto-purge', detail: 'Captures every BUY, SELL, and exit outcome, distinctly highlights TARGET HIT successful closures (with a 1-click Target-Met filter), and deletes prior-day rows automatically at 08:30 IST the next morning.' },
     ],
     steps: [
@@ -49,7 +49,7 @@ export const MARKETS_PAGE_GUIDES = {
     ],
     proTips: [
       'When your daily Zerodha Kite Connect session is active, 15 trading days of official 5m history backfill automatically and live wss://ws.kite.trade ticks update active 5m candles and strategy evaluations in real time.',
-      'Use Alpha Consensus for maximum 9-pillar net return or Trend Sniper for low-drawdown 8-pillar trend, trap & range entries with zero overnight gap-fade exposure; toggle EMA 200 and CPR to inspect multi-day structure.',
+      'Use Alpha Consensus for maximum 10-pillar net return or Trend Sniper for low-drawdown 9-pillar trend, liquidity-sweep & range entries with zero overnight gap-fade exposure; toggle EMA 200 and CPR to inspect multi-day structure.',
     ],
     relatedTabs: ['globalcues', 'indices', 'technicals'],
   },

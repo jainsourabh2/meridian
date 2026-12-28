@@ -309,6 +309,8 @@ export function computeIntradayIndicators(candles) {
   const prevDayHigh = new Array(n).fill(null);
   const prevDayLow = new Array(n).fill(null);
   const prevDayClose = new Array(n).fill(null);
+  const prev3dHigh = new Array(n).fill(null);
+  const prev3dLow = new Array(n).fill(null);
   const cprPivot = new Array(n).fill(null);
   const cprTc = new Array(n).fill(null);
   const cprBc = new Array(n).fill(null);
@@ -340,6 +342,8 @@ export function computeIntradayIndicators(candles) {
   let pDayHi = null;
   let pDayLo = null;
   let pDayCl = null;
+  let p3dHi = null;
+  let p3dLo = null;
   let curCprPivot = null;
   let curCprTc = null;
   let curCprBc = null;
@@ -378,6 +382,11 @@ export function computeIntradayIndicators(candles) {
         const win5 = dayHist.slice(-5);
         curAdr5Pct = win5.reduce((acc, x) => acc + x.rangePct, 0) / win5.length;
         curDailyEma5 = curDailyEma5 == null ? pDayCl : pDayCl * (2 / 6) + curDailyEma5 * (4 / 6);
+        if (dayHist.length >= 2) {
+          const win3 = dayHist.slice(-3);
+          p3dHi = Math.max(...win3.map((x) => x.h));
+          p3dLo = Math.min(...win3.map((x) => x.l));
+        }
       }
       curDay = b.istDate;
       cumPV = 0;
@@ -416,6 +425,8 @@ export function computeIntradayIndicators(candles) {
     prevDayHigh[i] = pDayHi;
     prevDayLow[i] = pDayLo;
     prevDayClose[i] = pDayCl;
+    prev3dHigh[i] = p3dHi;
+    prev3dLow[i] = p3dLo;
     cprPivot[i] = curCprPivot;
     cprTc[i] = curCprTc;
     cprBc[i] = curCprBc;
@@ -505,6 +516,8 @@ export function computeIntradayIndicators(candles) {
     prevDayHigh,
     prevDayLow,
     prevDayClose,
+    prev3dHigh,
+    prev3dLow,
     cprPivot,
     cprTc,
     cprBc,

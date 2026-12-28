@@ -3286,7 +3286,7 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
     assert.match(orbSniperEv.signals[0].reason, /ORB Bear Trap/i);
     assert.match(orbAlphaEv.signals[0].reason, /ORB Bear Trap/i);
 
-    // PDH/PDL Bear Trap fixture (Day 1 low = 998.8, bar 3 closes below PDL 998.8, bar 4 reclaims > 998.8)
+    // PDH/PDL Liquidity Sweep fixture (both 2-bar trap & 1-bar wick sweep) + causal prev3dHigh/prev3dLow
     const pdlTrapBars = [];
     for (let b = 0; b < 25; b += 1) {
       pdlTrapBars.push({ ts: d1t + b * 300, o: 1000, h: 1001.2, l: 998.8, c: 1000, v: 50000 });
@@ -3297,8 +3297,28 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
     pdlTrapBars.push({ ts: d2t + 3 * 300, o: 998.5, h: 999.0, l: 995.5, c: 996.2, v: 70000 });
     pdlTrapBars.push({ ts: d2t + 4 * 300, o: 996.4, h: 1001.0, l: 996.2, c: 1000.6, v: 120000 });
     const pdlSniperEv = evaluateIntradayStrategy(pdlTrapBars, 'trend_sniper');
-    assert.equal(pdlSniperEv.signals.length, 1, 'trend_sniper must capture promoted PDL Bear Trap');
-    assert.match(pdlSniperEv.signals[0].reason, /PDL Bear Trap/i);
+    assert.equal(pdlSniperEv.signals.length, 1, 'trend_sniper must capture promoted PDL Liquidity Sweep');
+    assert.match(pdlSniperEv.signals[0].reason, /PDL Liquidity Sweep/i);
+
+    // Pure 1-bar PDH Bull-Trap wick sweep (bar 3 pierces > PDH + 0.15*ATR and snaps back < PDH on same close)
+    const pdh1BarSweep = [];
+    for (let b = 0; b < 25; b += 1) {
+      pdh1BarSweep.push({ ts: d1t + b * 300, o: 1000, h: 1001.2, l: 998.8, c: 1000, v: 50000 });
+    }
+    pdh1BarSweep.push({ ts: d2t + 0 * 300, o: 1000.2, h: 1001.0, l: 999.2, c: 1000.4, v: 60000 });
+    pdh1BarSweep.push({ ts: d2t + 1 * 300, o: 1000.4, h: 1001.1, l: 999.4, c: 1000.5, v: 60000 });
+    pdh1BarSweep.push({ ts: d2t + 2 * 300, o: 1000.5, h: 1001.0, l: 999.5, c: 1000.6, v: 60000 });
+    pdh1BarSweep.push({ ts: d2t + 3 * 300, o: 1000.8, h: 1003.0, l: 999.0, c: 999.3, v: 90000 }); // 1-bar sweep above 1001.2 closing 999.3
+    const pdh1Ev = evaluateIntradayStrategy(pdh1BarSweep, 'trend_sniper');
+    assert.equal(pdh1Ev.signals.length, 1, 'trend_sniper must capture single-bar PDH Liquidity Sweep');
+    assert.equal(pdh1Ev.signals[0].signal, 'SELL');
+    assert.match(pdh1Ev.signals[0].reason, /PDH Liquidity Sweep/i);
+
+    // Causal rolling 3D swing highs/lows stay null until >=2 prior completed sessions exist
+    assert.equal(multiInd.prev3dHigh[0], null, 'Day 1 prev3dHigh must stay null');
+    assert.equal(multiInd.prev3dHigh[75], null, 'Day 2 prev3dHigh must stay null (only 1 completed session)');
+    assert.ok(Number.isFinite(multiInd.prev3dHigh[150]) && multiInd.prev3dHigh[150] >= multiInd.prevDayHigh[150], 'Day 3+ prev3dHigh >= prevDayHigh');
+    assert.ok(Number.isFinite(multiInd.prev3dLow[150]) && multiInd.prev3dLow[150] <= multiInd.prevDayLow[150], 'Day 3+ prev3dLow <= prevDayLow');
 
     // Causal breakeven-plus-charges lock on GAP_RUNNER_RP:
     // SELL @ 1010.2 moves +1.1% in favor (low 998 -> arms BE lock @ 1009.19 on bar 4 close), then bar 5 reverses above 1010 -> exits TRAIL with positive profit!

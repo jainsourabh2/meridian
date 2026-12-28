@@ -178,25 +178,50 @@ function evalGapFill(ctx, prefix = '') {
 }
 
 function evalPdhPdlTrap(ctx, prefix = '') {
-  const { b, p, sameDay, vw, de5, pdh, pdl, atrPct, abVwapPct, nifty15mMomPct } = ctx;
+  const { b, p, sameDay, vw, de5, pdh, pdl, atr, atrPct, abVwapPct, nifty15mMomPct } = ctx;
   if (!sameDay || b.istTime < '09:30' || b.istTime > '13:00' || pdh == null || pdl == null || vw == null) return null;
   if (atrPct < MIN_ATR_PCT_COST_FLOOR) return null;
-  const bearTrap = p.l < pdl && p.c < pdl && b.c > pdl && isBullCandle(b, 0.55)
+  const sweptLo = (p.l < pdl && p.c < pdl) || (p.c >= pdl && b.l < pdl - 0.15 * atr);
+  const sweptHi = (p.h > pdh && p.c > pdh) || (p.c <= pdh && b.h > pdh + 0.15 * atr);
+  const bearTrap = sweptLo && b.c > pdl && isBullCandle(b, 0.55)
     && abVwapPct >= 50 && nifty15mMomPct >= -0.08 && (de5 == null || b.c >= de5 * 0.985);
-  const bullTrap = p.h > pdh && p.c > pdh && b.c < pdh && isBearCandle(b, 0.55)
+  const bullTrap = sweptHi && b.c < pdh && isBearCandle(b, 0.55)
     && abVwapPct <= 50 && nifty15mMomPct <= 0.08 && (de5 == null || b.c <= de5 * 1.015);
   if (bearTrap) {
     return {
       want: 'BUY',
       riskProfile: GAP_RUNNER_RP,
-      reason: `${prefix}PDL Bear Trap reclaim > Prev-Day Low ${fmtPx(pdl)} (breadth ${abVwapPct.toFixed(0)}%, Daily EMA5 aligned)`,
+      reason: `${prefix}PDL Liquidity Sweep reclaim > Prev-Day Low ${fmtPx(pdl)} (breadth ${abVwapPct.toFixed(0)}%, Daily EMA5 aligned)`,
     };
   }
   if (bullTrap) {
     return {
       want: 'SELL',
       riskProfile: GAP_RUNNER_RP,
-      reason: `${prefix}PDH Bull Trap rejection < Prev-Day High ${fmtPx(pdh)} (breadth ${abVwapPct.toFixed(0)}%, Daily EMA5 aligned)`,
+      reason: `${prefix}PDH Liquidity Sweep rejection < Prev-Day High ${fmtPx(pdh)} (breadth ${abVwapPct.toFixed(0)}%, Daily EMA5 aligned)`,
+    };
+  }
+  return null;
+}
+
+function evalSwing3dTrap(ctx, prefix = '') {
+  const { b, p, sameDay, vw, de5, pdh, pdl, hi3d, lo3d, atr, atrPct, abVwapPct, nifty15mMomPct } = ctx;
+  if (!sameDay || b.istTime < '09:30' || b.istTime > '13:00' || hi3d == null || lo3d == null || pdh == null || pdl == null || vw == null) return null;
+  if (atrPct < MIN_ATR_PCT_COST_FLOOR) return null;
+  const sweptLo = lo3d < pdl - 0.05 && ((p.l < lo3d && p.c < lo3d) || (p.c >= lo3d && b.l < lo3d - 0.15 * atr));
+  const sweptHi = hi3d > pdh + 0.05 && ((p.h > hi3d && p.c > hi3d) || (p.c <= hi3d && b.h > hi3d + 0.15 * atr));
+  if (sweptLo && b.c > lo3d && isBullCandle(b, 0.55) && abVwapPct >= 50 && nifty15mMomPct >= -0.08 && (de5 == null || b.c >= de5 * 0.985)) {
+    return {
+      want: 'BUY',
+      riskProfile: GAP_RUNNER_RP,
+      reason: `${prefix}3D Swing Low Sweep reclaim > ${fmtPx(lo3d)} (breadth ${abVwapPct.toFixed(0)}%, Daily EMA5 aligned)`,
+    };
+  }
+  if (sweptHi && b.c < hi3d && isBearCandle(b, 0.55) && abVwapPct <= 50 && nifty15mMomPct <= 0.08 && (de5 == null || b.c <= de5 * 1.015)) {
+    return {
+      want: 'SELL',
+      riskProfile: GAP_RUNNER_RP,
+      reason: `${prefix}3D Swing High Sweep rejection < ${fmtPx(hi3d)} (breadth ${abVwapPct.toFixed(0)}%, Daily EMA5 aligned)`,
     };
   }
   return null;
@@ -353,22 +378,40 @@ function evalBbRangeReversion(ctx, prefix = '') {
   if (atrPct < 0.20) return null;
   const bwPct = mid > 0 ? ((up - lo) / mid) * 100 : 0;
   const regimeOk = bwPct >= 0.50 && (adx == null || adx <= 30) && abVwapPct >= 35 && abVwapPct <= 65 && (cprW == null || cprW >= 0.25);
-  if (!regimeOk) return null;
-  const stretchedLo = (b.l <= lo + 0.3 * atr || (pLo != null && p.l <= pLo + 0.3 * atr)) && (vwapSd == null || b.c <= vw - 1.25 * vwapSd) && (pdl == null || b.c >= pdl * 0.996);
-  const stretchedHi = (b.h >= up - 0.3 * atr || (pUp != null && p.h >= pUp - 0.3 * atr)) && (vwapSd == null || b.c >= vw + 1.25 * vwapSd) && (pdh == null || b.c <= pdh * 1.004);
-  if (stretchedLo && pRsi < 32 && rsi >= 32 && isBullCandle(b, 0.52)) {
-    return {
-      want: 'BUY',
-      riskProfile: RANGE_REV_RP,
-      reason: `${prefix}Range-Regime RSI(${round2(pRsi)}→${round2(rsi)}) bounce off Lower BB & −1.25σ VWAP (ADX ${round2(adx) ?? '—'})`,
-    };
+  if (regimeOk) {
+    const stretchedLo = (b.l <= lo + 0.3 * atr || (pLo != null && p.l <= pLo + 0.3 * atr)) && (vwapSd == null || b.c <= vw - 1.25 * vwapSd) && (pdl == null || b.c >= pdl * 0.996);
+    const stretchedHi = (b.h >= up - 0.3 * atr || (pUp != null && p.h >= pUp - 0.3 * atr)) && (vwapSd == null || b.c >= vw + 1.25 * vwapSd) && (pdh == null || b.c <= pdh * 1.004);
+    if (stretchedLo && pRsi < 32 && rsi >= 32 && isBullCandle(b, 0.52)) {
+      return {
+        want: 'BUY',
+        riskProfile: RANGE_REV_RP,
+        reason: `${prefix}Range-Regime RSI(${round2(pRsi)}→${round2(rsi)}) bounce off Lower BB & −1.25σ VWAP (ADX ${round2(adx) ?? '—'})`,
+      };
+    }
+    if (stretchedHi && pRsi > 68 && rsi <= 68 && isBearCandle(b, 0.52)) {
+      return {
+        want: 'SELL',
+        riskProfile: RANGE_REV_RP,
+        reason: `${prefix}Range-Regime RSI(${round2(pRsi)}→${round2(rsi)}) fade off Upper BB & +1.25σ VWAP (ADX ${round2(adx) ?? '—'})`,
+      };
+    }
   }
-  if (stretchedHi && pRsi > 68 && rsi <= 68 && isBearCandle(b, 0.52)) {
-    return {
-      want: 'SELL',
-      riskProfile: RANGE_REV_RP,
-      reason: `${prefix}Range-Regime RSI(${round2(pRsi)}→${round2(rsi)}) fade off Upper BB & +1.25σ VWAP (ADX ${round2(adx) ?? '—'})`,
-    };
+  // Extreme ±2.05σ VWAP exhaustion snapback on non-runaway tapes (RSI 35/65 hook)
+  if (barNo >= 5 && b.istTime >= '09:45' && b.istTime <= '14:00' && vwapSd != null && (adx == null || adx <= 32) && abVwapPct >= 30 && abVwapPct <= 70) {
+    if (b.c <= vw - 2.05 * vwapSd && pRsi < 35 && rsi >= 35 && isBullCandle(b, 0.52)) {
+      return {
+        want: 'BUY',
+        riskProfile: RANGE_REV_RP,
+        reason: `${prefix}Extreme −2.05σ VWAP Exhaustion RSI(${round2(pRsi)}→${round2(rsi)}) bounce (ADX ${round2(adx) ?? '—'})`,
+      };
+    }
+    if (b.c >= vw + 2.05 * vwapSd && pRsi > 65 && rsi <= 65 && isBearCandle(b, 0.52)) {
+      return {
+        want: 'SELL',
+        riskProfile: RANGE_REV_RP,
+        reason: `${prefix}Extreme +2.05σ VWAP Exhaustion RSI(${round2(pRsi)}→${round2(rsi)}) fade (ADX ${round2(adx) ?? '—'})`,
+      };
+    }
   }
   return null;
 }
@@ -378,6 +421,7 @@ const STRATEGY_EVALUATORS = {
     return (
       evalGapFill(ctx, 'Alpha · ') ||
       evalPdhPdlTrap(ctx, 'Alpha · ') ||
+      evalSwing3dTrap(ctx, 'Alpha · ') ||
       evalOrbTrap(ctx, 'Alpha · ') ||
       evalCprBreakout(ctx, 'Alpha · ') ||
       evalTtmSqueeze(ctx, 'Alpha · ') ||
@@ -391,6 +435,7 @@ const STRATEGY_EVALUATORS = {
   trend_sniper(ctx) {
     return (
       evalPdhPdlTrap(ctx, 'Sniper · ') ||
+      evalSwing3dTrap(ctx, 'Sniper · ') ||
       evalOrbTrap(ctx, 'Sniper · ') ||
       evalCprBreakout(ctx, 'Sniper · ') ||
       evalTtmSqueeze(ctx, 'Sniper · ') ||
@@ -626,6 +671,8 @@ export function evaluateIntradayStrategy(
     const pdh = ind.prevDayHigh ? ind.prevDayHigh[i] : null;
     const pdl = ind.prevDayLow ? ind.prevDayLow[i] : null;
     const pdc = ind.prevDayClose ? ind.prevDayClose[i] : null;
+    const hi3d = ind.prev3dHigh ? ind.prev3dHigh[i] : null;
+    const lo3d = ind.prev3dLow ? ind.prev3dLow[i] : null;
     const dOp = ind.dayOpen ? ind.dayOpen[i] : null;
     const oHi = ind.orbHigh[i];
     const oLo = ind.orbLow[i];
@@ -645,7 +692,7 @@ export function evaluateIntradayStrategy(
       ? evalRule({
           b, p, sameDay, barNo, vw, pVw, vwapSd, e9, e21, e50, e200, de5,
           cprTc, cprBc, cprW, rsi, pRsi, adx, atr, atrPct, volRatio, slotRvol, effRvol, hasSlotRvolHist,
-          pdh, pdl, pdc, dOp, oHi, oLo, stD, pStD, stVal, adrUsed, bar15Trend, bbSqueeze, pBbSqueeze,
+          pdh, pdl, pdc, hi3d, lo3d, dOp, oHi, oLo, stD, pStD, stVal, adrUsed, bar15Trend, bbSqueeze, pBbSqueeze,
           abVwapPct, niftyGapPct, nifty15mMomPct, ind, i,
         })
       : null;
