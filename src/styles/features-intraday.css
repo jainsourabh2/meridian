@@ -870,7 +870,42 @@
   font-size: var(--text-md);
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+}
+
+.intraday-tb-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--ink-secondary);
+}
+
+.intraday-tb-live-pill.live {
+  background: var(--profit-soft);
+  border-color: var(--profit);
+  color: var(--profit);
+}
+
+.intraday-tb-live-pill.syncing {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.intraday-live-px {
+  font-weight: 600;
+}
+
+.intraday-live-time {
+  color: var(--profit);
+  font-weight: 600;
 }
 
 .intraday-tb-sub {

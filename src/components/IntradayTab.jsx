@@ -15,7 +15,7 @@ import {
   INTRADAY_MAX_DAYS,
   INTRADAY_PULL_INTERVAL_MS,
 } from '../utils/intradayConstants';
-import { applyLiveTicksToIntraday } from '../utils/liveTickOverlay';
+import { applyLiveTicksToIntraday } from '../utils/intradayLiveOverlay';
 import { optNum } from '../utils/safePrimitives';
 import { useMountedRef } from '../hooks/useMountedRef';
 import IntradayAutoPullPill from './IntradayAutoPullPill';
@@ -57,6 +57,7 @@ export default function IntradayTab({
   const mountedRef = useMountedRef();
   const refreshingRef = useRef(false);
   const clearingRef = useRef(false);
+  const tbSyncInFlightRef = useRef(false);
   const navSeqRef = useRef(0);
   const clearSeqRef = useRef(0);
   const selectedSymRef = useRef(selectedSym);
@@ -177,6 +178,39 @@ export default function IntradayTab({
     if (refreshingRef.current || clearingRef.current) return;
     loadWorkspace(selectedSymRef.current, strategyIdRef.current, false);
   }, [loadWorkspace]);
+
+  const handleTradeBookLiveSync = useCallback(async () => {
+    if (refreshingRef.current || clearingRef.current || tbSyncInFlightRef.current) return;
+    tbSyncInFlightRef.current = true;
+    const reqClearSeq = clearSeqRef.current;
+    const reqStrat = strategyIdRef.current;
+    try {
+      const qs = new URLSearchParams();
+      if (reqStrat) qs.set('activeStrategy', reqStrat);
+      const r = await apiGet(`/api/market/intraday/tradebook?${qs.toString()}`, { fresh: true });
+      if (!mountedRef.current || clearingRef.current || clearSeqRef.current !== reqClearSeq) return;
+      if (r?.ok && Array.isArray(r.items)) {
+        setData((prev) =>
+          prev
+            ? {
+                ...prev,
+                tradeBook: {
+                  ...prev.tradeBook,
+                  items: r.items,
+                  stats: r.stats || prev.tradeBook?.stats,
+                  todayIst: r.todayIst || prev.tradeBook?.todayIst,
+                  hhmm: r.hhmm || prev.tradeBook?.hhmm,
+                  purgeHhmmIst: r.purgeHhmmIst || prev.tradeBook?.purgeHhmmIst,
+                  purgedCount: r.purgedCount ?? prev.tradeBook?.purgedCount ?? 0,
+                },
+              }
+            : prev
+        );
+      }
+    } finally {
+      tbSyncInFlightRef.current = false;
+    }
+  }, [mountedRef]);
 
   const handleSyncAllStrategies = useCallback(() => {
     triggerPull({ mode: 'manual', force: false, syncAllStrategies: true });
@@ -359,6 +393,7 @@ export default function IntradayTab({
               resetSeq={pullResetSeq}
               onAutoPull={handleAutoPull}
               onBarCloseSync={handleBarCloseSync}
+              onTradeBookLiveSync={handleTradeBookLiveSync}
             />
           </h2>
           <p className="sheet-desc">
@@ -504,6 +539,8 @@ export default function IntradayTab({
         activeStrategyId={strategyId}
         syncingAll={syncingAll}
         busy={busy}
+        wsLive={wsLive}
+        isMarketLive={Boolean(isNseOpen)}
         onSelectEntry={handleSelectStock}
         onSyncAllStrategies={handleSyncAllStrategies}
         onClearBook={handleClearTradeBook}

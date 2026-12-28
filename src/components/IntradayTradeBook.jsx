@@ -32,6 +32,8 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
   activeStrategyId,
   syncingAll = false,
   busy = false,
+  wsLive = false,
+  isMarketLive = false,
   onSelectEntry,
   onSyncAllStrategies,
   onClearBook,
@@ -121,6 +123,17 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
           <h3 className="intraday-tb-title">
             Daily Intraday Signal Trade Book
             <span className="pill-subtle num">{filtered.length} / {items.length}</span>
+            {wsLive && isMarketLive ? (
+              <span className="intraday-tb-live-pill live" title="Open legs & settlements update in real time from Kite WebSocket live prices">
+                <span className="intraday-live-dot" aria-hidden="true" />
+                Live WS Prices
+              </span>
+            ) : isMarketLive ? (
+              <span className="intraday-tb-live-pill syncing" title="Open legs & settlements update automatically with live market prices">
+                <span className="intraday-live-dot" aria-hidden="true" />
+                Live Market Sync
+              </span>
+            ) : null}
           </h3>
           <p className="intraday-tb-sub">
             <Clock size={12} /> Trades settle automatically on <strong>Target Hit</strong>, <strong>Stop-Loss Hit</strong>, <strong>Trailing Stop</strong>, or at{' '}
@@ -376,9 +389,9 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
                     <td className={`num ${targetMet ? 'pos' : isStopHit ? 'neg' : ''}`}>
                       {row.exitPrice != null ? (
                         <>
-                          <div className={settle.isSettled ? 'intraday-exit-hit-px' : undefined}>{fmtPrice(row.exitPrice)}</div>
+                          <div className={settle.isSettled ? 'intraday-exit-hit-px' : (row.liveUpdated ? 'intraday-live-px' : undefined)}>{fmtPrice(row.exitPrice)}</div>
                           {row.exitTimeIst && (
-                            <div className="muted-xs">
+                            <div className={`muted-xs ${!settle.isSettled && (row.liveUpdated || (wsLive && isMarketLive)) ? 'intraday-live-time' : ''}`}>
                               {settle.isSettled ? `Settled ${row.exitTimeIst}` : `Live ${row.exitTimeIst}`}
                             </div>
                           )}

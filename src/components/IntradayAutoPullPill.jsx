@@ -1,5 +1,11 @@
 import React, { memo, useEffect, useRef, useState } from 'react';
-import { INTRADAY_PULL_INTERVAL_MS, INTRADAY_WS_RECONCILE_MS } from '../utils/intradayConstants';
+import {
+  INTRADAY_AUTO_SETTLE_HHMM,
+  INTRADAY_PULL_INTERVAL_MS,
+  INTRADAY_WS_RECONCILE_MS,
+  INTRADAY_WS_TRADEBOOK_SYNC_MS,
+} from '../utils/intradayConstants';
+import { getIstDateAndHhmm } from '../utils/intradayIndicators';
 
 function fmtCountdown(sec) {
   const s = Math.max(0, Math.floor(sec));
@@ -25,31 +31,53 @@ const IntradayAutoPullPill = memo(function IntradayAutoPullPill({
   resetSeq = 0,
   onAutoPull,
   onBarCloseSync,
+  onTradeBookLiveSync,
 }) {
   const effIntervalMs = wsLive ? INTRADAY_WS_RECONCILE_MS : intervalMs;
   const intervalSec = Math.max(1, Math.round(effIntervalMs / 1000));
   const [countdownSec, setCountdownSec] = useState(intervalSec);
   const nextPullAtRef = useRef(Date.now() + effIntervalMs);
+  const nextTbSyncAtRef = useRef(Date.now() + INTRADAY_WS_TRADEBOOK_SYNC_MS);
   const lastBarBucketRef = useRef(Math.floor((Date.now() - 4_000) / 300_000));
+  const autoSettledDayRef = useRef('');
   const onAutoPullRef = useRef(onAutoPull);
   onAutoPullRef.current = onAutoPull;
   const onBarCloseSyncRef = useRef(onBarCloseSync);
   onBarCloseSyncRef.current = onBarCloseSync;
+  const onTradeBookLiveSyncRef = useRef(onTradeBookLiveSync);
+  onTradeBookLiveSyncRef.current = onTradeBookLiveSync;
 
   useEffect(() => {
     if (!autoPull || !isNseOpen) return undefined;
-    nextPullAtRef.current = Date.now() + effIntervalMs;
-    lastBarBucketRef.current = Math.floor((Date.now() - 4_000) / 300_000);
+    const initNow = Date.now();
+    nextPullAtRef.current = initNow + effIntervalMs;
+    nextTbSyncAtRef.current = initNow + INTRADAY_WS_TRADEBOOK_SYNC_MS;
+    lastBarBucketRef.current = Math.floor((initNow - 4_000) / 300_000);
+    const initIst = getIstDateAndHhmm(new Date(initNow));
+    if (initIst.hhmm >= INTRADAY_AUTO_SETTLE_HHMM) {
+      autoSettledDayRef.current = initIst.day;
+    }
     setCountdownSec(intervalSec);
     const tick = () => {
       if (document.visibilityState !== 'visible') return;
       const now = Date.now();
-      // In WebSocket live mode, trigger a lightweight workspace/Trade Book sync 4s after each 5m bar closes
+      const istNow = getIstDateAndHhmm(new Date(now));
+      // Trigger immediate Trade Book live settlement sync the moment IST reaches 15:20 (10m pre-close)
+      if (istNow.hhmm >= INTRADAY_AUTO_SETTLE_HHMM && autoSettledDayRef.current !== istNow.day) {
+        autoSettledDayRef.current = istNow.day;
+        nextTbSyncAtRef.current = now + INTRADAY_WS_TRADEBOOK_SYNC_MS;
+        onTradeBookLiveSyncRef.current?.();
+      }
+      // In WebSocket live mode, sync full workspace 4s after each 5m bar closes AND refresh Trade Book every 30s
       if (wsLive) {
         const curBucket = Math.floor((now - 4_000) / 300_000);
         if (curBucket > lastBarBucketRef.current) {
           lastBarBucketRef.current = curBucket;
+          nextTbSyncAtRef.current = now + INTRADAY_WS_TRADEBOOK_SYNC_MS;
           onBarCloseSyncRef.current?.();
+        } else if (now >= nextTbSyncAtRef.current) {
+          nextTbSyncAtRef.current = now + INTRADAY_WS_TRADEBOOK_SYNC_MS;
+          onTradeBookLiveSyncRef.current?.();
         }
       }
       const remaining = Math.ceil((nextPullAtRef.current - now) / 1000);

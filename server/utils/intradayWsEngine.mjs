@@ -18,6 +18,7 @@ const barStateBySym = new Map(); // sym -> { bar, completedBars, day, lastCumVol
 const flushListeners = new Set();
 let flushTimer = null;
 let lastFlushedAt = null;
+let lastFlushAttemptMs = 0;
 let barsFlushedTotal = 0;
 let wsTicksAggregated = 0;
 
@@ -254,6 +255,26 @@ export function reconcileIntradayWsFromRest(rows) {
   }
 }
 
+export function hasDirtyIntradayWsBars() {
+  for (const st of barStateBySym.values()) {
+    if (st && (st.dirty || (st.completedBars && st.completedBars.length > 0))) return true;
+  }
+  return false;
+}
+
+/**
+ * Flush dirty live WebSocket 5-minute candles on demand (throttled by `minGapMs`)
+ * so live Trade Book / workspace reads immediately reflect recent ticks without hammering SQLite.
+ */
+export function flushIntradayWsBarsIfDirty(minGapMs = 1_500) {
+  if (!hasDirtyIntradayWsBars()) return { flushed: 0 };
+  const now = Date.now();
+  if (minGapMs > 0 && lastFlushAttemptMs > 0 && now - lastFlushAttemptMs < minGapMs) {
+    return { flushed: 0, throttled: true };
+  }
+  return flushIntradayWsBarsNow();
+}
+
 /**
  * Flush dirty live WebSocket 5-minute candles into SQLite `intraday_candles` and invalidate eval caches.
  */
@@ -262,6 +283,7 @@ export function flushIntradayWsBarsNow() {
     clearTimeout(flushTimer);
     flushTimer = null;
   }
+  lastFlushAttemptMs = Date.now();
   const batch = [];
   const snapshotForRetry = [];
   for (const [sym, st] of barStateBySym.entries()) {
@@ -326,6 +348,7 @@ export function resetIntradayWsEngine() {
   }
   barStateBySym.clear();
   lastFlushedAt = null;
+  lastFlushAttemptMs = 0;
   barsFlushedTotal = 0;
   wsTicksAggregated = 0;
 }

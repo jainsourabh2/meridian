@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { isUsHolding } from '../utils/format';
-import { applyLiveTicksToPortfolio } from '../utils/liveTickOverlay';
+import { applyLiveTicksToPortfolio } from '../utils/portfolioLiveOverlay';
 import { deriveLosersFromPortfolio } from './useWorkspaceData';
 
 /**

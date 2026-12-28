@@ -5,6 +5,7 @@ export const INTRADAY_HARD_CAP_DAYS = 30;
 export const INTRADAY_DEFAULT_CHART_DAYS = 3;
 export const INTRADAY_KITE_LOOKBACK_DAYS = 25;
 export const INTRADAY_WS_RECONCILE_MS = 15 * 60_000;
+export const INTRADAY_WS_TRADEBOOK_SYNC_MS = 30_000;
 export const INTRADAY_BAR_SEC = 300;
 export const INTRADAY_FIRST_BAR_HHMM = '09:15';
 export const INTRADAY_AUTO_SETTLE_HHMM = '15:20'; // Auto-settle any open trade 10 mins before NSE 15:30 IST close

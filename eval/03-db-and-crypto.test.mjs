@@ -5498,6 +5498,63 @@ describe('Consolidated Security Audit backend & DB regressions (H1, H3, H4, M1-M
           const emptyFilt28 = ikb28([{ sym: 'PRIVSYM28', ltp: 500, ts: Date.parse('2026-12-24T10:05:00+05:30') }], { allowedNiftySyms: new Set(), persist: false });
           assert.equal(emptyFilt28.updated, 0, 'ingestKiteTickBatch must fail closed when allowedNiftySyms is an empty Set');
           rwe28();
+
+          // Live-price Trade Book backend regressions: foldLiveQuoteInto5mResult, multi-strategy logged sync, and syncAndListIntradayTradeBook
+          const {
+            foldLiveQuoteInto5mResult,
+            syncAndListIntradayTradeBook,
+            invalidateIntradayCache,
+          } = await import('../server/utils/intradayFetcher.mjs');
+          const { hasDirtyIntradayWsBars, flushIntradayWsBarsIfDirty } = await import('../server/utils/intradayWsEngine.mjs');
+
+          const fBaseTs = Math.floor(Date.parse('2026-12-28T10:05:00+05:30') / 1000);
+          const fParsed = {
+            sym: 'RELIANCE',
+            prevClose: 1000,
+            ltp: 1010,
+            candles: [
+              { ts: fBaseTs - 300, istDate: '2026-12-28', istTime: '10:00', o: 1002, h: 1008, l: 1000, c: 1006, v: 5000 },
+              { ts: fBaseTs, istDate: '2026-12-28', istTime: '10:05', o: 1006, h: 1012, l: 1005, c: 1010, v: 6000 },
+            ],
+          };
+          const foldedSame = foldLiveQuoteInto5mResult(fParsed, 1025, Date.parse('2026-12-28T10:08:30+05:30'));
+          assert.equal(foldedSame.candles.length, 2, 'Live quote in same 5m window must update forming candle in place');
+          assert.equal(foldedSame.candles[1].h, 1025);
+          assert.equal(foldedSame.candles[1].c, 1025);
+          assert.equal(foldedSame.ltp, 1025);
+          assert.equal(foldedSame.dayPct, 2.5);
+          const foldedNext = foldLiveQuoteInto5mResult(fParsed, 1030, Date.parse('2026-12-28T10:11:15+05:30'));
+          assert.equal(foldedNext.candles.length, 3, 'Live quote in next 5m bucket must append single 10:10 bar');
+          assert.equal(foldedNext.candles[2].istTime, '10:10');
+          assert.equal(foldedNext.ltp, 1030);
+
+          // listLoggedIntradayTradeBookStrategies returns all distinct logged strategies for user
+          const tbLiveDay = '2026-12-28';
+          const tbLiveNow = new Date('2026-12-28T10:15:00+05:30');
+          store.syncIntradayTradeBookForUser(wlSub12, [
+            {
+              tradeDate: tbLiveDay, symbol: 'RELIANCE', strategyId: 'gap_fill_reversion', strategyName: 'Opening Gap-Fill Mean Reversion',
+              signal: 'BUY', isReversal: false, candleTs: fBaseTs, candleTimeIst: '10:05',
+              price: 1000, stopLoss: 985, target: 1030, reason: 'Gap-Fill', status: 'OPEN', exitPrice: 1005, exitTs: fBaseTs, exitTimeIst: '10:05', pnlPct: 0.5,
+            },
+            {
+              tradeDate: tbLiveDay, symbol: 'TCS', strategyId: 'ttm_squeeze_break', strategyName: 'TTM Volatility Squeeze Breakout',
+              signal: 'SELL', isReversal: false, candleTs: fBaseTs, candleTimeIst: '10:05',
+              price: 4000, stopLoss: 4050, target: 3920, reason: 'Squeeze', status: 'OPEN', exitPrice: 3990, exitTs: fBaseTs, exitTimeIst: '10:05', pnlPct: 0.25,
+            },
+          ], { nowDate: tbLiveNow, ignoreClearedWatermark: true });
+          const loggedStrats = store.listLoggedIntradayTradeBookStrategies(wlSub12, tbLiveDay);
+          assert.equal(loggedStrats.includes('gap_fill_reversion'), true);
+          assert.equal(loggedStrats.includes('ttm_squeeze_break'), true);
+
+          // syncAndListIntradayTradeBook returns stats & handles invalid filter cleanly
+          invalidateIntradayCache();
+          const liveTbResp = syncAndListIntradayTradeBook(wlSub12, { nowDate: tbLiveNow });
+          assert.ok(liveTbResp.stats && typeof liveTbResp.stats.total === 'number', 'syncAndListIntradayTradeBook must return computed stats');
+          const invalidTbResp = syncAndListIntradayTradeBook(wlSub12, { symbol: 'BAD!', nowDate: tbLiveNow });
+          assert.deepEqual(invalidTbResp.items, [], 'Invalid symbol filter must still return empty items');
+          assert.equal(hasDirtyIntradayWsBars(), false);
+          assert.equal(flushIntradayWsBarsIfDirty(0).flushed, 0);
         } finally {
           store.deleteUserAccount(wlSub12);
         }

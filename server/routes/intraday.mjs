@@ -6,6 +6,7 @@ import { isPlainObject, sendJson } from '../utils/http.mjs';
 import {
   buildIntradayWorkspacePayload,
   pullNifty50IntradayCandles,
+  syncAndListIntradayTradeBook,
 } from '../utils/intradayFetcher.mjs';
 import { isKiteSessionActive } from '../utils/kiteConnect.mjs';
 import { setKiteIntradayBackgroundHold } from '../utils/kiteTicker.mjs';
@@ -97,12 +98,13 @@ export async function handleIntradayRoutes(req, res, url, { session, sub }) {
       return sendJson(res, { ok: false, error: 'Rate limit exceeded' }, 429);
     }
     const strategyId = url.searchParams.get('strategy') || '';
+    const activeStrategyId = url.searchParams.get('activeStrategy') || '';
     const signal = (url.searchParams.get('signal') || '').toUpperCase();
     const status = (url.searchParams.get('status') || '').toUpperCase();
     const rawSym = String(url.searchParams.get('sym') || '').trim();
     const cleanSym = sanitizeSym(rawSym);
     const symbol = rawSym && !cleanSym ? rawSym : cleanSym.replace(/\.(?:IN|NS|BO)$/i, '');
-    const resTb = store.listIntradayTradeBook(sub, { strategyId, signal, status, symbol });
+    const resTb = syncAndListIntradayTradeBook(sub, { strategyId, activeStrategyId, signal, status, symbol });
     return sendJson(res, { ok: true, ...resTb });
   }
 

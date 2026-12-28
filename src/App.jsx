@@ -23,7 +23,7 @@ import { useWorkspaceData } from './hooks/useWorkspaceData';
 import { useKiteStream } from './hooks/useKiteStream';
 import { useLivePortfolioOverlay } from './hooks/useLivePortfolioOverlay';
 import { useIndicatorAndFxRefresh } from './hooks/useIndicatorAndFxRefresh';
-import { applyLiveTicksToWatchlist } from './utils/liveTickOverlay';
+import { applyLiveTicksToWatchlist } from './utils/portfolioLiveOverlay';
 
 export default function App() {
   // Promote preloaded Inter font stylesheet asynchronously after mount (CSP-safe, zero FCP blocking)

@@ -4778,4 +4778,138 @@ describe('Consolidated Security Audit frontend regressions (M5, M6, M9, L1)', ()
     assert.equal(sc20.cohorts[2].periodKey, 'Unknown');
     assert.equal(sc20.cohorts[2].label, 'Unknown', 'Weekly Unknown label must be Unknown, not Week of Unknown');
   });
+
+  it('Live-Price Trade Book overlay: real-time MTM updates, Target/SL/15:20 settlements, same-bar wick guard & stats recomputation', async () => {
+    const { applyLiveTicksToTradeBook, applyLiveTicksToIntraday } = await import('../src/utils/liveTickOverlay.js');
+
+    const t1000 = Math.floor(Date.parse('2026-12-28T10:00:00+05:30') / 1000);
+    const t1005 = Math.floor(Date.parse('2026-12-28T10:05:00+05:30') / 1000);
+    const t1010 = Math.floor(Date.parse('2026-12-28T10:10:00+05:30') / 1000);
+    const t1520 = Math.floor(Date.parse('2026-12-28T15:20:05+05:30') / 1000);
+
+    const baseTb = {
+      todayIst: '2026-12-28',
+      hhmm: '10:05',
+      purgeHhmmIst: '08:30',
+      items: [
+        // 1. OPEN BUY that will update live MTM
+        {
+          id: 'tb_buy_mtm', tradeDate: '2026-12-28', symbol: 'RELIANCE', strategyId: 'alpha_consensus',
+          strategyName: 'Alpha Consensus', signal: 'BUY', isReversal: false,
+          candleTs: t1000, candleTimeIst: '10:00', price: 1000, stopLoss: 985, target: 1030,
+          status: 'OPEN', exitPrice: 1002, exitTs: t1005, exitTimeIst: '10:05', pnlPct: 0.2,
+        },
+        // 2. OPEN SELL that will hit TARGET via live tick
+        {
+          id: 'tb_sell_tgt', tradeDate: '2026-12-28', symbol: 'TCS', strategyId: 'gap_fill_reversion',
+          strategyName: 'Gap-Fill', signal: 'SELL', isReversal: false,
+          candleTs: t1000, candleTimeIst: '10:00', price: 4000, stopLoss: 4060, target: 3920,
+          status: 'OPEN', exitPrice: 3980, exitTs: t1005, exitTimeIst: '10:05', pnlPct: 0.5,
+        },
+        // 3. OPEN BUY where post-entry bar hits BOTH SL and Target -> SL wins conservatively
+        {
+          id: 'tb_buy_sl', tradeDate: '2026-12-28', symbol: 'SBIN', strategyId: 'ttm_squeeze_break',
+          strategyName: 'TTM Squeeze', signal: 'BUY', isReversal: false,
+          candleTs: t1000, candleTimeIst: '10:00', price: 800, stopLoss: 790, target: 820,
+          status: 'OPEN', exitPrice: 801, exitTs: t1005, exitTimeIst: '10:05', pnlPct: 0.13,
+        },
+        // 4. OPEN BUY entered on SAME bar as tick.bar (10:10): pre-entry bar.l <= SL must NOT false-stop while ltp is safe
+        {
+          id: 'tb_same_bar', tradeDate: '2026-12-28', symbol: 'INFY', strategyId: 'alpha_consensus',
+          strategyName: 'Alpha Consensus', signal: 'BUY', isReversal: false,
+          candleTs: t1010, candleTimeIst: '10:10', price: 1500, stopLoss: 1485, target: 1530,
+          status: 'OPEN', exitPrice: 1500, exitTs: t1010, exitTimeIst: '10:10', pnlPct: 0,
+        },
+        // 5. Already settled row must stay immutable
+        {
+          id: 'tb_settled', tradeDate: '2026-12-28', symbol: 'HDFCBANK', strategyId: 'alpha_consensus',
+          strategyName: 'Alpha Consensus', signal: 'BUY', isReversal: false,
+          candleTs: t1000, candleTimeIst: '10:00', price: 1600, stopLoss: 1580, target: 1630,
+          status: 'TARGET', exitPrice: 1630, exitTs: t1005, exitTimeIst: '10:05', pnlPct: 1.88,
+        },
+      ],
+    };
+
+    const liveTicks = {
+      RELIANCE: { sym: 'RELIANCE', ltp: 1015, ts: Date.parse('2026-12-28T10:12:00+05:30'), bar: { ts: t1010, o: 1005, h: 1018, l: 1004, c: 1015, v: 9000 } },
+      TCS: { sym: 'TCS', ltp: 3915, ts: Date.parse('2026-12-28T10:12:00+05:30'), bar: { ts: t1010, o: 3970, h: 3975, l: 3915, c: 3915, v: 5000 } },
+      SBIN: { sym: 'SBIN', ltp: 822, ts: Date.parse('2026-12-28T10:12:00+05:30'), bar: { ts: t1010, o: 800, h: 825, l: 788, c: 822, v: 12000 } },
+      INFY: { sym: 'INFY', ltp: 1506, ts: Date.parse('2026-12-28T10:12:00+05:30'), bar: { ts: t1010, o: 1480, h: 1508, l: 1479, c: 1506, v: 4000 } },
+      HDFCBANK: { sym: 'HDFCBANK', ltp: 1550, ts: Date.parse('2026-12-28T10:12:00+05:30') },
+    };
+
+    const res = applyLiveTicksToTradeBook(baseTb, liveTicks, {
+      isNseOpen: true,
+      nowMs: Date.parse('2026-12-28T10:12:00+05:30'),
+    });
+    const byId = new Map(res.items.map((x) => [x.id, x]));
+
+    assert.equal(byId.get('tb_buy_mtm').status, 'OPEN');
+    assert.equal(byId.get('tb_buy_mtm').exitPrice, 1015);
+    assert.equal(byId.get('tb_buy_mtm').pnlPct, 1.5);
+    assert.equal(byId.get('tb_buy_mtm').exitTimeIst, '10:12');
+    assert.equal(byId.get('tb_buy_mtm').liveUpdated, true);
+
+    assert.equal(byId.get('tb_sell_tgt').status, 'TARGET', 'Live SELL tick reaching target must settle as TARGET');
+    assert.equal(byId.get('tb_sell_tgt').exitPrice, 3920);
+    assert.equal(byId.get('tb_sell_tgt').pnlPct, 2);
+
+    assert.equal(byId.get('tb_buy_sl').status, 'STOP', 'Post-entry bar hitting both SL and Target must settle conservatively as STOP');
+    assert.equal(byId.get('tb_buy_sl').exitPrice, 790);
+    assert.equal(byId.get('tb_buy_sl').pnlPct, -1.25);
+
+    assert.equal(byId.get('tb_same_bar').status, 'OPEN', 'Same-bar pre-entry wick below SL must not false-stop when live ltp is safe');
+    assert.equal(byId.get('tb_same_bar').exitPrice, 1506);
+    assert.equal(byId.get('tb_same_bar').pnlPct, 0.4);
+
+    assert.equal(byId.get('tb_settled').status, 'TARGET', 'Already-settled Trade Book row must remain immutable');
+    assert.equal(byId.get('tb_settled').exitPrice, 1630);
+
+    // Recomputed stats reflect live transitions
+    assert.equal(res.stats.targetLegs, 2);
+    assert.equal(res.stats.stopLegs, 1);
+    assert.equal(res.stats.openLegs, 2);
+
+    // 15:20 IST (10m pre-close) auto-settlement at current price irrespective of profit or loss
+    const res1520 = applyLiveTicksToTradeBook(
+      {
+        todayIst: '2026-12-28',
+        items: [
+          { id: 'open_profit', tradeDate: '2026-12-28', symbol: 'RELIANCE', strategyId: 'alpha_consensus', signal: 'BUY', candleTs: t1000, price: 1000, stopLoss: 980, target: 1040, status: 'OPEN', exitPrice: 1005, exitTs: t1010, exitTimeIst: '10:10', pnlPct: 0.5 },
+          { id: 'open_loss', tradeDate: '2026-12-28', symbol: 'INFY', strategyId: 'alpha_consensus', signal: 'BUY', candleTs: t1000, price: 1500, stopLoss: 1470, target: 1550, status: 'OPEN', exitPrice: 1495, exitTs: t1010, exitTimeIst: '10:10', pnlPct: -0.33 },
+        ],
+      },
+      {
+        RELIANCE: { sym: 'RELIANCE', ltp: 1012, ts: t1520 * 1000 },
+        INFY: { sym: 'INFY', ltp: 1488, ts: t1520 * 1000 },
+      },
+      { isNseOpen: true, nowMs: t1520 * 1000 }
+    );
+    const pRow = res1520.items.find((x) => x.id === 'open_profit');
+    const lRow = res1520.items.find((x) => x.id === 'open_loss');
+    assert.equal(pRow.status, 'CLOSED');
+    assert.equal(pRow.exitPrice, 1012);
+    assert.equal(pRow.pnlPct, 1.2);
+    assert.match(pRow.exitReason, /Auto-settled 10m pre-close.*Profit/);
+    assert.equal(lRow.status, 'CLOSED');
+    assert.equal(lRow.exitPrice, 1488);
+    assert.equal(lRow.pnlPct, -0.8);
+    assert.match(lRow.exitReason, /Auto-settled 10m pre-close.*Loss/);
+    assert.equal(res1520.stats.closedLegs, 2);
+    assert.equal(res1520.stats.openLegs, 0);
+
+    // Full applyLiveTicksToIntraday propagates live Trade Book updates seamlessly
+    const fullIntra = applyLiveTicksToIntraday(
+      {
+        meta: { lastPulledAt: '2026-12-28T04:30:00Z' },
+        stocks: [{ sym: 'RELIANCE', ltp: 1002, prevClose: 1000 }],
+        selectedStock: null,
+        tradeBook: baseTb,
+      },
+      { RELIANCE: liveTicks.RELIANCE },
+      { isNseOpen: true, nowMs: Date.parse('2026-12-28T10:12:00+05:30') }
+    );
+    assert.equal(fullIntra.tradeBook.items.find((x) => x.id === 'tb_buy_mtm').exitPrice, 1015);
+    assert.equal(fullIntra.tradeBook.items.find((x) => x.id === 'tb_buy_mtm').pnlPct, 1.5);
+  });
 });

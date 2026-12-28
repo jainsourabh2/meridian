@@ -666,6 +666,17 @@ export function listIntradayTradeBook(
   };
 }
 
+export function listLoggedIntradayTradeBookStrategies(sub, cutoffExclusive = '') {
+  if (!sub || typeof sub !== 'string') return [];
+  const hasCutoff = typeof cutoffExclusive === 'string' && isStrictIsoDate(cutoffExclusive);
+  const rows = hasCutoff
+    ? db.prepare('SELECT DISTINCT strategy_id FROM intraday_trade_book WHERE sub = ? AND trade_date >= ?').all(sub, cutoffExclusive)
+    : db.prepare('SELECT DISTINCT strategy_id FROM intraday_trade_book WHERE sub = ?').all(sub);
+  return rows
+    .map((r) => String(r?.strategy_id || '').trim())
+    .filter((id) => isValidIntradayStrategy(id));
+}
+
 export function clearIntradayTradeBook(sub, { recordWatermark = true, nowDate = new Date() } = {}) {
   if (!sub || typeof sub !== 'string') return 0;
   const safeNow = nowDate instanceof Date && !Number.isNaN(nowDate.getTime()) ? nowDate : new Date();
