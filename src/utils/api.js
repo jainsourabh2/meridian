@@ -39,6 +39,7 @@ const UNCACHEABLE_GET_PREFIXES = [
   '/api/market/indicators/health',
   '/api/market/indicators/status',
   '/api/market/intraday',
+  '/api/ipos/videos/',
 ];
 
 // Strict allowlist of non-private shared read-only market endpoints permitted in memory cache.

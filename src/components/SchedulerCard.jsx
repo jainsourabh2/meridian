@@ -18,6 +18,7 @@ export default function SchedulerCard({
   const [lastRuns, setLastRuns] = useState({});
   const [fxInfo, setFxInfo] = useState(null);
   const [indStatus, setIndStatus] = useState(null);
+  const [ipoVidStatus, setIpoVidStatus] = useState(null);
   const [saving, setSaving] = useState(false);
   const [runningTask, setRunningTask] = useState('');
   const [loading, setLoading] = useState(true);
@@ -35,7 +36,8 @@ export default function SchedulerCard({
       apiGet('/api/wealth/scheduler', opts),
       apiGet('/api/market/fx', opts),
       apiGet('/api/market/indicators/status', opts),
-    ]).then(([r, fx, ind]) => {
+      apiGet('/api/ipos/videos/status', opts),
+    ]).then(([r, fx, ind, ipoVid]) => {
       if (!alive) return;
       if (r?.ok) {
         setCfg(r.config);
@@ -45,6 +47,7 @@ export default function SchedulerCard({
       }
       if (fx?.ok) setFxInfo(fx.fx || null);
       if (ind?.ok) setIndStatus(ind);
+      if (ipoVid?.ok) setIpoVidStatus(ipoVid.status || null);
     }).catch(() => {
       if (alive) setLoadError('Could not load scheduler settings.');
     }).finally(() => {
@@ -184,6 +187,29 @@ export default function SchedulerCard({
     }
   };
 
+  const scanIpoVideosNow = async () => {
+    if (runningTask) return;
+    setRunningTask('ipo_video_scan');
+    try {
+      const r = await apiPost('/api/ipos/videos/scan', {});
+      if (!mountedRef.current) return;
+      if (r?.status) setIpoVidStatus(r.status);
+      if (r?.ok) {
+        clearApiCache();
+        onFxUpdated?.();
+        onToast?.(
+          r.alreadyRunning
+            ? 'IPO YouTube video scan is already running...'
+            : `Scanned ${r.videosChecked ?? 0} video(s) · ${r.matchedIpos ?? 0} IPO(s) analyzed (${r.newVideosFound ?? 0} new)`
+        );
+      } else if (!r?.aborted) {
+        onToast?.(r?.error || 'Could not scan IPO videos');
+      }
+    } finally {
+      if (mountedRef.current) setRunningTask('');
+    }
+  };
+
   const patch = (p) => setCfg((c) => ({ ...c, ...p }));
   const activeIndMkt = runningTask === 'indicators_in'
     ? 'IN'
@@ -298,6 +324,39 @@ export default function SchedulerCard({
               <RefreshCw size={12} className={usSyncing ? 'spin' : ''} /> {usSyncing ? 'Syncing US...' : 'Refresh US EOD'}
             </button>
           </div>
+        </div>
+
+        <div style={{ border: '1px solid var(--border)', borderRadius: 10, padding: 10, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', background: 'var(--surface-subtle)' }}>
+          <div style={{ minWidth: 0, flex: '1 1 280px' }}>
+            <div style={{ fontSize: 'var(--text-xs)', fontWeight: 600 }}>
+              Daily IPO YouTube Video Scan · Every morning at {ipoVidStatus?.scheduleHhmm || '08:20'} IST
+            </div>
+            <div className="muted num" style={{ fontSize: '0.7rem', marginTop: 2 }}>
+              Channel: {ipoVidStatus?.channelName || 'Vibhor Varshney'} ({ipoVidStatus?.channelHandle || '@VibhorVarshney'})
+              {ipoVidStatus?.lastScanAt ? (
+                <>
+                  {' · '}Last scan: {fmtDateTime(ipoVidStatus.lastScanAt)}
+                  {ipoVidStatus.ok === false ? (
+                    <span className="neg" title={ipoVidStatus.error || 'Scan failed'}> (Failed)</span>
+                  ) : (
+                    ` (${ipoVidStatus.matchedIpos || 0} IPOs / ${ipoVidStatus.matchedVideos || 0} videos matched)`
+                  )}
+                </>
+              ) : (
+                ' · Checks for new IPO review videos against listed IPOs and triggers transcript analysis.'
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            style={{ padding: '4px 10px', fontSize: '0.72rem' }}
+            disabled={Boolean(runningTask) || Boolean(ipoVidStatus?.running)}
+            onClick={scanIpoVideosNow}
+          >
+            <RefreshCw size={12} className={runningTask === 'ipo_video_scan' || ipoVidStatus?.running ? 'spin' : ''} />{' '}
+            {runningTask === 'ipo_video_scan' || ipoVidStatus?.running ? 'Scanning...' : 'Scan IPO videos now'}
+          </button>
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(230px, 100%), 1fr))', gap: 10 }}>

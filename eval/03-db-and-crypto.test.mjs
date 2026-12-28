@@ -30,12 +30,12 @@ after(() => {
 });
 
 describe('SQLite schema integrity', () => {
-  it('contains all 46 expected application tables', () => {
+  it('contains all 47 expected application tables', () => {
     const expected = [
       'api_metrics', 'broker_holdings', 'cashflows', 'closed_trades', 'conviction_checklists', 'corporate_actions',
       'earnings_notes', 'enrichment_cache', 'family_members', 'filing_notes', 'financial_goals', 'global_market_snapshots', 'holdings',
       'index_benchmarks', 'index_charts', 'index_stocks',
-      'insider_deals', 'instruments', 'intraday_candles', 'intraday_trade_book', 'ipos', 'market_instruments', 'meta', 'news_items', 'notification_channels',
+      'insider_deals', 'instruments', 'intraday_candles', 'intraday_trade_book', 'ipo_video_analyses', 'ipos', 'market_instruments', 'meta', 'news_items', 'notification_channels',
       'other_assets', 'paper_portfolios', 'paper_trades', 'portfolio_snapshots', 'rebalance_targets', 'saved_views', 'shared_snapshots',
       'sips', 'tax_lots', 'trade_journal', 'trailing_stops', 'us_index_charts', 'us_index_stocks',
       'user_alerts', 'user_brokers', 'user_charts',
@@ -43,7 +43,7 @@ describe('SQLite schema integrity', () => {
     ];
     const rows = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all();
     const names = new Set(rows.map((r) => r.name));
-    assert.equal(names.size, 46, `Expected 46 tables, got ${names.size}`);
+    assert.equal(names.size, 47, `Expected 47 tables, got ${names.size}`);
     for (const t of expected) {
       assert.ok(names.has(t), `Missing table: ${t}`);
     }
@@ -5619,6 +5619,74 @@ describe('Consolidated Security Audit backend & DB regressions (H1, H3, H4, M1-M
 
           assert.equal(needsPostCloseReconcile({ lastPulledAt: '2026-12-28T09:57:00.000Z' }, Date.parse('2026-12-28T15:32:00+05:30')), true, 'Should require post-close reconcile at 15:32 IST when last pull was 15:27 IST');
           assert.equal(needsPostCloseReconcile({ lastPulledAt: '2026-12-28T10:02:00.000Z' }, Date.parse('2026-12-28T15:33:00+05:30')), false, 'Should skip post-close reconcile once pulled after 15:31 IST');
+
+          // IPO YouTube video matcher, RSS parser, and ipo_video_analyses DB persistence regressions
+          const { matchVideosToIpos, parseYoutubeRssXml } = await import('../server/utils/ipoVideoScanner.mjs');
+          const rssSample = `<feed><entry><yt:videoId>SlfUMqgZ4S8</yt:videoId><title>Oswal Cables IPO Review | Oswal Cables IPO latest GMP | Transline Technologies | Upcoming IPO GMP</title><published>2026-12-27T17:12:15+00:00</published></entry><entry><yt:videoId>bad</yt:videoId><title>Invalid ID</title></entry></feed>`;
+          const rssParsed = parseYoutubeRssXml(rssSample);
+          assert.equal(rssParsed.length, 1);
+          assert.equal(rssParsed[0].videoId, 'SlfUMqgZ4S8');
+
+          const mockIpos = [
+            { id: 'test-oswal', name: 'Oswal Cables Ltd.', market: 'IN' },
+            { id: 'test-transline', name: 'Transline Technologies Ltd.', market: 'IN' },
+            { id: 'test-supreet', name: 'Supreet Chemicals Ltd.', market: 'IN' },
+            { id: 'test-sagar', name: 'Sagar Defence Engineering Ltd.', market: 'IN' },
+            { id: 'test-krishna', name: 'Krishna Buildspace Ltd.', market: 'IN' },
+            { id: 'test-anjali', name: 'Anjali Labtech Ltd.', market: 'IN' },
+            { id: 'test-us', name: 'Oswal US Corp', market: 'US' },
+          ];
+          const mockVideos = [
+            { videoId: 'SlfUMqgZ4S8', title: 'Oswal Cables IPO Review | Oswal Cables IPO latest GMP | Transline Technologies | Upcoming IPO GMP' },
+            { videoId: 'YHCNDam2g9A', title: '3 IPO comparison | Supreet chemicals vs sagar Defence vs Krishna Buildspace | Latest IPO GMP' },
+            { videoId: 'c6YRNAzgbfM', title: 'Anjali Labtech IPO Listing Day Strategy | Upcoming IPO | IPO allotment' },
+          ];
+          const vidMatches = matchVideosToIpos(mockVideos, mockIpos);
+          const pairSet = new Set(vidMatches.map((m) => `${m.ipo.id}:${m.video.videoId}:${m.video.videoType}`));
+          assert.equal(pairSet.has('test-oswal:SlfUMqgZ4S8:review'), true, 'Primary subject Oswal Cables must match');
+          assert.equal(pairSet.has('test-transline:SlfUMqgZ4S8:review'), false, 'Trailing SEO tag Transline Technologies must NOT false-match Oswal review');
+          assert.equal(pairSet.has('test-us:SlfUMqgZ4S8:review'), false, 'US IPOs must never match India YouTube channel videos');
+          assert.equal(pairSet.has('test-supreet:YHCNDam2g9A:comparison'), true);
+          assert.equal(pairSet.has('test-sagar:YHCNDam2g9A:comparison'), true);
+          assert.equal(pairSet.has('test-krishna:YHCNDam2g9A:comparison'), true);
+          assert.equal(pairSet.has('test-anjali:c6YRNAzgbfM:listing_strategy'), true);
+
+          const testIpoVidId = 'eval_ipo_vid_2026';
+          try {
+            const wRes = store.upsertIpoVideoAnalyses([
+              { ipoId: testIpoVidId, videoId: 'bad_id', verdictCode: 'AVOID', summary: 'Should reject' },
+              {
+                ipoId: testIpoVidId, videoId: 'AbCdEfGhIj1', videoTitle: 'Eval IPO Review', videoType: 'review',
+                publishedAt: '2026-12-27T10:00:00Z', verdictCode: 'APPLY_BOTH', verdictLabel: 'Apply Both',
+                expectedListingGain: '20–30%', summary: 'Deep LLM review summary', keyPositives: ['Strong ROE'], keyRisks: ['High P/E'],
+                analysisSource: 'llm_transcript',
+              },
+              {
+                ipoId: testIpoVidId, videoId: 'AbCdEfGhIj2', videoTitle: 'Eval IPO Listing Day Strategy', videoType: 'listing_strategy',
+                publishedAt: '2026-12-28T08:00:00Z', verdictCode: 'APPLY_BOTH', verdictLabel: 'Listing Plan',
+                listingStrategy: 'Book 50% on listing, hold 50%', summary: 'Listing strategy summary',
+                analysisSource: 'llm_transcript',
+              },
+            ]);
+            assert.equal(wRes.written, 2, 'Only valid 11-char YouTube video IDs should persist');
+            // auto_transcript must NOT downgrade an existing llm_transcript row
+            store.upsertIpoVideoAnalyses([{
+              ipoId: testIpoVidId, videoId: 'AbCdEfGhIj1', videoTitle: 'Eval IPO Review', videoType: 'review',
+              verdictCode: 'NEUTRAL', verdictLabel: 'Preview', summary: 'Auto preview should not overwrite LLM',
+              analysisSource: 'auto_transcript',
+            }]);
+            const rowsBack = store.listIpoVideoAnalyses(testIpoVidId);
+            assert.equal(rowsBack.length, 2);
+            const revRow = rowsBack.find((r) => r.videoId === 'AbCdEfGhIj1');
+            assert.equal(revRow?.verdictCode, 'APPLY_BOTH', 'auto_transcript must not overwrite llm_transcript verdict');
+            assert.equal(revRow?.videoUrl, 'https://www.youtube.com/watch?v=AbCdEfGhIj1');
+            const summaryObj = store.buildIpoVideoSummary(rowsBack);
+            assert.equal(summaryObj?.verdictCode, 'APPLY_BOTH');
+            assert.equal(summaryObj?.listingStrategy, 'Book 50% on listing, hold 50%');
+            assert.equal(summaryObj?.videoCount, 2);
+          } finally {
+            db.prepare('DELETE FROM ipo_video_analyses WHERE ipo_id = ?').run(testIpoVidId);
+          }
         } finally {
           store.deleteUserAccount(wlSub12);
         }

@@ -12,6 +12,7 @@ import { handleIntradayRoutes } from './intraday.mjs';
 import { handleWatchlistRoutes } from './watchlist.mjs';
 import { isPlainObject, parsePythonJsonTail, trySendNotModified } from '../utils/http.mjs';
 import { getIndicatorSyncStatus, runIndicatorIntegrityAudit, runIndicatorSync } from '../utils/indicatorSync.mjs';
+import { getIpoVideoScanStatus, scanIpoVideos } from '../utils/ipoVideoScanner.mjs';
 import { fetchKiteOhlcQuotes, isKiteSessionActive } from '../utils/kiteConnect.mjs';
 import { invalidateUserCaches } from '../utils/userCacheCleanup.mjs';
 import {
@@ -564,6 +565,39 @@ export async function handleMarketRoutes(req, res, url, ctx) {
         const ipoJson = JSON.stringify(ipos);
         if (trySendNotModified(req, res, `ipos|${ipoJson}`)) return true;
         res.end(ipoJson);
+        return true;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/ipos/videos/status') {
+        if (!checkRateLimit(`ipovid:get:${sub}`, 60)) {
+          res.statusCode = 429;
+          res.end(JSON.stringify({ ok: false, error: 'Too many IPO video status requests. Please wait a minute.' }));
+          return true;
+        }
+        res.end(JSON.stringify({ ok: true, status: getIpoVideoScanStatus() }));
+        return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/ipos/videos/scan') {
+        if (!checkRateLimit(`ipovid:${sub}`, 4) || !checkRateLimit('ipovid:global', 8)) {
+          res.statusCode = 429;
+          res.end(JSON.stringify({ ok: false, error: 'Too many IPO video scan requests. Please wait a minute.' }));
+          return true;
+        }
+        const body = await readBody(req, 4 * 1024).catch(() => ({}));
+        const force = isPlainObject(body) && body.force === true && isAdminSession(session);
+        const dispatchDeep = !(isPlainObject(body) && body.dispatchDeepAnalysis === false) && isAdminSession(session);
+        req.setTimeout?.(0);
+        res.setTimeout?.(0);
+        const result = await scanIpoVideos({
+          triggerSource: 'manual',
+          force,
+          dispatchDeepAnalysis: dispatchDeep,
+        });
+        if (!result?.ok) {
+          res.statusCode = 502;
+          res.end(JSON.stringify({ ok: false, error: result?.error || 'Could not scan IPO videos', status: result?.status || getIpoVideoScanStatus() }));
+          return true;
+        }
+        res.end(JSON.stringify({ ...result, ipos: store.getIpos() }));
         return true;
       }
       if (req.method === 'POST' && url.pathname === '/api/ipos/refresh') {

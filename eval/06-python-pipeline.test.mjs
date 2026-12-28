@@ -3662,6 +3662,24 @@ with tempfile.TemporaryDirectory() as td_wf:
         port_s28 = pr24.rebuild_user_portfolio(p3c, "p24_u", {})
         s28_t = next(h for h in port_s28["holdings"] if h["sym"] == "SYNC28")["tech"]
         assert s28_t.get("sl") is not None and s28_t["sl"] < 900.0, f"Broker sync LTP drop must resync tech.sl below live LTP: {s28_t}"
+
+        # save_ipo_video_analysis.py validation & temp DB CLI persistence
+        import subprocess, sys, save_ipo_video_analysis as siva
+        assert siva.build_video_analysis_row({"ipoId": "x", "videoId": "invalid"}) is None
+        vr = siva.build_video_analysis_row({"ipoId": "in-test-ipo", "videoId": "SlfUMqgZ4S8", "verdictCode": "HACKED", "keyPositives": ["Good", 123, ""]})
+        assert vr is not None and vr[6] == "https://www.youtube.com/watch?v=SlfUMqgZ4S8" and vr[10] == "NEUTRAL" and json.loads(vr[17]) == ["Good"]
+        with tempfile.TemporaryDirectory() as _vtd:
+            _vdb = os.path.join(_vtd, "vid.db")
+            _vjson = os.path.join(_vtd, "vid.json")
+            with open(_vjson, "w", encoding="utf-8") as vf:
+                json.dump({"items": [{"ipoId": "in-test-ipo", "videoId": "SlfUMqgZ4S8", "videoTitle": "Test Review", "verdictCode": "APPLY_LONG_TERM", "summary": "Solid play"}], "scanMeta": {"matchedIpos": 1, "matchedVideos": 1}}, vf)
+            r_vid = subprocess.run([sys.executable, "save_ipo_video_analysis.py", "--file", _vjson, "--db", _vdb], capture_output=True, text=True, check=True)
+            assert json.loads(r_vid.stdout.strip())["written"] == 1
+            _vc = pydb.get_conn(_vdb)
+            try:
+                assert _vc.execute("SELECT verdict_code FROM ipo_video_analyses WHERE ipo_id='in-test-ipo' AND video_id='SlfUMqgZ4S8'").fetchone()["verdict_code"] == "APPLY_LONG_TERM"
+            finally:
+                _vc.close()
     finally:
         p3c.close()
 

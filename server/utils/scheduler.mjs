@@ -7,6 +7,7 @@ import { refreshGlobalMarketCues } from './globalCuesFetcher.mjs';
 import { DAILY_FX_UPDATE_HHMM, refreshUsdInrRate } from './fxRateSync.mjs';
 import { getIndicatorEodSchedule, isIndicatorSyncRunning, runIndicatorSync } from './indicatorSync.mjs';
 import { isIntradayPullDue, pullNifty50IntradayCandles } from './intradayFetcher.mjs';
+import { DAILY_IPO_VIDEO_SCAN_HHMM, scanIpoVideos } from './ipoVideoScanner.mjs';
 import { syncKitePreMarketAutoHold } from './kiteTicker.mjs';
 import { checkRateLimit } from '../security.mjs';
 import { PREOPEN_UPDATE_HHMM, computeIndiaOpeningImpact } from '../../src/utils/globalCuesModel.js';
@@ -337,6 +338,27 @@ export async function runScheduledTaskForUser(sub, taskKey, { isScheduledTick = 
     return res;
   }
 
+  if (taskKey === 'ipo_video_scan') {
+    if (!isScheduledTick && !isAdmin && (!checkRateLimit(`ipovid:${sub}`, 4) || !checkRateLimit('ipovid:global', 8))) {
+      return { ok: false, status: 429, error: 'Too many IPO video scan requests. Please wait a minute.' };
+    }
+    const scanRes = await scanIpoVideos({
+      triggerSource: isScheduledTick ? 'scheduled_0820' : 'manual',
+      force: false,
+      dispatchDeepAnalysis: Boolean(isScheduledTick || isAdmin),
+    });
+    const res = scanRes?.ok
+      ? {
+          ok: true,
+          summary: scanRes.alreadyRunning
+            ? 'IPO YouTube scan already running'
+            : `Scanned ${scanRes.videosChecked} video(s) · ${scanRes.matchedIpos} IPO(s) analyzed (${scanRes.newVideosFound} new${scanRes.deepAnalysisTriggered ? ', AI analysis dispatched' : ''})`,
+        }
+      : { ok: false, status: 502, error: scanRes?.error || 'Could not scan IPO videos' };
+    store.recordScheduleRun(sub, taskKey, { ...res, scheduled: isScheduledTick, manual: !isScheduledTick });
+    return res;
+  }
+
   return { ok: false, error: 'Unknown scheduled task' };
 }
 
@@ -381,6 +403,17 @@ async function tickGlobalTasks() {
       } catch (err) {
         console.error('[scheduler:global_cues]', err?.message || err);
       }
+    }
+
+    // Automatic morning IPO YouTube video scan (08:20 IST daily, with catch-up if server starts later in the day).
+    if (hhmm >= DAILY_IPO_VIDEO_SCAN_HHMM && !store.hasScheduledIpoVideoScanForDay(day)) {
+      scanIpoVideos({ triggerSource: 'scheduled_0820', force: false, dispatchDeepAnalysis: true })
+        .then((r) => {
+          if (r?.ok && !r.alreadyRunning) {
+            console.log(`[scheduler:ipo_videos] Scanned ${r.videosChecked} video(s), matched ${r.matchedVideos} across ${r.matchedIpos} IPO(s), ${r.newVideosFound} new`);
+          }
+        })
+        .catch((err) => console.error('[scheduler:ipo_videos]', err?.message || err));
     }
 
     // Automatic next-morning Intraday Trade Book purge (08:30 IST daily, plus catch-up for older dates).

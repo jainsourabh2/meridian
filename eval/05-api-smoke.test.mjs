@@ -76,6 +76,7 @@ describe(`Live HTTP API smoke tests (${BASE})`, { skip: !serverReachable && !REQ
       '/api/market/intraday',
       '/api/market/intraday/stock?sym=RELIANCE',
       '/api/market/intraday/tradebook',
+      '/api/ipos/videos/status',
       '/api/admin/users', '/api/admin/api-metrics',
     ];
     for (const ep of gets) {
@@ -91,6 +92,7 @@ describe(`Live HTTP API smoke tests (${BASE})`, { skip: !serverReachable && !REQ
       ['POST', '/api/market/indicators/refresh'],
       ['POST', '/api/market/intraday/refresh'],
       ['POST', '/api/market/intraday/tradebook/clear'],
+      ['POST', '/api/ipos/videos/scan'],
       ['POST', '/api/indices/backtest'],
       ['POST', '/api/analytics/trailing-stops'],
       ['POST', '/api/wealth/import-tradebook'],

@@ -433,7 +433,7 @@ export async function handleLabsRoutes(req, res, url, { session, sub }) {
     const body = await readBody(req, 8 * 1024).catch(() => null);
     if (!isPlainObject(body)) return sendJson(res, { ok: false, error: 'Invalid JSON body' }, 400);
     const task = typeof body.task === 'string' ? body.task.trim() : '';
-    if (task === 'indicators_in' || task === 'indicators_us') {
+    if (task === 'indicators_in' || task === 'indicators_us' || task === 'ipo_video_scan') {
       req.setTimeout?.(0);
       res.setTimeout?.(0);
     }

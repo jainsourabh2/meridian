@@ -1,8 +1,11 @@
-import React, { useMemo, useState } from 'react';
-import { Loader2, RefreshCw } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Clock, ExternalLink, Loader2, PlayCircle, RefreshCw } from 'lucide-react';
 import IpoCard from './IpoCard';
+import { apiPost, clearApiCache } from '../utils/api';
 import { fmtDateTime } from '../utils/format';
 import { effectiveIpoStatus as effectiveStatus } from '../utils/planningMath';
+
+const VIBHOR_CHANNEL_URL = 'https://www.youtube.com/@VibhorVarshney/videos';
 
 export default function IposTab({
   iposData,
@@ -12,14 +15,60 @@ export default function IposTab({
   autoFetch = false,
   refreshing = false,
   onRefresh,
+  onIposUpdated,
+  onToast,
 }) {
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [boardFilter, setBoardFilter] = useState('ALL');
   const [localMarket, setLocalMarket] = useState('ALL');
+  const [videoOnly, setVideoOnly] = useState(false);
   const [query, setQuery] = useState('');
+  const [scannedData, setScannedData] = useState(null);
+  const [scanningVideos, setScanningVideos] = useState(false);
+  const mountedRef = useRef(true);
 
-  const items = iposData?.items || [];
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setScannedData(null);
+  }, [iposData]);
+
+  const effectiveData = scannedData || iposData;
+  const items = effectiveData?.items || [];
+  const videoScan = effectiveData?.videoScan || null;
   const activeMarket = marketFilter !== 'ALL' ? marketFilter : localMarket;
+
+  const handleScanVideos = async () => {
+    if (scanningVideos) return;
+    setScanningVideos(true);
+    try {
+      const r = await apiPost('/api/ipos/videos/scan', {});
+      if (!mountedRef.current) return;
+      if (r?.ok) {
+        if (r.ipos && Array.isArray(r.ipos.items)) {
+          setScannedData(r.ipos);
+        }
+        clearApiCache();
+        onIposUpdated?.();
+        if (r.alreadyRunning) {
+          onToast?.('IPO YouTube scan is already running...');
+        } else {
+          onToast?.(
+            `Scanned ${r.videosChecked ?? 0} videos · ${r.matchedIpos ?? 0} IPOs analyzed (${r.newVideosFound ?? 0} new${r.deepAnalysisTriggered ? ', AI deep analysis started' : ''})`
+          );
+        }
+      } else if (!r?.aborted) {
+        onToast?.(r?.error || 'Could not scan YouTube IPO videos');
+      }
+    } finally {
+      if (mountedRef.current) setScanningVideos(false);
+    }
+  };
 
   const counts = useMemo(() => {
     let total = 0;
@@ -28,23 +77,30 @@ export default function IposTab({
     let closed = 0;
     let inCount = 0;
     let usCount = 0;
+    let videoReviewed = 0;
+    let totalVideos = 0;
     for (const it of items) {
       if (it.market === 'US') usCount += 1;
       else inCount += 1;
       if (activeMarket !== 'ALL' && it.market !== activeMarket) continue;
       total += 1;
+      if (it.videoSummary) {
+        videoReviewed += 1;
+        totalVideos += Number(it.videoSummary.videoCount || it.videoAnalyses?.length || 1);
+      }
       const st = effectiveStatus(it);
       if (st === 'open') open += 1;
       else if (st === 'upcoming') upcoming += 1;
       else closed += 1;
     }
-    return { total, open, upcoming, closed, inCount, usCount };
+    return { total, open, upcoming, closed, inCount, usCount, videoReviewed, totalVideos };
   }, [items, activeMarket]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return items.filter((it) => {
       if (activeMarket !== 'ALL' && it.market !== activeMarket) return false;
+      if (videoOnly && !it.videoSummary) return false;
       const st = effectiveStatus(it);
       if (statusFilter === 'closed') {
         if (st !== 'closed' && st !== 'listed') return false;
@@ -56,12 +112,15 @@ export default function IposTab({
         if ((it.board || '').toLowerCase() !== boardFilter.toLowerCase()) return false;
       }
       if (q) {
-        const hay = `${it.name} ${it.sym} ${it.sector} ${it.exch} ${it.board} ${it.about}`.toLowerCase();
+        const vidText = it.videoSummary
+          ? `${it.videoSummary.verdictLabel || ''} ${it.videoSummary.summary || ''}`
+          : '';
+        const hay = `${it.name} ${it.sym} ${it.sector} ${it.exch} ${it.board} ${it.about} ${vidText}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [items, activeMarket, statusFilter, boardFilter, query]);
+  }, [items, activeMarket, statusFilter, boardFilter, videoOnly, query]);
 
   const groups = useMemo(() => {
     const inMain = [];
@@ -107,22 +166,34 @@ export default function IposTab({
         <div>
           <h2 className="sheet-title">Upcoming &amp; open IPOs (India &amp; US)</h2>
           <p className="sheet-desc">
-            Mainboard, InvIT, and SME issues across NSE/BSE alongside NASDAQ &amp; NYSE offerings and active S-1 filings. Closed IPOs stay visible for 14 days after close, then are removed automatically.
-            {iposData?.updatedAt && (
+            Mainboard, InvIT, and SME issues across NSE/BSE alongside NASDAQ &amp; NYSE offerings and active S-1 filings, enriched with automated YouTube video analysis. Closed IPOs stay visible for 14 days after close.
+            {effectiveData?.updatedAt && (
               <>
-                {' '}Updated{' '}
-                <strong>{fmtDateTime(iposData.updatedAt)}</strong>
+                {' '}Calendar updated{' '}
+                <strong>{fmtDateTime(effectiveData.updatedAt)}</strong>
                 .
               </>
             )}
           </p>
         </div>
-        {autoFetch && onRefresh && (
-          <button type="button" className="btn btn-primary" onClick={onRefresh} disabled={refreshing}>
-            {refreshing ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
-            {refreshing ? 'Refreshing...' : 'Refresh IPOs'}
+        <div style={{ display: 'inline-flex', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={handleScanVideos}
+            disabled={scanningVideos}
+            title="Check Vibhor Varshney YouTube channel for newly posted IPO review videos"
+          >
+            {scanningVideos ? <Loader2 size={14} className="spin" /> : <PlayCircle size={14} />}
+            {scanningVideos ? 'Scanning YouTube...' : 'Scan IPO Videos'}
           </button>
-        )}
+          {autoFetch && onRefresh && (
+            <button type="button" className="btn btn-primary" onClick={onRefresh} disabled={refreshing}>
+              {refreshing ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
+              {refreshing ? 'Refreshing...' : 'Refresh IPOs'}
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="sheet-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -136,6 +207,10 @@ export default function IposTab({
             <strong>{counts.upcoming}</strong>
           </div>
           <div className="ipo-kpi">
+            <span className="muted">Video Analyzed</span>
+            <strong style={{ color: 'var(--accent)' }}>{counts.videoReviewed}</strong>
+          </div>
+          <div className="ipo-kpi">
             <span className="muted">India (NSE/BSE)</span>
             <strong>{counts.inCount}</strong>
           </div>
@@ -143,6 +218,47 @@ export default function IposTab({
             <span className="muted">US (NASDAQ/NYSE)</span>
             <strong>{counts.usCount}</strong>
           </div>
+        </div>
+
+        <div className="ipo-vid-scan-bar">
+          <div className="ipo-vid-scan-info">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span className="ipo-vid-scan-pill">
+                <Clock size={12} /> Morning Auto-Scan · Daily {videoScan?.scheduleHhmm || '08:20'} IST
+              </span>
+              <a
+                href={VIBHOR_CHANNEL_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="ipo-vid-link"
+              >
+                Vibhor Varshney (@VibhorVarshney) <ExternalLink size={11} />
+              </a>
+            </div>
+            <div className="muted num" style={{ fontSize: '0.72rem', marginTop: 3 }}>
+              {counts.videoReviewed > 0 ? (
+                <>
+                  <strong>{counts.videoReviewed}</strong> listed IPO{counts.videoReviewed > 1 ? 's' : ''} enriched with transcript analysis ({counts.totalVideos} video{counts.totalVideos > 1 ? 's' : ''})
+                </>
+              ) : (
+                'No matching YouTube IPO videos analyzed yet'
+              )}
+              {videoScan?.lastScanAt && <> · Last scanned {fmtDateTime(videoScan.lastScanAt)}</>}
+              {videoScan?.unmatchedIndiaIpos?.length > 0 && (
+                <> · {videoScan.unmatchedIndiaIpos.length} SME/InvIT/other issue{videoScan.unmatchedIndiaIpos.length > 1 ? 's' : ''} awaiting video coverage</>
+              )}
+            </div>
+          </div>
+          {counts.videoReviewed > 0 && (
+            <button
+              type="button"
+              className={`btn btn-sm ${videoOnly ? 'btn-primary' : 'btn-ghost'}`}
+              onClick={() => setVideoOnly((v) => !v)}
+              aria-pressed={videoOnly}
+            >
+              <PlayCircle size={13} /> {videoOnly ? `Showing Video Reviews (${counts.videoReviewed})` : `Filter Video Reviews (${counts.videoReviewed})`}
+            </button>
+          )}
         </div>
 
         <div className="toolbar" style={{ padding: 0, border: 0 }}>
@@ -202,10 +318,10 @@ export default function IposTab({
               type="search"
               className="input"
               aria-label="Search IPO, ticker, or sector"
-              placeholder="Search IPO, ticker, sector..."
+              placeholder="Search IPO, ticker, verdict..."
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              style={{ width: 200 }}
+              style={{ width: 210 }}
             />
           </div>
         </div>
@@ -240,7 +356,7 @@ export default function IposTab({
         )}
 
         <div className="notice" style={{ fontSize: 'var(--text-xs)' }}>
-          <strong>Note:</strong> Grey Market Premium (GMP) is unofficial, unregulated, and changes frequently. Always verify final price bands, lot sizes, and risks in the official RHP/DRHP (SEBI) or Form S-1 (SEC EDGAR) before applying.
+          <strong>Note:</strong> Grey Market Premium (GMP) is unofficial, unregulated, and changes frequently. YouTube video analyses summarize third-party SEBI-registered research analyst commentary (Vibhor Varshney) for informational purposes only — always verify final price bands, financials, and risks in the official RHP/DRHP (SEBI) or Form S-1 (SEC EDGAR) before applying.
         </div>
       </div>
     </section>

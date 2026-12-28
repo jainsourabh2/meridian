@@ -214,6 +214,31 @@ export function initSchema(db) {
       apply_url TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_ipos_market_status ON ipos(market, status);
+    CREATE TABLE IF NOT EXISTS ipo_video_analyses (
+      ipo_id TEXT NOT NULL,
+      video_id TEXT NOT NULL,
+      channel_id TEXT NOT NULL DEFAULT 'UCZ56bfzgD7hIYGZ2k5SEtbA',
+      channel_handle TEXT NOT NULL DEFAULT '@VibhorVarshney',
+      channel_name TEXT NOT NULL DEFAULT 'Vibhor Varshney',
+      video_title TEXT NOT NULL,
+      video_url TEXT NOT NULL,
+      video_type TEXT NOT NULL DEFAULT 'review',
+      published_at TEXT,
+      duration_sec INTEGER NOT NULL DEFAULT 0,
+      verdict_code TEXT NOT NULL DEFAULT 'NEUTRAL',
+      verdict_label TEXT NOT NULL DEFAULT '',
+      expected_listing_gain TEXT,
+      expected_subscription TEXT,
+      gmp_mentioned TEXT,
+      summary TEXT NOT NULL DEFAULT '',
+      listing_strategy TEXT,
+      key_positives_json TEXT NOT NULL DEFAULT '[]',
+      key_risks_json TEXT NOT NULL DEFAULT '[]',
+      analysis_source TEXT NOT NULL DEFAULT 'llm_transcript',
+      analyzed_at TEXT NOT NULL,
+      PRIMARY KEY (ipo_id, video_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_ipo_video_ipo_id ON ipo_video_analyses(ipo_id);
     CREATE TABLE IF NOT EXISTS api_metrics (
       day TEXT NOT NULL,
       method TEXT NOT NULL,

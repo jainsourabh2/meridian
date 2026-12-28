@@ -427,6 +427,8 @@ function TabRouter({
             autoFetch={autoFetchEnabled}
             refreshing={iposRefreshing}
             onRefresh={handleRefreshIpos}
+            onIposUpdated={onFxUpdated}
+            onToast={showToast}
           />
         )}
 

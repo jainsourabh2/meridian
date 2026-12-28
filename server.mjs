@@ -89,6 +89,8 @@ const KNOWN_API_PATHS = new Set([
   '/api/instruments/search',
   '/api/ipos',
   '/api/ipos/refresh',
+  '/api/ipos/videos/scan',
+  '/api/ipos/videos/status',
   '/api/kite/config',
   '/api/kite/disconnect',
   '/api/kite/session',
