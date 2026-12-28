@@ -1,15 +1,24 @@
 import React, { useEffect, useId, useMemo, useState } from 'react';
 import { useChartZoom } from '../hooks/useChartZoom';
-import { fmtIsoDayShort, fmtPrice, fmtUsd, isUsHolding } from '../utils/format';
+import { fmtPrice, fmtUsd, isUsHolding } from '../utils/format';
 import { optNum, safePositiveFx } from '../utils/safePrimitives';
 import { detectChartPatterns } from '../utils/chartPatterns';
-import { CHART_RANGES as RANGES, buildPositionedGuides, computeChartGeometry, computeFibonacci } from '../utils/chartMath';
+import {
+  CHART_RANGES as RANGES,
+  buildPositionedGuides,
+  computeChartGeometry,
+  computeChartHoverStyle,
+  computeFibonacci,
+} from '../utils/chartMath';
 import PriceChartLegend from './PriceChartLegend';
 import PriceChartToolbar from './PriceChartToolbar';
-import { ChartCrosshairOverlay, ChartFibOverlay, ChartPatternOverlay } from './PriceChartOverlays';
+import {
+  ChartCrosshairOverlay,
+  ChartFibOverlay,
+  ChartPatternOverlay,
+  PriceChartHoverTooltip,
+} from './PriceChartOverlays';
 
-const inrDecFmt = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const usdDecFmt = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const EMPTY_SERIES = [];
 const CHART_PAD = { top: 14, right: 80, bottom: 26, left: 72 };
 
@@ -40,10 +49,7 @@ export default function PriceChart({
   const fpExact = (v) => {
     const n = optNum(v);
     if (n == null) return '—';
-    const scaled = showUsd ? n / safeFx : n;
-    const sign = scaled < 0 ? '−' : '';
-    const abs = Math.abs(scaled);
-    return showUsd ? `${sign}$${usdDecFmt.format(abs)}` : `${sign}₹${inrDecFmt.format(abs)}`;
+    return showUsd ? fmtUsd(n / safeFx) : fmtPrice(n);
   };
   const isUsStock = isUsHolding(stock);
   const [range, setRange] = useState(defaultRange);
@@ -193,26 +199,10 @@ export default function PriceChart({
 
   const isOwnedPosition = !stock.isWatchlist && !stock.isIndexStock && Number(stock.qty) > 0;
 
-  const fmtAxis = (val) => {
-    const n = optNum(val);
-    if (n == null) return '-';
-    const v = showUsd ? n / safeFx : n;
-    const rounded = Math.round(v * 100) / 100;
-    const pfx = showUsd ? '$' : '₹';
-    if (rounded === 0) return `${pfx}0.00`;
-    const sign = rounded < 0 ? '−' : '';
-    return `${sign}${pfx}${showUsd ? usdDecFmt.format(Math.abs(rounded)) : inrDecFmt.format(Math.abs(rounded))}`;
-  };
-
+  const fmtAxis = fp;
   const fmtGuide = (val) => {
-    const n = optNum(val);
-    if (n == null) return '-';
-    const v = showUsd ? n / safeFx : n;
-    const rounded = Math.round(v * 100) / 100;
-    const pfx = showUsd ? '$' : '';
-    if (rounded === 0) return `${pfx}0.00`;
-    const sign = rounded < 0 ? '−' : '';
-    return `${sign}${pfx}${showUsd ? usdDecFmt.format(Math.abs(rounded)) : inrDecFmt.format(Math.abs(rounded))}`;
+    const formatted = fp(val);
+    return !showUsd && formatted.includes('₹') ? formatted.replace('₹', '') : formatted;
   };
 
   const xLabelCount = large ? 6 : 4;
@@ -413,19 +403,19 @@ export default function PriceChart({
   const hoverBarUp = hoverHasOhlc ? hovered[1] >= hovered[5] : (hoverChgPct == null || hoverChgPct >= 0);
   const hoverTipStyle = (() => {
     if (!hovered || safeHoverIdx === null) return null;
-    const cx = xOf(safeHoverIdx);
-    const cy = yOf(hovered[1]);
-    const xPct = (cx / W) * 100;
-    const yPct = (cy / H) * 100;
-    const flipLeft = xPct > 50;
-    const anchorBottom = yPct > 55;
-    const horizStyle = flipLeft
-      ? { right: `${Math.max(12, Math.min(76, 100 - xPct + 2.2)).toFixed(2)}%` }
-      : { left: `${Math.max(10, Math.min(60, xPct + 2.2)).toFixed(2)}%` };
-    const vertStyle = anchorBottom
-      ? { bottom: `${Math.max(14, Math.min(64, 100 - yPct + 5)).toFixed(2)}%` }
-      : { top: `${Math.max(4, Math.min(48, yPct - 12)).toFixed(2)}%` };
-    return { ...horizStyle, ...vertStyle };
+    return computeChartHoverStyle(xOf(safeHoverIdx), yOf(hovered[1]), W, H, {
+      rightMin: 12,
+      rightMax: 76,
+      leftMin: 10,
+      leftMax: 60,
+      xPad: 2.2,
+      bottomMin: 14,
+      bottomMax: 64,
+      bottomPad: 5,
+      topMin: 4,
+      topMax: 48,
+      topOffset: 12,
+    });
   })();
 
   const hasBb = fullSeries.some((r) => Array.isArray(r) && r[3] != null);
@@ -502,50 +492,15 @@ export default function PriceChart({
         <ChartCrosshairOverlay hovered={hovered} safeHoverIdx={safeHoverIdx} activeType={activeType} lineColor={lineColor} xOf={xOf} yOf={yOf} pad={pad} W={W} H={H} fmtAxis={fmtAxis} slot={slot} candleW={candleW} />
       </svg>
 
-      {hovered && hoverTipStyle && (
-        <div className="candle-hover-tooltip candle-hover-tooltip-compact candle-hover-tooltip-docked" style={hoverTipStyle} role="tooltip" aria-live="off">
-          <div className="candle-tip-head">
-            <span className="candle-tip-dt num">{fmtIsoDayShort(hovered[0])}</span>
-            {hoverChgPct != null && (
-              <span className={`candle-tip-chg num ${hoverChgPct >= 0 ? 'pos' : 'neg'}`}>
-                {hoverChgPct >= 0 ? '+' : ''}{hoverChgPct.toFixed(2)}%
-              </span>
-            )}
-          </div>
-          {hoverHasOhlc ? (
-            <div className="candle-tip-grid num">
-              <div className="candle-tip-kv">
-                <span>Open</span>
-                <strong>{fpExact(hovered[5])}</strong>
-              </div>
-              <div className="candle-tip-kv">
-                <span>High</span>
-                <strong className="pos">{fpExact(hovered[6])}</strong>
-              </div>
-              <div className="candle-tip-kv">
-                <span>Low</span>
-                <strong className="neg">{fpExact(hovered[7])}</strong>
-              </div>
-              <div className="candle-tip-kv">
-                <span>Close</span>
-                <strong className={hoverBarUp ? 'pos' : 'neg'}>{fpExact(hovered[1])}</strong>
-              </div>
-            </div>
-          ) : (
-            <div className="candle-tip-grid num">
-              <div className="candle-tip-kv" style={{ gridColumn: '1 / -1' }}>
-                <span>Close</span>
-                <strong className={hoverBarUp ? 'pos' : 'neg'}>{fpExact(hovered[1])}</strong>
-              </div>
-            </div>
-          )}
-          {showSma && Number.isFinite(hovered[2]) && (
-            <div className="candle-tip-foot num">
-              <span>SMA 50 <strong>{fpExact(hovered[2])}</strong></span>
-            </div>
-          )}
-        </div>
-      )}
+      <PriceChartHoverTooltip
+        hovered={hovered}
+        hoverTipStyle={hoverTipStyle}
+        hoverChgPct={hoverChgPct}
+        hoverHasOhlc={hoverHasOhlc}
+        hoverBarUp={hoverBarUp}
+        showSma={showSma}
+        fpExact={fpExact}
+      />
       </div>
 
       <PriceChartLegend

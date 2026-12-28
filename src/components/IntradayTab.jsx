@@ -25,6 +25,7 @@ import IntradayStrategyGrid from './IntradayStrategyGrid';
 import IntradayTradeBook from './IntradayTradeBook';
 
 export default function IntradayTab({
+  userSub = '',
   marketStatus,
   onToast,
   kiteSessionActive = false,
@@ -536,6 +537,7 @@ export default function IntradayTab({
 
       {/* Bottom Full-Width Daily Intraday Trade Book */}
       <IntradayTradeBook
+        userSub={userSub}
         tradeBook={liveData?.tradeBook}
         strategies={strategies}
         activeStrategyId={strategyId}

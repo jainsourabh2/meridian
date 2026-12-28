@@ -2733,5 +2733,16 @@ describe('Static security & UI contract invariants', () => {
     assert.ok(read('src/components/SectorRotationPanel.jsx').includes("onClick={() => setHovered((prev) => (prev === s.sector ? null : s.sector))}"), 'SectorRotationPanel must support touch tap-to-pin on RRG nodes and rows');
     assert.ok(read('src/hooks/useChartZoom.js').includes('e.touches.length === 2') && read('src/hooks/useChartZoom.js').includes('onTouchMovePinch'), 'useChartZoom must support 2-finger touch pinch-to-zoom');
     assert.ok(read('src/components/OverviewQuickLaunch.jsx').includes("whiteSpace: 'normal'"), 'OverviewQuickLaunch buttons must wrap cleanly on 360px mobile screens');
+
+    // 33. Pass 28 security & refactor invariants (#68, #70): per-user intraday capital storage + logout purge,
+    //     port-443 enforcement in IpoCard, pinned HTTPS agent:false + unref timers, and IPO video scanner prompt framing & cooldowns
+    const tbSrc = read('src/components/IntradayTradeBook.jsx');
+    assert.ok(tbSrc.includes('meridian_intraday_tb_capital') && tbSrc.includes('userSub'), 'IntradayTradeBook must scope trade capital storage per userSub');
+    assert.ok(read('src/hooks/useAuthLifecycle.js').includes('meridian_intraday_tb_capital'), 'clearUserBrowserStorage must clear meridian_intraday_tb_capital keys on logout/switch');
+    assert.ok(read('src/components/IpoCard.jsx').includes("u.port !== '443'"), 'IpoCard resolveSafeApplyTarget must enforce HTTPS port 443');
+    const httpSrc = read('server/utils/http.mjs');
+    assert.ok(httpSrc.includes('agent = false') && httpSrc.includes('agent: false') && httpSrc.includes('deadlineTimer.unref()'), 'server/utils/http.mjs must disable pooled keep-alive agent on pinned HTTPS requests and unref deadline timers');
+    const scanSrc = read('server/utils/ipoVideoScanner.mjs');
+    assert.ok(scanSrc.includes('untrusted_video_metadata_') && scanSrc.includes('MAX_DEEP_ITEMS') && scanSrc.includes('MIN_SCAN_GAP_MS') && scanSrc.includes('rssOk') && scanSrc.includes('browseOk'), 'ipoVideoScanner must enforce nonce prompt delimiters, MAX_DEEP_ITEMS, MIN_SCAN_GAP_MS, and dual-source outage checks');
   });
 });

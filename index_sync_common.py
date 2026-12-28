@@ -15,6 +15,8 @@ from urllib.parse import urljoin, urlparse
 MAX_JSON_BYTES = 20 * 1024 * 1024
 DNS_CACHE_TTL_SEC = 15.0
 _DNS_CACHE_MAX_ENTRIES = 512
+VALID_USD_INR_MIN = 40.0
+VALID_USD_INR_MAX = 200.0
 
 DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -79,7 +81,7 @@ def _ensure_urllib3_pin_hook():
 
             u3_conn.create_connection = _pinned_create_connection
             _PIN_HOOK_INSTALLED = True
-        except Exception:
+        except (ImportError, AttributeError):
             pass
 
 
@@ -461,14 +463,66 @@ def download_bounded(url, allowed_hosts, headers, max_bytes, timeout=12, max_red
 
 
 def safe_float(v):
-    """Coerce numeric scalar to a finite float, rejecting booleans and NaN/Inf."""
+    """Coerce numeric scalar to a finite float, rejecting booleans and NaN/Inf and normalizing -0.0."""
     if v is None or isinstance(v, bool):
         return None
     try:
         n = float(v)
-        return n if math.isfinite(n) else None
+        if not math.isfinite(n):
+            return None
+        return 0.0 if n == 0 else n
     except (TypeError, ValueError):
         return None
+
+
+def valid_usd_inr(v):
+    """Return finite USD/INR rate strictly within [40.0, 200.0], else None."""
+    n = safe_float(v)
+    return n if (n is not None and VALID_USD_INR_MIN <= n <= VALID_USD_INR_MAX) else None
+
+
+_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
+
+
+def clean_str(v, default=None, max_len=2000):
+    """Sanitize a scalar value to a bounded control-char-free string, rejecting dicts/lists/bools."""
+    if v is None or isinstance(v, (dict, list, bool)):
+        return default
+    s = _CTRL_RE.sub(" ", str(v)).strip()
+    return s[:max_len] if s else default
+
+
+def clean_sub(raw_sub):
+    """Sanitize a user subject key by stripping ASCII control characters and whitespace."""
+    if raw_sub is None or isinstance(raw_sub, (dict, list, bool)):
+        return ""
+    return _CTRL_RE.sub("", str(raw_sub)).strip()
+
+
+def sanitize_str_list(raw_val, max_items=20, max_len=300):
+    """Filter a list strictly to bounded, non-empty, control-char-free plain strings."""
+    if not isinstance(raw_val, list):
+        return []
+    out = []
+    for elem in raw_val:
+        if not isinstance(elem, str):
+            continue
+        cleaned = _CTRL_RE.sub(" ", elem).strip()
+        if not cleaned:
+            continue
+        out.append(cleaned[:max_len])
+        if len(out) >= max_items:
+            break
+    return out
+
+
+def sanitize_sym(raw_sym, max_len=24):
+    """Normalize a ticker symbol, stripping unsafe chars, leading punctuation, '..' runs, and trailing dots."""
+    s = re.sub(r"[^A-Z0-9.&_-]+", "", str(raw_sym or "").upper().strip())
+    s = re.sub(r"^[^A-Z0-9]+", "", s)
+    while ".." in s:
+        s = s.replace("..", ".")
+    return s.strip(".")[:max_len].rstrip(".")
 
 
 _NUM_CORE_RE = r"[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?"
@@ -491,7 +545,9 @@ def _parse_formatted_float(v):
         return None
     if isinstance(v, (int, float)):
         fv = float(v)
-        return fv if math.isfinite(fv) else None
+        if not math.isfinite(fv):
+            return None
+        return 0.0 if fv == 0 else fv
     s = str(v).strip()
     if not s or s in ("-", "--") or _PROSE_REJECT_RE.search(s):
         return None
@@ -504,7 +560,9 @@ def _parse_formatted_float(v):
             n = float(m_paren.group(1))
         except ValueError:
             return None
-        return -abs(n) if math.isfinite(n) else None
+        if not math.isfinite(n):
+            return None
+        return 0.0 if n == 0 else -abs(n)
     m_sc = _SIGNED_CURR_RE.match(s)
     if m_sc:
         try:
@@ -513,7 +571,8 @@ def _parse_formatted_float(v):
             return None
         if not math.isfinite(n):
             return None
-        return -n if m_sc.group(1) == "-" else n
+        res = -n if m_sc.group(1) == "-" else n
+        return 0.0 if res == 0 else res
     m_plain = _PLAIN_NUM_RE.match(s)
     if not m_plain:
         return None
@@ -521,7 +580,9 @@ def _parse_formatted_float(v):
         n = float(m_plain.group(1))
     except ValueError:
         return None
-    return n if math.isfinite(n) else None
+    if not math.isfinite(n):
+        return None
+    return 0.0 if n == 0 else n
 
 
 def parse_numeric(v):

@@ -47,7 +47,7 @@ export function decodeKiteBinaryPacket(rawBuf) {
     : null;
   if (!buf || buf.length <= 2) return [];
 
-  const count = buf.readUInt16BE(0);
+  const count = Math.min(buf.readUInt16BE(0), Math.floor((buf.length - 2) / 10));
   const ticks = [];
   let offset = 2;
 
@@ -170,7 +170,7 @@ onKiteSessionActivated((newToken) => {
   reconnectAttempt = 0;
   reconnectExhausted = false;
   consecutivePreOpenCloses = 0;
-  lastError = '';
+  lastError = null;
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
@@ -395,6 +395,7 @@ function subscribeCurrentUniverse() {
   try {
     if (toUnsub.length) {
       ws.send(JSON.stringify({ a: 'unsubscribe', v: toUnsub }));
+      for (const tok of toUnsub) delete latestSnapshot[String(tok)];
     }
     if (toSub.length) {
       ws.send(JSON.stringify({ a: 'subscribe', v: toSub }));
@@ -474,6 +475,36 @@ function scheduleReconnect() {
   if (typeof reconnectTimer.unref === 'function') reconnectTimer.unref();
 }
 
+function detachDeadSocket(socket, closeReason, errMsg) {
+  clearWsTimers();
+  ws = null;
+  wsAuthToken = '';
+  wsState = 'disconnected';
+  subscribedTokens = [];
+  lastError = errMsg;
+  try { socket.close(4000, closeReason); } catch {}
+  if (!isKiteSessionActive()) {
+    stopKiteTicker('Kite Connect daily session expired.');
+    return;
+  }
+  broadcastStatus();
+  if (clients.size > 0 || intradayBgHold) {
+    scheduleReconnect();
+  } else {
+    stopFlushLoop();
+  }
+}
+
+function closeClientStream(client) {
+  if (client.keepaliveTimer) {
+    clearInterval(client.keepaliveTimer);
+    client.keepaliveTimer = null;
+  }
+  try {
+    if (!client.res.writableEnded) client.res.end();
+  } catch {}
+}
+
 function ensureKiteTickerConnected() {
   if (idleTimer) {
     clearTimeout(idleTimer);
@@ -524,23 +555,7 @@ function ensureKiteTickerConnected() {
   connectTimer = setTimeout(() => {
     connectTimer = null;
     if (ws === socket && socket.readyState === 0) {
-      clearWsTimers();
-      ws = null;
-      wsAuthToken = '';
-      wsState = 'disconnected';
-      subscribedTokens = [];
-      lastError = 'Kite WebSocket connection timed out; reconnecting.';
-      try { socket.close(4000, 'connect_timeout'); } catch {}
-      if (!isKiteSessionActive()) {
-        stopKiteTicker('Kite Connect daily session expired.');
-        return;
-      }
-      broadcastStatus();
-      if (clients.size > 0 || intradayBgHold) {
-        scheduleReconnect();
-      } else {
-        stopFlushLoop();
-      }
+      detachDeadSocket(socket, 'connect_timeout', 'Kite WebSocket connection timed out; reconnecting.');
     }
   }, CONNECT_TIMEOUT_MS);
   if (typeof connectTimer.unref === 'function') connectTimer.unref();
@@ -564,23 +579,7 @@ function ensureKiteTickerConnected() {
       }
       if (Date.now() - lastFrameAt > HEARTBEAT_WATCHDOG_MS) {
         // Immediately detach half-open socket instead of waiting for peer Close frame (undici stays in CLOSING indefinitely on blackholed TCP)
-        clearWsTimers();
-        ws = null;
-        wsAuthToken = '';
-        wsState = 'disconnected';
-        subscribedTokens = [];
-        lastError = 'Kite WebSocket heartbeat timed out; reconnecting.';
-        try { socket.close(4000, 'heartbeat_timeout'); } catch {}
-        if (!isKiteSessionActive()) {
-          stopKiteTicker('Kite Connect daily session expired.');
-          return;
-        }
-        broadcastStatus();
-        if (clients.size > 0 || intradayBgHold) {
-          scheduleReconnect();
-        } else {
-          stopFlushLoop();
-        }
+        detachDeadSocket(socket, 'heartbeat_timeout', 'Kite WebSocket heartbeat timed out; reconnecting.');
       }
     }, WATCHDOG_CHECK_MS);
     if (typeof watchdogTimer.unref === 'function') watchdogTimer.unref();
@@ -681,7 +680,7 @@ function ensureKiteTickerConnected() {
         reconnectAttempt = 0;
         reconnectExhausted = false;
         consecutivePreOpenCloses = 0;
-        lastError = '';
+        lastError = null;
         broadcastStatus();
         ensureKiteTickerConnected();
         return;
@@ -720,13 +719,7 @@ function ensureKiteTickerConnected() {
 function removeClient(client) {
   if (!clients.has(client)) return;
   clients.delete(client);
-  if (client.keepaliveTimer) {
-    clearInterval(client.keepaliveTimer);
-    client.keepaliveTimer = null;
-  }
-  try {
-    if (!client.res.writableEnded) client.res.end();
-  } catch {}
+  closeClientStream(client);
   if (clients.size > 0) {
     subscribeCurrentUniverse();
   } else if (ws && intradayBgHold) {
@@ -845,6 +838,7 @@ export function stopKiteTicker(reason = '') {
   latestSnapshot = Object.create(null);
   snapshotSessionDay = '';
   subscribedTokens = [];
+  tokenToMeta.clear();
   reconnectAttempt = 0;
   reconnectExhausted = false;
   consecutivePreOpenCloses = 0;
@@ -859,17 +853,11 @@ export function stopKiteTicker(reason = '') {
   for (const client of [...clients]) {
     writeSseEvent(client.res, 'status', statusForClient(client));
     clients.delete(client);
-    if (client.keepaliveTimer) {
-      clearInterval(client.keepaliveTimer);
-      client.keepaliveTimer = null;
-    }
-    try {
-      if (!client.res.writableEnded) client.res.end();
-    } catch {}
+    closeClientStream(client);
   }
 }
 
-export function getKiteTickerStatus({ isAdmin = true, allowedSyms = null, allowedTokens = null } = {}) {
+export function getKiteTickerStatus({ isAdmin = false, allowedSyms = null, allowedTokens = null } = {}) {
   let subCount = subscribedTokens.length;
   if (!isAdmin) {
     if (allowedTokens && typeof allowedTokens.has === 'function') {

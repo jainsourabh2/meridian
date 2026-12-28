@@ -25,6 +25,19 @@ import { useLivePortfolioOverlay } from './hooks/useLivePortfolioOverlay';
 import { useIndicatorAndFxRefresh } from './hooks/useIndicatorAndFxRefresh';
 import { applyLiveTicksToWatchlist } from './utils/portfolioLiveOverlay';
 
+const ALLOWED_KITE_CALLBACK_ERRORS = new Set([
+  'Too many Kite login attempts. Please wait a minute.',
+  'Admin sign-in is required to connect Kite Connect.',
+  'Kite API key is not configured.',
+  'Add your Kite API secret in Connect Brokers before signing in.',
+  'Too many Kite callback attempts. Please wait a minute.',
+  'Admin session expired. Sign in to Meridian and retry Kite Connect.',
+  'Zerodha Kite login was cancelled or denied.',
+  'Invalid or expired Kite Connect login state. Please retry from Connect Brokers.',
+  'Kite Connect session exchange failed.',
+  'Kite Connect sign-in timed out. Please try again.',
+]);
+
 export default function App() {
   // Promote preloaded Inter font stylesheet asynchronously after mount (CSP-safe, zero FCP blocking)
   useEffect(() => {
@@ -386,8 +399,9 @@ function WorkspaceApp() {
     [performLogout, sessionTeardownDeps]
   );
 
-  const activeBrokers = auth.user?.brokers || (auth.user?.zerodha ? { zerodha: auth.user.zerodha } : {});
-  const activeConnectedBrokers = Object.values(activeBrokers).filter((b) => b?.connected).length;
+  const user = auth.user;
+  const brokers = user?.brokers || (user?.zerodha ? { zerodha: user.zerodha } : {});
+  const connectedBrokerCount = Object.values(brokers).filter((b) => b?.connected).length;
   const workbenchActive = Boolean(
     !error &&
     !auth.loading &&
@@ -395,7 +409,7 @@ function WorkspaceApp() {
     auth.authenticated &&
     portfolio &&
     !showOnboarding &&
-    (activeConnectedBrokers > 0 || skipConnect || tab === 'admin' || auth.user?.provider === 'admin')
+    (connectedBrokerCount > 0 || skipConnect || tab === 'admin' || user?.provider === 'admin')
   );
 
   useEffect(() => {
@@ -470,19 +484,7 @@ function WorkspaceApp() {
         }
       });
     } else if (kiteErr) {
-      const allowedKiteErrors = new Set([
-        'Too many Kite login attempts. Please wait a minute.',
-        'Admin sign-in is required to connect Kite Connect.',
-        'Kite API key is not configured.',
-        'Add your Kite API secret in Connect Brokers before signing in.',
-        'Too many Kite callback attempts. Please wait a minute.',
-        'Admin session expired. Sign in to Meridian and retry Kite Connect.',
-        'Zerodha Kite login was cancelled or denied.',
-        'Invalid or expired Kite Connect login state. Please retry from Connect Brokers.',
-        'Kite Connect session exchange failed.',
-        'Kite Connect sign-in timed out. Please try again.',
-      ]);
-      const cleanErr = allowedKiteErrors.has(kiteErr.trim())
+      const cleanErr = ALLOWED_KITE_CALLBACK_ERRORS.has(kiteErr.trim())
         ? kiteErr.trim()
         : 'Could not complete Zerodha Kite Connect sign-in. Please retry from Connect Brokers.';
       showToast(cleanErr);
@@ -592,9 +594,6 @@ function WorkspaceApp() {
     );
   }
 
-  const user = auth.user;
-  const brokers = user?.brokers || (user?.zerodha ? { zerodha: user.zerodha } : {});
-  const connectedBrokerCount = Object.values(brokers).filter((b) => b?.connected).length;
   const initials = (user?.name || user?.email || 'U')
     .split(/\s+/)
     .map((p) => p[0])

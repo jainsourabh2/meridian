@@ -4,41 +4,46 @@ import argparse
 import os
 import re
 import sys
-from datetime import datetime, timezone
+from datetime import datetime
 
 PROJ = os.path.dirname(os.path.abspath(__file__))
 if PROJ not in sys.path:
     sys.path.insert(0, PROJ)
 import db
-from index_sync_common import load_json
+from index_sync_common import clean_str, load_json, safe_float, sanitize_str_list
 
-VALID_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+VALID_VIDEO_ID_RE = re.compile(r"[A-Za-z0-9_-]{11}")
 VALID_VIDEO_TYPES = frozenset({"review", "comparison", "listing_strategy"})
 VALID_VERDICT_CODES = frozenset({"APPLY_BOTH", "APPLY_LONG_TERM", "APPLY_LISTING", "WAIT_DAY3", "NEUTRAL", "AVOID"})
 VALID_ANALYSIS_SOURCES = frozenset({"llm_transcript", "auto_transcript"})
+MAX_VIDEO_ITEMS = 500
+
+
+def _is_valid_iso_date(val):
+    if not isinstance(val, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", val):
+        return False
+    try:
+        datetime.strptime(val, "%Y-%m-%d")
+        return True
+    except ValueError:
+        return False
 
 
 def _opt_str(v, default=None, max_len=2000):
-    if v is None or isinstance(v, (dict, list, bool)):
-        return default
-    s = re.sub(r"[\x00-\x1f\x7f]+", " ", str(v)).strip()
-    return s[:max_len] if s else default
+    return clean_str(v, default=default, max_len=max_len)
 
 
 def _sanitize_str_list(raw_val, max_items=10, max_len=320):
-    if not isinstance(raw_val, list):
-        return []
-    out = []
-    for elem in raw_val:
-        if not isinstance(elem, str):
-            continue
-        cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", elem).strip()
-        if not cleaned:
-            continue
-        out.append(cleaned[:max_len])
-        if len(out) >= max_items:
-            break
-    return out
+    return sanitize_str_list(raw_val, max_items=max_items, max_len=max_len)
+
+
+def _clamp_nonneg_int(v, max_val=10**9):
+    n = safe_float(v)
+    if n is None:
+        return None
+    if n <= 0:
+        return 0
+    return int(round(min(float(max_val), n)))
 
 
 def build_video_analysis_row(it, now_iso=None):
@@ -46,7 +51,7 @@ def build_video_analysis_row(it, now_iso=None):
         return None
     ipo_id = _opt_str(it.get("ipoId") or it.get("ipo_id"), "", max_len=120)
     video_id = (_opt_str(it.get("videoId") or it.get("video_id"), "", max_len=20) or "").strip()
-    if not ipo_id or not VALID_VIDEO_ID_RE.match(video_id):
+    if not ipo_id or not VALID_VIDEO_ID_RE.fullmatch(video_id):
         return None
 
     video_type = (_opt_str(it.get("videoType") or it.get("video_type"), "review", max_len=32) or "review").lower()
@@ -61,13 +66,11 @@ def build_video_analysis_row(it, now_iso=None):
     if analysis_source not in VALID_ANALYSIS_SOURCES:
         analysis_source = "llm_transcript"
 
-    try:
-        dur_raw = it.get("durationSec") if it.get("durationSec") is not None else it.get("duration_sec")
-        duration_sec = max(0, min(86400, int(round(float(dur_raw))))) if dur_raw is not None and not isinstance(dur_raw, bool) else 0
-    except (ValueError, TypeError):
-        duration_sec = 0
+    dur_raw = it.get("durationSec") if it.get("durationSec") is not None else it.get("duration_sec")
+    dur_val = _clamp_nonneg_int(dur_raw, max_val=86400)
+    duration_sec = dur_val if dur_val is not None else 0
 
-    now = now_iso or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    now = now_iso or db.utc_now_iso()
     positives = _sanitize_str_list(it.get("keyPositives") if it.get("keyPositives") is not None else it.get("key_positives"))
     risks = _sanitize_str_list(it.get("keyRisks") if it.get("keyRisks") is not None else it.get("key_risks"))
 
@@ -99,7 +102,7 @@ def build_video_analysis_row(it, now_iso=None):
 def upsert_video_analyses(conn, rows):
     if not rows:
         return 0
-    conn.executemany(
+    cur = conn.executemany(
         """INSERT INTO ipo_video_analyses (
              ipo_id, video_id, channel_id, channel_handle, channel_name,
              video_title, video_url, video_type, published_at, duration_sec,
@@ -126,10 +129,12 @@ def upsert_video_analyses(conn, rows):
              key_positives_json = excluded.key_positives_json,
              key_risks_json = excluded.key_risks_json,
              analysis_source = excluded.analysis_source,
-             analyzed_at = excluded.analyzed_at""",
+             analyzed_at = excluded.analyzed_at
+           WHERE excluded.analysis_source = 'llm_transcript'
+              OR ipo_video_analyses.analysis_source != 'llm_transcript'""",
         rows,
     )
-    return len(rows)
+    return max(0, int(cur.rowcount)) if cur.rowcount is not None and cur.rowcount >= 0 else len(rows)
 
 
 def main():
@@ -144,16 +149,17 @@ def main():
         raise SystemExit(f"Failed to read --file: {exc}") from exc
 
     if isinstance(payload, list):
-        items = payload
+        items = payload[:MAX_VIDEO_ITEMS]
         scan_meta = None
     elif isinstance(payload, dict):
-        items = payload.get("items") if isinstance(payload.get("items"), list) else []
+        raw_items = payload.get("items")
+        items = raw_items[:MAX_VIDEO_ITEMS] if isinstance(raw_items, list) else []
         scan_meta = payload.get("scanMeta") if isinstance(payload.get("scanMeta"), dict) else None
     else:
         items = []
         scan_meta = None
 
-    now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    now_iso = db.utc_now_iso()
     rows = [r for r in (build_video_analysis_row(it, now_iso) for it in items) if r is not None]
 
     conn = db.get_conn(args.db or None)
@@ -162,7 +168,7 @@ def main():
             written = upsert_video_analyses(conn, rows)
             if scan_meta is not None:
                 existing_raw = conn.execute("SELECT value FROM meta WHERE key = 'ipo_video_scan_json'").fetchone()
-                cur = db.parse_json_safe(existing_raw["value"], {}) if existing_raw else {}
+                cur = db._safe_json(existing_raw["value"], {}) if existing_raw else {}
                 if not isinstance(cur, dict):
                     cur = {}
                 merged = {
@@ -179,14 +185,12 @@ def main():
                     "error": None,
                 }
                 for int_k in ("videosChecked", "matchedIpos", "matchedVideos", "newVideosFound"):
-                    if scan_meta.get(int_k) is not None:
-                        try:
-                            merged[int_k] = max(0, int(scan_meta[int_k]))
-                        except (ValueError, TypeError):
-                            pass
+                    clamped = _clamp_nonneg_int(scan_meta.get(int_k))
+                    if clamped is not None:
+                        merged[int_k] = clamped
                 if isinstance(scan_meta.get("unmatchedIndiaIpos"), list):
                     merged["unmatchedIndiaIpos"] = _sanitize_str_list(scan_meta["unmatchedIndiaIpos"], 40, 120)
-                if isinstance(scan_meta.get("lastScheduledDay"), str) and re.match(r"^\d{4}-\d{2}-\d{2}$", scan_meta["lastScheduledDay"]):
+                if _is_valid_iso_date(scan_meta.get("lastScheduledDay")):
                     merged["lastScheduledDay"] = scan_meta["lastScheduledDay"]
                 conn.execute(
                     "INSERT INTO meta (key, value) VALUES ('ipo_video_scan_json', ?) "

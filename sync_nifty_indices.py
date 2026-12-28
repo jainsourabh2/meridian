@@ -272,7 +272,7 @@ def _download_bhav_day(day_iso, sym_set, timeout=12):
                 return day_iso, None
             csv_name = next((n for n in names if n.lower().endswith(".csv")), names[0])
             info = zf.getinfo(csv_name)
-            if info.file_size > MAX_UNZIPPED_BYTES:
+            if info.is_dir() or info.file_size > MAX_UNZIPPED_BYTES:
                 return day_iso, None
             rows = {}
             with zf.open(info) as f:

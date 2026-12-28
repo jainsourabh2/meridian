@@ -6,6 +6,7 @@ import math
 import os
 import re
 import sqlite3
+import stat
 from datetime import datetime, timedelta, timezone
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -21,13 +22,17 @@ def utc_now_iso():
 
 
 def _safe_float(v, default=0.0):
+    d = float(default)
+    d = 0.0 if d == 0 else d
     if v is None or isinstance(v, bool):
-        return float(default)
+        return d
     try:
         n = float(v)
-        return n if math.isfinite(n) else float(default)
+        if not math.isfinite(n):
+            return d
+        return 0.0 if n == 0 else n
     except (TypeError, ValueError):
-        return float(default)
+        return d
 
 
 def _safe_opt_float(v):
@@ -35,7 +40,9 @@ def _safe_opt_float(v):
         return None
     try:
         n = float(v)
-        return n if math.isfinite(n) else None
+        if not math.isfinite(n):
+            return None
+        return 0.0 if n == 0 else n
     except (TypeError, ValueError):
         return None
 
@@ -72,6 +79,9 @@ def _safe_json(raw, default):
     except (TypeError, ValueError):
         return default
 
+
+parse_json_safe = _safe_json
+
 PROJ = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_DB = os.path.join(PROJ, "data", "meridian.db")
 
@@ -89,6 +99,233 @@ def _tighten_db_perms(path):
                 os.chmod(p_sib, 0o600)
             except OSError:
                 pass
+
+
+def _migrate_watchlist_items_market(conn):
+    wl_cols = {r["name"] for r in conn.execute("PRAGMA table_info(watchlist_items)").fetchall()}
+    if "market" in wl_cols:
+        return
+    with write_tx(conn):
+        conn.execute(
+            """CREATE TABLE watchlist_items_new (
+              sub TEXT NOT NULL REFERENCES users(sub) ON DELETE CASCADE,
+              sym TEXT NOT NULL,
+              market TEXT NOT NULL DEFAULT 'IN',
+              exch TEXT NOT NULL DEFAULT 'NSE',
+              position INTEGER NOT NULL DEFAULT 0,
+              status TEXT NOT NULL DEFAULT 'pending_fetch',
+              added_at TEXT,
+              updated_at TEXT,
+              data_json TEXT NOT NULL,
+              PRIMARY KEY (sub, sym, market)
+            )"""
+        )
+        conn.execute(
+            """INSERT OR IGNORE INTO watchlist_items_new (sub, sym, market, exch, position, status, added_at, updated_at, data_json)
+            SELECT sub,
+              CASE
+                WHEN UPPER(sym) LIKE '%.US' OR UPPER(sym) LIKE '%.IN' OR UPPER(sym) LIKE '%.NS' OR UPPER(sym) LIKE '%.BO'
+                THEN UPPER(SUBSTR(sym, 1, LENGTH(sym) - 3))
+                ELSE UPPER(sym)
+              END,
+              CASE
+                WHEN UPPER(sym) LIKE '%.US' THEN 'US'
+                WHEN UPPER(sym) LIKE '%.IN' OR UPPER(sym) LIKE '%.NS' OR UPPER(sym) LIKE '%.BO' THEN 'IN'
+                WHEN UPPER(exch) IN ('NASDAQ','NYSE','AMEX','ARCA','BATS','US','OTC','NMS','NYQ') THEN 'US'
+                ELSE 'IN'
+              END,
+              exch, position, status, added_at, updated_at, data_json
+            FROM watchlist_items"""
+        )
+        conn.execute("DROP TABLE watchlist_items")
+        conn.execute("ALTER TABLE watchlist_items_new RENAME TO watchlist_items")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_watchlist_sub_pos ON watchlist_items(sub, position ASC, added_at DESC)")
+
+
+def _migrate_trailing_stops(conn):
+    ts_cols = {r["name"] for r in conn.execute("PRAGMA table_info(trailing_stops)").fetchall()}
+    if "market" not in ts_cols:
+        with write_tx(conn):
+            conn.execute("ALTER TABLE trailing_stops ADD COLUMN market TEXT NOT NULL DEFAULT ''")
+    ts_row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'trailing_stops'").fetchone()
+    if ts_row and ts_row["sql"] and not re.search(r"UNIQUE\s*\(\s*sub\s*,\s*sym\s*,\s*market\s*\)", ts_row["sql"], re.I):
+        with write_tx(conn):
+            has_orphan_ts = conn.execute(
+                "SELECT 1 FROM trailing_stops WHERE sub NOT IN (SELECT sub FROM users) LIMIT 1"
+            ).fetchone() is not None
+            sub_col_def = "sub TEXT NOT NULL," if has_orphan_ts else "sub TEXT NOT NULL REFERENCES users(sub) ON DELETE CASCADE,"
+            conn.execute(
+                f"""CREATE TABLE trailing_stops_new (
+                  id TEXT PRIMARY KEY,
+                  {sub_col_def}
+                  sym TEXT NOT NULL,
+                  market TEXT NOT NULL DEFAULT '',
+                  mode TEXT NOT NULL DEFAULT 'pct',
+                  param REAL NOT NULL DEFAULT 10,
+                  peak_price REAL NOT NULL DEFAULT 0,
+                  peak_date TEXT,
+                  active INTEGER NOT NULL DEFAULT 1,
+                  triggered_at TEXT,
+                  note TEXT,
+                  updated_at TEXT NOT NULL,
+                  created_at TEXT NOT NULL,
+                  UNIQUE(sub, sym, market)
+                )"""
+            )
+            conn.execute(
+                """INSERT OR IGNORE INTO trailing_stops_new (id, sub, sym, market, mode, param, peak_price, peak_date, active, triggered_at, note, updated_at, created_at)
+                SELECT id, sub, sym, COALESCE(market, ''), mode, param, peak_price, peak_date, active, triggered_at, note, updated_at, created_at
+                FROM trailing_stops"""
+            )
+            conn.execute("DROP TABLE trailing_stops")
+            conn.execute("ALTER TABLE trailing_stops_new RENAME TO trailing_stops")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_trailing_stops_sub ON trailing_stops(sub)")
+    if not conn.execute(
+        """SELECT 1 FROM trailing_stops
+           WHERE TRIM(sym) != '' AND (
+             market = ''
+             OR sym != UPPER(sym)
+             OR (LENGTH(sym) > 3 AND (UPPER(sym) LIKE '%.US' OR UPPER(sym) LIKE '%.IN' OR UPPER(sym) LIKE '%.NS' OR UPPER(sym) LIKE '%.BO'))
+           ) LIMIT 1"""
+    ).fetchone():
+        return
+    with write_tx(conn):
+        all_ts = conn.execute("SELECT rowid, id, sub, sym, market, updated_at, created_at FROM trailing_stops").fetchall()
+        groups = {}
+        for r in all_ts:
+            raw_u = str(r["sym"] or "").strip().upper()
+            if not raw_u:
+                continue
+            has_us = raw_u.endswith(".US")
+            has_in = raw_u.endswith((".IN", ".NS", ".BO"))
+            norm_sym = raw_u
+            while len(norm_sym) > 3 and norm_sym.endswith((".US", ".IN", ".NS", ".BO")):
+                norm_sym = norm_sym[:-3]
+            cur_mkt = str(r["market"] or "").strip().upper()
+            if has_us:
+                norm_mkt = "US"
+            elif has_in:
+                norm_mkt = "IN"
+            elif cur_mkt in ("US", "IN"):
+                norm_mkt = cur_mkt
+            else:
+                h_row = conn.execute(
+                    """SELECT market, exch FROM holdings
+                       WHERE sub = ? AND UPPER(sym) IN (?, ?, ?, ?, ?)
+                       ORDER BY CASE WHEN UPPER(sym) = ? THEN 0 ELSE 1 END
+                       LIMIT 1""",
+                    (r["sub"], norm_sym, f"{norm_sym}.US", f"{norm_sym}.IN", f"{norm_sym}.NS", f"{norm_sym}.BO", norm_sym),
+                ).fetchone()
+                if h_row:
+                    norm_mkt = "US" if (h_row["market"] == "US" or str(h_row["exch"] or "").strip().upper() in US_EXCH) else "IN"
+                else:
+                    w_rows = conn.execute(
+                        "SELECT DISTINCT market FROM watchlist_items WHERE sub = ? AND UPPER(sym) IN (?, ?, ?, ?, ?)",
+                        (r["sub"], norm_sym, f"{norm_sym}.US", f"{norm_sym}.IN", f"{norm_sym}.NS", f"{norm_sym}.BO"),
+                    ).fetchall()
+                    if len(w_rows) == 1 and w_rows[0]["market"] in ("US", "IN"):
+                        norm_mkt = w_rows[0]["market"]
+                    else:
+                        in_us_idx = conn.execute("SELECT 1 FROM us_index_stocks WHERE UPPER(sym) = ? LIMIT 1", (norm_sym,)).fetchone()
+                        in_in_idx = conn.execute("SELECT 1 FROM index_stocks WHERE UPPER(sym) = ? LIMIT 1", (norm_sym,)).fetchone()
+                        norm_mkt = "US" if (in_us_idx and not in_in_idx) else "IN"
+            key = (r["sub"], norm_mkt, norm_sym)
+            groups.setdefault(key, []).append({
+                "rowid": r["rowid"],
+                "id": r["id"],
+                "sym": r["sym"],
+                "market": r["market"],
+                "updated_at": str(r["updated_at"] or ""),
+                "created_at": str(r["created_at"] or ""),
+                "norm_sym": norm_sym,
+                "norm_mkt": norm_mkt,
+                "canonical": 1 if (r["sym"] == norm_sym and r["market"] == norm_mkt) else 0,
+            })
+        to_update = []
+        for rows in groups.values():
+            rows.sort(
+                key=lambda x: (x["updated_at"], x["canonical"], x["created_at"], int(x["rowid"] or 0)),
+                reverse=True,
+            )
+            winner, losers = rows[0], rows[1:]
+            for loser in losers:
+                conn.execute("DELETE FROM trailing_stops WHERE id = ?", (loser["id"],))
+            if winner["sym"] != winner["norm_sym"] or winner["market"] != winner["norm_mkt"]:
+                to_update.append(winner)
+        for w in to_update:
+            conn.execute("UPDATE trailing_stops SET sym = ?, market = ? WHERE id = ?", (w["norm_sym"], w["norm_mkt"], w["id"]))
+
+
+def _migrate_user_charts_market(conn):
+    uc_cols = {r["name"] for r in conn.execute("PRAGMA table_info(user_charts)").fetchall()}
+    if "market" not in uc_cols:
+        with write_tx(conn):
+            conn.execute("ALTER TABLE user_charts ADD COLUMN market TEXT NOT NULL DEFAULT ''")
+    if not conn.execute(
+        """SELECT 1 FROM user_charts uc
+           WHERE uc.market = '' AND (
+             UPPER(uc.sym) LIKE '%.US' OR UPPER(uc.sym) LIKE '%.IN'
+             OR EXISTS (
+               SELECT 1 FROM holdings h
+               WHERE h.sub = uc.sub AND UPPER(h.sym) = UPPER(uc.sym)
+                 AND NOT EXISTS (
+                   SELECT 1 FROM user_charts u2
+                   WHERE u2.sub = uc.sub
+                     AND UPPER(u2.sym) = UPPER(uc.sym) || '.' || (
+                       CASE WHEN h.market = 'US' OR UPPER(COALESCE(h.exch, '')) IN ('NASDAQ','NYSE','AMEX','ARCA','BATS','US','OTC','NMS','NYQ') THEN 'US' ELSE 'IN' END
+                     )
+                 )
+             )
+             OR (
+               (SELECT COUNT(DISTINCT w.market) FROM watchlist_items w WHERE w.sub = uc.sub AND UPPER(w.sym) = UPPER(uc.sym)) = 1
+               AND NOT EXISTS (
+                 SELECT 1 FROM user_charts u2
+                 WHERE u2.sub = uc.sub
+                   AND UPPER(u2.sym) = UPPER(uc.sym) || '.' || (
+                     SELECT w2.market FROM watchlist_items w2
+                     WHERE w2.sub = uc.sub AND UPPER(w2.sym) = UPPER(uc.sym)
+                     LIMIT 1
+                   )
+               )
+             )
+           )
+           LIMIT 1"""
+    ).fetchone():
+        return
+    with write_tx(conn):
+        conn.execute("UPDATE user_charts SET market = 'US' WHERE market = '' AND UPPER(sym) LIKE '%.US'")
+        conn.execute("UPDATE user_charts SET market = 'IN' WHERE market = '' AND UPPER(sym) LIKE '%.IN'")
+        conn.execute(
+            """UPDATE user_charts
+               SET market = COALESCE(
+                 (SELECT CASE WHEN h.market = 'US' OR UPPER(COALESCE(h.exch, '')) IN ('NASDAQ','NYSE','AMEX','ARCA','BATS','US','OTC','NMS','NYQ') THEN 'US' ELSE 'IN' END
+                  FROM holdings h
+                  WHERE h.sub = user_charts.sub AND UPPER(h.sym) = UPPER(user_charts.sym)
+                    AND NOT EXISTS (
+                      SELECT 1 FROM user_charts u2
+                      WHERE u2.sub = user_charts.sub
+                        AND UPPER(u2.sym) = UPPER(user_charts.sym) || '.' || (
+                          CASE WHEN h.market = 'US' OR UPPER(COALESCE(h.exch, '')) IN ('NASDAQ','NYSE','AMEX','ARCA','BATS','US','OTC','NMS','NYQ') THEN 'US' ELSE 'IN' END
+                        )
+                    )
+                  LIMIT 1),
+                 (SELECT CASE
+                    WHEN COUNT(DISTINCT w.market) = 1 AND NOT EXISTS (
+                      SELECT 1 FROM user_charts u2
+                      WHERE u2.sub = user_charts.sub
+                        AND UPPER(u2.sym) = UPPER(user_charts.sym) || '.' || (
+                          SELECT w2.market FROM watchlist_items w2
+                          WHERE w2.sub = user_charts.sub AND UPPER(w2.sym) = UPPER(user_charts.sym)
+                          LIMIT 1
+                        )
+                    ) THEN MIN(w.market)
+                    ELSE ''
+                  END
+                  FROM watchlist_items w WHERE w.sub = user_charts.sub AND UPPER(w.sym) = UPPER(user_charts.sym)),
+                 ''
+               )
+               WHERE market = ''"""
+        )
 
 
 def get_conn(db_path=None):
@@ -114,221 +351,9 @@ def get_conn(db_path=None):
     try:
         conn.executescript(SCHEMA_SQL)
         cur_ver = int(conn.execute("PRAGMA user_version").fetchone()[0] or 0)
-        wl_cols = {r["name"] for r in conn.execute("PRAGMA table_info(watchlist_items)").fetchall()}
-        if "market" not in wl_cols:
-            with write_tx(conn):
-                conn.execute(
-                    """CREATE TABLE watchlist_items_new (
-                      sub TEXT NOT NULL REFERENCES users(sub) ON DELETE CASCADE,
-                      sym TEXT NOT NULL,
-                      market TEXT NOT NULL DEFAULT 'IN',
-                      exch TEXT NOT NULL DEFAULT 'NSE',
-                      position INTEGER NOT NULL DEFAULT 0,
-                      status TEXT NOT NULL DEFAULT 'pending_fetch',
-                      added_at TEXT,
-                      updated_at TEXT,
-                      data_json TEXT NOT NULL,
-                      PRIMARY KEY (sub, sym, market)
-                    )"""
-                )
-                conn.execute(
-                    """INSERT OR IGNORE INTO watchlist_items_new (sub, sym, market, exch, position, status, added_at, updated_at, data_json)
-                    SELECT sub,
-                      CASE
-                        WHEN UPPER(sym) LIKE '%.US' OR UPPER(sym) LIKE '%.IN' OR UPPER(sym) LIKE '%.NS' OR UPPER(sym) LIKE '%.BO'
-                        THEN UPPER(SUBSTR(sym, 1, LENGTH(sym) - 3))
-                        ELSE UPPER(sym)
-                      END,
-                      CASE
-                        WHEN UPPER(sym) LIKE '%.US' THEN 'US'
-                        WHEN UPPER(sym) LIKE '%.IN' OR UPPER(sym) LIKE '%.NS' OR UPPER(sym) LIKE '%.BO' THEN 'IN'
-                        WHEN UPPER(exch) IN ('NASDAQ','NYSE','AMEX','ARCA','BATS','US','OTC','NMS','NYQ') THEN 'US'
-                        ELSE 'IN'
-                      END,
-                      exch, position, status, added_at, updated_at, data_json
-                    FROM watchlist_items"""
-                )
-                conn.execute("DROP TABLE watchlist_items")
-                conn.execute("ALTER TABLE watchlist_items_new RENAME TO watchlist_items")
-                conn.execute("CREATE INDEX IF NOT EXISTS idx_watchlist_sub_pos ON watchlist_items(sub, position ASC, added_at DESC)")
-        ts_cols = {r["name"] for r in conn.execute("PRAGMA table_info(trailing_stops)").fetchall()}
-        if "market" not in ts_cols:
-            with write_tx(conn):
-                conn.execute("ALTER TABLE trailing_stops ADD COLUMN market TEXT NOT NULL DEFAULT ''")
-        ts_row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'trailing_stops'").fetchone()
-        if ts_row and ts_row["sql"] and not re.search(r"UNIQUE\s*\(\s*sub\s*,\s*sym\s*,\s*market\s*\)", ts_row["sql"], re.I):
-            with write_tx(conn):
-                has_orphan_ts = conn.execute(
-                    "SELECT 1 FROM trailing_stops WHERE sub NOT IN (SELECT sub FROM users) LIMIT 1"
-                ).fetchone() is not None
-                sub_col_def = "sub TEXT NOT NULL," if has_orphan_ts else "sub TEXT NOT NULL REFERENCES users(sub) ON DELETE CASCADE,"
-                conn.execute(
-                    f"""CREATE TABLE trailing_stops_new (
-                      id TEXT PRIMARY KEY,
-                      {sub_col_def}
-                      sym TEXT NOT NULL,
-                      market TEXT NOT NULL DEFAULT '',
-                      mode TEXT NOT NULL DEFAULT 'pct',
-                      param REAL NOT NULL DEFAULT 10,
-                      peak_price REAL NOT NULL DEFAULT 0,
-                      peak_date TEXT,
-                      active INTEGER NOT NULL DEFAULT 1,
-                      triggered_at TEXT,
-                      note TEXT,
-                      updated_at TEXT NOT NULL,
-                      created_at TEXT NOT NULL,
-                      UNIQUE(sub, sym, market)
-                    )"""
-                )
-                conn.execute(
-                    """INSERT OR IGNORE INTO trailing_stops_new (id, sub, sym, market, mode, param, peak_price, peak_date, active, triggered_at, note, updated_at, created_at)
-                    SELECT id, sub, sym, COALESCE(market, ''), mode, param, peak_price, peak_date, active, triggered_at, note, updated_at, created_at
-                    FROM trailing_stops"""
-                )
-                conn.execute("DROP TABLE trailing_stops")
-                conn.execute("ALTER TABLE trailing_stops_new RENAME TO trailing_stops")
-                conn.execute("CREATE INDEX IF NOT EXISTS idx_trailing_stops_sub ON trailing_stops(sub)")
-        if conn.execute(
-            """SELECT 1 FROM trailing_stops
-               WHERE TRIM(sym) != '' AND (
-                 market = ''
-                 OR sym != UPPER(sym)
-                 OR (LENGTH(sym) > 3 AND (UPPER(sym) LIKE '%.US' OR UPPER(sym) LIKE '%.IN' OR UPPER(sym) LIKE '%.NS' OR UPPER(sym) LIKE '%.BO'))
-               ) LIMIT 1"""
-        ).fetchone():
-            with write_tx(conn):
-                all_ts = conn.execute("SELECT rowid, id, sub, sym, market, updated_at, created_at FROM trailing_stops").fetchall()
-                groups = {}
-                for r in all_ts:
-                    raw_u = str(r["sym"] or "").strip().upper()
-                    if not raw_u:
-                        continue
-                    has_us = raw_u.endswith(".US")
-                    has_in = raw_u.endswith((".IN", ".NS", ".BO"))
-                    norm_sym = raw_u
-                    while len(norm_sym) > 3 and norm_sym.endswith((".US", ".IN", ".NS", ".BO")):
-                        norm_sym = norm_sym[:-3]
-                    cur_mkt = str(r["market"] or "").strip().upper()
-                    if has_us:
-                        norm_mkt = "US"
-                    elif has_in:
-                        norm_mkt = "IN"
-                    elif cur_mkt in ("US", "IN"):
-                        norm_mkt = cur_mkt
-                    else:
-                        h_row = conn.execute(
-                            """SELECT market, exch FROM holdings
-                               WHERE sub = ? AND UPPER(sym) IN (?, ?, ?, ?, ?)
-                               ORDER BY CASE WHEN UPPER(sym) = ? THEN 0 ELSE 1 END
-                               LIMIT 1""",
-                            (r["sub"], norm_sym, f"{norm_sym}.US", f"{norm_sym}.IN", f"{norm_sym}.NS", f"{norm_sym}.BO", norm_sym),
-                        ).fetchone()
-                        if h_row:
-                            norm_mkt = "US" if (h_row["market"] == "US" or str(h_row["exch"] or "").strip().upper() in US_EXCH) else "IN"
-                        else:
-                            w_rows = conn.execute(
-                                "SELECT DISTINCT market FROM watchlist_items WHERE sub = ? AND UPPER(sym) IN (?, ?, ?, ?, ?)",
-                                (r["sub"], norm_sym, f"{norm_sym}.US", f"{norm_sym}.IN", f"{norm_sym}.NS", f"{norm_sym}.BO"),
-                            ).fetchall()
-                            if len(w_rows) == 1 and w_rows[0]["market"] in ("US", "IN"):
-                                norm_mkt = w_rows[0]["market"]
-                            else:
-                                in_us_idx = conn.execute("SELECT 1 FROM us_index_stocks WHERE UPPER(sym) = ? LIMIT 1", (norm_sym,)).fetchone()
-                                in_in_idx = conn.execute("SELECT 1 FROM index_stocks WHERE UPPER(sym) = ? LIMIT 1", (norm_sym,)).fetchone()
-                                norm_mkt = "US" if (in_us_idx and not in_in_idx) else "IN"
-                    key = (r["sub"], norm_mkt, norm_sym)
-                    groups.setdefault(key, []).append({
-                        "rowid": r["rowid"],
-                        "id": r["id"],
-                        "sym": r["sym"],
-                        "market": r["market"],
-                        "updated_at": str(r["updated_at"] or ""),
-                        "created_at": str(r["created_at"] or ""),
-                        "norm_sym": norm_sym,
-                        "norm_mkt": norm_mkt,
-                        "canonical": 1 if (r["sym"] == norm_sym and r["market"] == norm_mkt) else 0,
-                    })
-                to_update = []
-                for rows in groups.values():
-                    rows.sort(
-                        key=lambda x: (x["updated_at"], x["canonical"], x["created_at"], int(x["rowid"] or 0)),
-                        reverse=True,
-                    )
-                    winner, losers = rows[0], rows[1:]
-                    for loser in losers:
-                        conn.execute("DELETE FROM trailing_stops WHERE id = ?", (loser["id"],))
-                    if winner["sym"] != winner["norm_sym"] or winner["market"] != winner["norm_mkt"]:
-                        to_update.append(winner)
-                for w in to_update:
-                    conn.execute("UPDATE trailing_stops SET sym = ?, market = ? WHERE id = ?", (w["norm_sym"], w["norm_mkt"], w["id"]))
-        uc_cols = {r["name"] for r in conn.execute("PRAGMA table_info(user_charts)").fetchall()}
-        if "market" not in uc_cols:
-            with write_tx(conn):
-                conn.execute("ALTER TABLE user_charts ADD COLUMN market TEXT NOT NULL DEFAULT ''")
-        if conn.execute(
-            """SELECT 1 FROM user_charts uc
-               WHERE uc.market = '' AND (
-                 UPPER(uc.sym) LIKE '%.US' OR UPPER(uc.sym) LIKE '%.IN'
-                 OR EXISTS (
-                   SELECT 1 FROM holdings h
-                   WHERE h.sub = uc.sub AND UPPER(h.sym) = UPPER(uc.sym)
-                     AND NOT EXISTS (
-                       SELECT 1 FROM user_charts u2
-                       WHERE u2.sub = uc.sub
-                         AND UPPER(u2.sym) = UPPER(uc.sym) || '.' || (
-                           CASE WHEN h.market = 'US' OR UPPER(COALESCE(h.exch, '')) IN ('NASDAQ','NYSE','AMEX','ARCA','BATS','US','OTC','NMS','NYQ') THEN 'US' ELSE 'IN' END
-                         )
-                     )
-                 )
-                 OR (
-                   (SELECT COUNT(DISTINCT w.market) FROM watchlist_items w WHERE w.sub = uc.sub AND UPPER(w.sym) = UPPER(uc.sym)) = 1
-                   AND NOT EXISTS (
-                     SELECT 1 FROM user_charts u2
-                     WHERE u2.sub = uc.sub
-                       AND UPPER(u2.sym) = UPPER(uc.sym) || '.' || (
-                         SELECT w2.market FROM watchlist_items w2
-                         WHERE w2.sub = uc.sub AND UPPER(w2.sym) = UPPER(uc.sym)
-                         LIMIT 1
-                       )
-                   )
-                 )
-               )
-               LIMIT 1"""
-        ).fetchone():
-            with write_tx(conn):
-                conn.execute("UPDATE user_charts SET market = 'US' WHERE market = '' AND UPPER(sym) LIKE '%.US'")
-                conn.execute("UPDATE user_charts SET market = 'IN' WHERE market = '' AND UPPER(sym) LIKE '%.IN'")
-                conn.execute(
-                    """UPDATE user_charts
-                       SET market = COALESCE(
-                         (SELECT CASE WHEN h.market = 'US' OR UPPER(COALESCE(h.exch, '')) IN ('NASDAQ','NYSE','AMEX','ARCA','BATS','US','OTC','NMS','NYQ') THEN 'US' ELSE 'IN' END
-                          FROM holdings h
-                          WHERE h.sub = user_charts.sub AND UPPER(h.sym) = UPPER(user_charts.sym)
-                            AND NOT EXISTS (
-                              SELECT 1 FROM user_charts u2
-                              WHERE u2.sub = user_charts.sub
-                                AND UPPER(u2.sym) = UPPER(user_charts.sym) || '.' || (
-                                  CASE WHEN h.market = 'US' OR UPPER(COALESCE(h.exch, '')) IN ('NASDAQ','NYSE','AMEX','ARCA','BATS','US','OTC','NMS','NYQ') THEN 'US' ELSE 'IN' END
-                                )
-                            )
-                          LIMIT 1),
-                         (SELECT CASE
-                            WHEN COUNT(DISTINCT w.market) = 1 AND NOT EXISTS (
-                              SELECT 1 FROM user_charts u2
-                              WHERE u2.sub = user_charts.sub
-                                AND UPPER(u2.sym) = UPPER(user_charts.sym) || '.' || (
-                                  SELECT w2.market FROM watchlist_items w2
-                                  WHERE w2.sub = user_charts.sub AND UPPER(w2.sym) = UPPER(user_charts.sym)
-                                  LIMIT 1
-                                )
-                            ) THEN MIN(w.market)
-                            ELSE ''
-                          END
-                          FROM watchlist_items w WHERE w.sub = user_charts.sub AND UPPER(w.sym) = UPPER(user_charts.sym)),
-                         ''
-                       )
-                       WHERE market = ''"""
-                )
+        _migrate_watchlist_items_market(conn)
+        _migrate_trailing_stops(conn)
+        _migrate_user_charts_market(conn)
         if cur_ver < DB_MIGRATION_VERSION:
             with write_tx(conn):
                 conn.execute(f"PRAGMA user_version = {DB_MIGRATION_VERSION}")
@@ -378,26 +403,38 @@ def load_admin_emails():
     else:
         raw_emails = ""
         env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
-        if os.path.isfile(env_path):
+        if os.path.exists(env_path) and not os.path.islink(env_path):
+            fd = None
             try:
-                with open(env_path, "r", encoding="utf-8") as fh:
-                    for line in fh:
-                        ln = line.strip()
-                        if not ln or ln.startswith("#") or "=" not in ln:
-                            continue
-                        k, v = ln.split("=", 1)
-                        key_clean = re.sub(r"^export\s+", "", k.strip()).strip()
-                        if key_clean == "ADMIN_EMAILS":
-                            val_clean = v.strip()
-                            if val_clean and val_clean[0] in ('"', "'"):
-                                q = val_clean[0]
-                                end_q = val_clean.find(q, 1)
-                                raw_emails = val_clean[1:end_q] if end_q > 0 else val_clean[1:]
-                            else:
-                                raw_emails = val_clean.split("#", 1)[0].strip()
-                            break
-            except OSError:
+                flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                fd = os.open(env_path, flags)
+                st = os.fstat(fd)
+                if stat.S_ISREG(st.st_mode) and st.st_size <= 256 * 1024:
+                    with os.fdopen(fd, "r", encoding="utf-8", errors="replace") as fh:
+                        fd = None
+                        for line in fh:
+                            ln = line.strip()
+                            if not ln or ln.startswith("#") or "=" not in ln:
+                                continue
+                            k, v = ln.split("=", 1)
+                            key_clean = re.sub(r"^export\s+", "", k.strip()).strip()
+                            if key_clean == "ADMIN_EMAILS":
+                                val_clean = v.strip()
+                                if val_clean and val_clean[0] in ('"', "'"):
+                                    q = val_clean[0]
+                                    end_q = val_clean.find(q, 1)
+                                    raw_emails = val_clean[1:end_q] if end_q > 0 else val_clean[1:]
+                                else:
+                                    raw_emails = val_clean.split("#", 1)[0].strip()
+                                break
+            except (OSError, UnicodeDecodeError):
                 pass
+            finally:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
     return {e.strip().lower() for e in raw_emails.split(",") if e.strip()}
 
 
@@ -750,13 +787,12 @@ def get_saved_usd_inr(conn, fallback=86.0):
         rate = _safe_opt_float(data.get("rate")) if isinstance(data, dict) else None
         if rate is not None and 40.0 <= rate <= 200.0:
             return rate
-    except Exception:
+    except (sqlite3.Error, TypeError, ValueError):
         pass
     return float(fallback)
 
 
 def load_instrument_index(conn):
-    import re
     by_sym = {}
     by_name = {}
     for r in conn.execute("SELECT sym, name, exch, token FROM instruments"):

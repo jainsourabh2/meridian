@@ -4,7 +4,7 @@ import canonical_indicators as ci
 import index_sync_common as isc
 import index_sync_pipeline as isp
 import metrics
-from portfolio_enrichment import detect_split_ratio, scale_series_prices, sync_tech_with_live_ltp
+from portfolio_enrichment import detect_split_ratio, sync_tech_with_live_ltp
 
 
 def persist_us_full_sync(conn, stocks_meta, screener, benchmarks, details):
@@ -139,14 +139,7 @@ def persist_us_full_sync(conn, stocks_meta, screener, benchmarks, details):
             """INSERT OR REPLACE INTO us_index_charts (sym, series_json, updated_at) VALUES (?, ?, ?)""",
             chart_rows,
         )
-        for s_sym, sr in split_chart_ratios.items():
-            c_row = conn.execute("SELECT series_json FROM us_index_charts WHERE sym = ?", (s_sym,)).fetchone()
-            ser = db._safe_json(c_row["series_json"], None) if (c_row and c_row["series_json"]) else None
-            if isinstance(ser, list) and ser:
-                conn.execute(
-                    "UPDATE us_index_charts SET series_json = ?, updated_at = ? WHERE sym = ?",
-                    (db.safe_json_dumps(scale_series_prices(ser, sr), separators=(",", ":")), now, s_sym),
-                )
+        isp.rescale_index_charts(conn, "us_index_charts", split_chart_ratios, now)
         conn.execute("DELETE FROM us_index_charts WHERE sym NOT IN (SELECT sym FROM us_index_stocks)")
         ci.upsert_canonical_records(conn, canon_records, now=now)
         isp.upsert_index_benchmarks(conn, bench_rows)
@@ -221,7 +214,7 @@ def apply_us_price_updates(conn, screener, benchmarks, us_quotes=None):
                 if has_bars
                 else (raw_tech if isinstance(raw_tech, dict) else {})
             )
-            next_tech_json = db.safe_json_dumps(next_tech) if isinstance(raw_tech, dict) else (row["tech_json"] or "{}")
+            next_tech_json = db.safe_json_dumps(next_tech)
             fund = raw_fund if isinstance(raw_fund, dict) else {}
             tier = fund.get("tier") or "A"
             if has_bars:
@@ -255,14 +248,7 @@ def apply_us_price_updates(conn, screener, benchmarks, us_quotes=None):
                    WHERE sym = ?""",
                 updates,
             )
-            for s_sym, sr in split_chart_ratios.items():
-                c_row = conn.execute("SELECT series_json FROM us_index_charts WHERE sym = ?", (s_sym,)).fetchone()
-                ser = db._safe_json(c_row["series_json"], None) if (c_row and c_row["series_json"]) else None
-                if isinstance(ser, list) and ser:
-                    conn.execute(
-                        "UPDATE us_index_charts SET series_json = ?, updated_at = ? WHERE sym = ?",
-                        (db.safe_json_dumps(scale_series_prices(ser, sr), separators=(",", ":")), now, s_sym),
-                    )
+            isp.rescale_index_charts(conn, "us_index_charts", split_chart_ratios, now)
             ci.upsert_canonical_records(conn, canon_updates, now=now)
         if isinstance(benchmarks, dict):
             for code, b in benchmarks.items():

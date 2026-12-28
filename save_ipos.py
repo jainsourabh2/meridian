@@ -4,21 +4,18 @@ import argparse
 import os
 import re
 import sys
-from datetime import datetime, timezone
+from datetime import timedelta
 from urllib.parse import urlparse
 
 PROJ = os.path.dirname(os.path.abspath(__file__))
 if PROJ not in sys.path:
     sys.path.insert(0, PROJ)
 import db
-from index_sync_common import load_json, opt_float as _opt_float
+from index_sync_common import clean_str, load_json, opt_float as _opt_float, sanitize_str_list
 
 
 def _opt_str(v, default=None, max_len=2000):
-    if v is None or isinstance(v, (dict, list, bool)):
-        return default
-    s = re.sub(r"[\x00-\x1f\x7f]+", " ", str(v)).strip()
-    return s[:max_len] if s else default
+    return clean_str(v, default=default, max_len=max_len)
 
 
 def _opt_pos_float(v):
@@ -33,23 +30,36 @@ def _opt_int(v):
 
 VALID_IPO_STATUSES = {"open", "upcoming", "closed", "listed"}
 ALLOWED_APPLY_HOSTS = frozenset({"kite.zerodha.com", "zerodha.com", "www.nseindia.com", "www.bseindia.com"})
+ALLOWED_SUBSCRIPTION_KEYS = ("qib", "nii", "retail", "total")
+MAX_IPO_ITEMS = 2000
 
 
 def _sanitize_str_list(raw_val, max_items=20, max_len=300):
     """Filter array strictly to non-empty bounded plain strings (preventing React render crashes)."""
-    if not isinstance(raw_val, list):
-        return []
-    out = []
-    for elem in raw_val:
-        if not isinstance(elem, str):
+    return sanitize_str_list(raw_val, max_items=max_items, max_len=max_len)
+
+
+def _sanitize_subscription(raw_sub):
+    """Allowlist and bound IPO subscription breakdown to flat scalar values under qib/nii/retail/total."""
+    if not isinstance(raw_sub, dict):
+        return None
+    out = {}
+    for k in ALLOWED_SUBSCRIPTION_KEYS:
+        if k not in raw_sub:
             continue
-        cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", elem).strip()
-        if not cleaned:
+        v = raw_sub.get(k)
+        if v is None or isinstance(v, (dict, list, bool)):
             continue
-        out.append(cleaned[:max_len])
-        if len(out) >= max_items:
-            break
-    return out
+        if isinstance(v, (int, float)):
+            n = _opt_pos_float(v)
+            if n is not None and n <= 100000.0:
+                val_r = round(n, 2)
+                out[k] = 0.0 if val_r == 0 else val_r
+        elif isinstance(v, str):
+            s = _opt_str(v, None, max_len=32)
+            if s is not None:
+                out[k] = s
+    return out or None
 
 
 def build_ipo_row(it):
@@ -85,7 +95,7 @@ def build_ipo_row(it):
                 safe_url = raw_url
         except ValueError:
             safe_url = None
-    sub_obj = it.get("subscription")
+    sub_obj = _sanitize_subscription(it.get("subscription"))
     raw_status = (_opt_str(it.get("status"), "upcoming", max_len=20) or "upcoming").lower()
     status = raw_status if raw_status in VALID_IPO_STATUSES else "upcoming"
     strengths = _sanitize_str_list(it.get("strengths"))
@@ -130,59 +140,60 @@ def build_ipo_row(it):
 
 
 def upsert_ipos(conn, rows, merge=False, allow_empty=False):
-    if not merge and (rows or allow_empty):
+    replaced = not merge and (bool(rows) or bool(allow_empty))
+    if replaced:
         conn.execute("DELETE FROM ipos")
-    if not rows:
-        return
-    conn.executemany(
-        """INSERT INTO ipos (
-             id, name, sym, market, exch, board, sector, status, currency,
-             price_band, price_low, price_high, face_value, lot_size, min_investment,
-             issue_size, fresh_issue, ofs_issue, open_date, close_date,
-             allotment_date, refund_date, listing_date, gmp, subscription_json,
-             registrar, lead_managers, valuation, about, objectives,
-             strengths_json, risks_json, apply_url
-           ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-           ON CONFLICT(id) DO UPDATE SET
-             name = excluded.name,
-             sym = excluded.sym,
-             market = excluded.market,
-             exch = excluded.exch,
-             board = excluded.board,
-             sector = excluded.sector,
-             status = excluded.status,
-             currency = excluded.currency,
-             price_band = excluded.price_band,
-             price_low = excluded.price_low,
-             price_high = excluded.price_high,
-             face_value = excluded.face_value,
-             lot_size = excluded.lot_size,
-             min_investment = excluded.min_investment,
-             issue_size = excluded.issue_size,
-             fresh_issue = excluded.fresh_issue,
-             ofs_issue = excluded.ofs_issue,
-             open_date = excluded.open_date,
-             close_date = excluded.close_date,
-             allotment_date = excluded.allotment_date,
-             refund_date = excluded.refund_date,
-             listing_date = excluded.listing_date,
-             gmp = excluded.gmp,
-             subscription_json = excluded.subscription_json,
-             registrar = excluded.registrar,
-             lead_managers = excluded.lead_managers,
-             valuation = excluded.valuation,
-             about = excluded.about,
-             objectives = excluded.objectives,
-             strengths_json = excluded.strengths_json,
-             risks_json = excluded.risks_json,
-             apply_url = excluded.apply_url""",
-        rows,
-    )
+    if rows:
+        conn.executemany(
+            """INSERT INTO ipos (
+                 id, name, sym, market, exch, board, sector, status, currency,
+                 price_band, price_low, price_high, face_value, lot_size, min_investment,
+                 issue_size, fresh_issue, ofs_issue, open_date, close_date,
+                 allotment_date, refund_date, listing_date, gmp, subscription_json,
+                 registrar, lead_managers, valuation, about, objectives,
+                 strengths_json, risks_json, apply_url
+               ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(id) DO UPDATE SET
+                 name = excluded.name,
+                 sym = excluded.sym,
+                 market = excluded.market,
+                 exch = excluded.exch,
+                 board = excluded.board,
+                 sector = excluded.sector,
+                 status = excluded.status,
+                 currency = excluded.currency,
+                 price_band = excluded.price_band,
+                 price_low = excluded.price_low,
+                 price_high = excluded.price_high,
+                 face_value = excluded.face_value,
+                 lot_size = excluded.lot_size,
+                 min_investment = excluded.min_investment,
+                 issue_size = excluded.issue_size,
+                 fresh_issue = excluded.fresh_issue,
+                 ofs_issue = excluded.ofs_issue,
+                 open_date = excluded.open_date,
+                 close_date = excluded.close_date,
+                 allotment_date = excluded.allotment_date,
+                 refund_date = excluded.refund_date,
+                 listing_date = excluded.listing_date,
+                 gmp = excluded.gmp,
+                 subscription_json = excluded.subscription_json,
+                 registrar = excluded.registrar,
+                 lead_managers = excluded.lead_managers,
+                 valuation = excluded.valuation,
+                 about = excluded.about,
+                 objectives = excluded.objectives,
+                 strengths_json = excluded.strengths_json,
+                 risks_json = excluded.risks_json,
+                 apply_url = excluded.apply_url""",
+            rows,
+        )
+    if replaced:
+        conn.execute("DELETE FROM ipo_video_analyses WHERE ipo_id NOT IN (SELECT id FROM ipos)")
 
 
 def transition_and_prune_ipos(conn, retention_days=14):
     """Auto-transition open/closed/listed IPO statuses and prune expired entries."""
-    from datetime import timedelta
     ist_now = db.ist_now()
     today_iso = ist_now.strftime("%Y-%m-%d")
     cutoff_iso = (ist_now - timedelta(days=retention_days)).strftime("%Y-%m-%d")
@@ -220,6 +231,7 @@ def transition_and_prune_ipos(conn, retention_days=14):
              )""",
         (cutoff_iso, cutoff_iso),
     )
+    conn.execute("DELETE FROM ipo_video_analyses WHERE ipo_id NOT IN (SELECT id FROM ipos)")
 
 
 def main():
@@ -239,10 +251,11 @@ def main():
     elif not isinstance(payload, dict):
         payload = {}
 
-    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    now = db.utc_now_iso()
     updated_at = _opt_str(payload.get("updatedAt"), now, max_len=64)
     source = _opt_str(payload.get("source"), "NSE/BSE, Chittorgarh, SEC EDGAR & exchange filings", max_len=300)
-    items = payload.get("items") if isinstance(payload.get("items"), list) else []
+    raw_items = payload.get("items")
+    items = raw_items[:MAX_IPO_ITEMS] if isinstance(raw_items, list) else []
 
     conn = db.get_conn(args.db or None)
     try:

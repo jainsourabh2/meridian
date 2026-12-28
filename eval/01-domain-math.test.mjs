@@ -5039,5 +5039,20 @@ describe('Consolidated Security Audit frontend regressions (M5, M6, M9, L1)', ()
 
     const mcp2dp = buildMcpPrompt([{ sym: 'TCS', exch: 'NSE', action: 'Buy', qty: 5, triggerPrice: 3500, limitPrice: 3510.5, status: 'queued' }]);
     assert.ok(mcp2dp.includes('trigger ₹3500.00') && mcp2dp.includes('limit ₹3510.50'), `Expected 2dp MCP prompt prices: ${mcp2dp}`);
+
+    // 7. Security & refactor regressions (#70, #74): strict HTTPS port-443 in safeHttpsUrl + safe IST timestamp formatting
+    assert.equal(safeHttpsUrl('https://zerodha.com/ipo'), 'https://zerodha.com/ipo');
+    assert.equal(safeHttpsUrl('https://zerodha.com:443/ipo'), 'https://zerodha.com/ipo');
+    assert.equal(safeHttpsUrl('https://zerodha.com:8443/ipo'), null, 'safeHttpsUrl must reject non-443 HTTPS ports');
+
+    const { formatIstHhmmssFromSec, formatIstHhmmssFromIso } = await import('../src/utils/intradayIndicators.js');
+    assert.equal(formatIstHhmmssFromSec(Math.floor(Date.parse('2026-12-28T03:45:05Z') / 1000)), '09:15:05');
+    assert.equal(formatIstHhmmssFromIso('2026-12-28T09:50:12Z'), '15:20:12');
+    for (const badSec of [1e20, -5, true, null, NaN, Infinity, 'not-a-number']) {
+      assert.equal(formatIstHhmmssFromSec(badSec), '', `formatIstHhmmssFromSec must return empty string for ${String(badSec)}`);
+    }
+    for (const badIso of ['+275760-09-13T00:00:00.000Z', 'invalid-date', '', null, 12345]) {
+      assert.equal(formatIstHhmmssFromIso(badIso), '', `formatIstHhmmssFromIso must return empty string for ${String(badIso)}`);
+    }
   });
 });

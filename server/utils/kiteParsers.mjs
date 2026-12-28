@@ -84,6 +84,35 @@ export function parseKiteTimestampMs(rawTs) {
 }
 
 /**
+ * Shared day-change summary computation for pruned 5-minute intraday candles (Kite & Yahoo).
+ */
+export function computeIntradayDayMetrics(candles, days, fallbackPrevClose = null, liveLtp = null) {
+  const latestDay = days[days.length - 1];
+  const prevDay = days.length >= 2 ? days[days.length - 2] : null;
+  let prevClose = null;
+  if (prevDay) {
+    for (let i = candles.length - 1; i >= 0; i -= 1) {
+      if (candles[i].istDate === prevDay) {
+        prevClose = candles[i].c;
+        break;
+      }
+    }
+  }
+  if (prevClose == null || prevClose <= 0) {
+    const fb = optNum(fallbackPrevClose);
+    if (fb != null && fb > 0) prevClose = fb;
+  }
+  const lastCandle = candles[candles.length - 1];
+  const ltpOverride = optNum(liveLtp);
+  const ltp = ltpOverride != null && ltpOverride > 0
+    ? (Number(ltpOverride.toFixed(2)) || 0)
+    : (Number(lastCandle.c.toFixed(2)) || 0);
+  const dayChg = prevClose && prevClose > 0 ? (Number((ltp - prevClose).toFixed(2)) || 0) : 0;
+  const dayPct = prevClose && prevClose > 0 ? (Number(((dayChg / prevClose) * 100).toFixed(2)) || 0) : 0;
+  return { latestDay, ltp, prevClose: prevClose ?? 0, dayChg, dayPct };
+}
+
+/**
  * Parse Kite Connect historical 5-minute candles [[isoTimestamp, o, h, l, c, v], ...]
  * into Meridian's canonical strictly-pruned 15-day NSE 5-minute payload.
  */
@@ -111,21 +140,11 @@ export function parseKite5mCandles(sym, kiteCandles, metaFallback = {}) {
   if (!fullPruned.candles.length) return null;
 
   const { candles, days } = fullPruned;
-  const latestDay = days[days.length - 1];
-  const prevDay = days.length >= 2 ? days[days.length - 2] : null;
-  let prevClose = null;
-  if (prevDay) {
-    const prevBars = candles.filter((b) => b.istDate === prevDay);
-    if (prevBars.length) prevClose = prevBars[prevBars.length - 1].c;
-  }
-  if (prevClose == null || prevClose <= 0) {
-    const hint = optNum(metaFallback.prevCloseHint);
-    if (hint != null && hint > 0) prevClose = hint;
-  }
-  const lastCandle = candles[candles.length - 1];
-  const ltp = Number(lastCandle.c.toFixed(2)) || 0;
-  const dayChg = prevClose && prevClose > 0 ? (Number((ltp - prevClose).toFixed(2)) || 0) : 0;
-  const dayPct = prevClose && prevClose > 0 ? (Number(((dayChg / prevClose) * 100).toFixed(2)) || 0) : 0;
+  const { latestDay, ltp, prevClose, dayChg, dayPct } = computeIntradayDayMetrics(
+    candles,
+    days,
+    metaFallback.prevCloseHint
+  );
 
   return {
     sym,
@@ -136,7 +155,7 @@ export function parseKite5mCandles(sym, kiteCandles, metaFallback = {}) {
     days,
     latestDay,
     ltp,
-    prevClose: prevClose ?? 0,
+    prevClose,
     dayChg,
     dayPct,
   };

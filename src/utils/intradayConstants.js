@@ -38,9 +38,46 @@ export const INTRADAY_CHARGES_SCHEDULE = Object.freeze({
   stampDutyBuyPct: 0.00003,
 });
 
-function round2ZeroSafe(v) {
-  if (!Number.isFinite(v)) return 0;
-  return Number(v.toFixed(2)) || 0;
+const intradayInrFmt = new Intl.NumberFormat('en-IN', {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+export function round2ZeroSafe(v) {
+  const n = optNum(v);
+  if (n == null) return 0;
+  return Number(n.toFixed(2)) || 0;
+}
+
+export function fmtIntradayInr(v, { fallback = '—', abs = false } = {}) {
+  const n = optNum(v);
+  if (n == null) return fallback;
+  const r = Math.round(n * 100) / 100;
+  if (r === 0) return `₹${intradayInrFmt.format(0)}`;
+  const prefix = !abs && r < 0 ? '−' : '';
+  return `${prefix}₹${intradayInrFmt.format(Math.abs(r))}`;
+}
+
+export function calcIntradayPnlPct(signal, entryPx, exitPx) {
+  if (!(entryPx > 0) || !(exitPx > 0)) return 0;
+  const raw = signal === 'BUY'
+    ? ((exitPx - entryPx) / entryPx) * 100
+    : ((entryPx - exitPx) / entryPx) * 100;
+  return Number(raw.toFixed(2)) || 0;
+}
+
+export function formatIntradayExitReason(statusCode, exitPrice, exitTimeIst, pnlPct, closeTag = '') {
+  const pxLabel = fmtIntradayInr(exitPrice, { fallback: '₹0.00' });
+  const timePart = exitTimeIst ? ` (${exitTimeIst} IST)` : '';
+  if (statusCode === 'TARGET') return `Target hit @ ${pxLabel}${timePart}`;
+  if (statusCode === 'STOP') return `Stop-Loss hit @ ${pxLabel}${timePart}`;
+  if (statusCode === 'TRAIL') return `Trailing Stop hit @ ${pxLabel}${timePart} · profit locked`;
+  if (statusCode === 'REVERSED') return `Settled on Reversal @ ${pxLabel}${timePart}`;
+  const outcome = pnlPct > 0 ? 'Profit' : pnlPct < 0 ? 'Loss' : 'Flat';
+  if (closeTag === 'AUTO_SETTLE_1520' || (exitTimeIst && exitTimeIst >= INTRADAY_AUTO_SETTLE_HHMM)) {
+    return `Auto-settled 10m pre-close${timePart} @ current price ${pxLabel} (${outcome})`;
+  }
+  return `Auto-settled at session close${timePart} @ ${pxLabel} (${outcome})`;
 }
 
 /**
@@ -88,7 +125,7 @@ export function computeIntradayTradeCosts(row, { capitalPerTrade = DEFAULT_INTRA
   const chargesPct = entryValue > 0 ? (Number(((totalCharges / entryValue) * 100).toFixed(3)) || 0) : 0;
   const netPnlPct = entryValue > 0 ? round2ZeroSafe((netPnlInr / entryValue) * 100) : 0;
 
-  const fmtR = (n) => `₹${Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const fmtR = (n) => fmtIntradayInr(n, { fallback: '₹0.00' });
   const breakdownText = [
     `Qty: ${qty} sh (Entry ${fmtR(entryValue)})`,
     `Brokerage: ${fmtR(brokerage)}`,
@@ -237,7 +274,7 @@ export function describeTradeSettlement(row) {
   const targetMet = isTradeTargetMet(row);
   const status = String(row.status || 'OPEN').toUpperCase();
   const exitPx = optNum(row.exitPrice);
-  const pxText = exitPx != null ? `₹${exitPx.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '';
+  const pxText = fmtIntradayInr(exitPx, { fallback: '' });
   const exitTime = row.exitTimeIst ? `${row.exitTimeIst} IST` : '';
   const pnl = optNum(row.pnlPct);
   const pnlTag = pnl != null ? `${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}%` : '';

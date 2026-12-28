@@ -3,6 +3,7 @@ import { Download, FileText, Lock, Upload } from 'lucide-react';
 import { apiPost } from '../utils/api';
 import { downloadFile, fmtInr, fmtLakh, fmtPct, fmtPrice, isUsHolding } from '../utils/format';
 import { getIstToday } from '../utils/planningMath';
+import { optNum } from '../utils/safePrimitives';
 import { useMountedRef } from '../hooks/useMountedRef';
 
 function esc(s) {
@@ -94,7 +95,7 @@ export default function BackupAndPdfCard({ portfolio, user, onRestored, onToast 
         @media print{body{margin:12px}}
       </style></head><body>
       <h1>Meridian Portfolio Report</h1>
-      <div class="muted">${esc(userLabel)} · As of ${esc(portfolio?.asOf || new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10))}${privacyOn ? ' · Privacy Mode (amounts masked)' : ''}</div>
+      <div class="muted">${esc(userLabel)} · As of ${esc(portfolio?.asOf || getIstToday())}${privacyOn ? ' · Privacy Mode (amounts masked)' : ''}</div>
       <div class="kpis">
         <div class="kpi"><span class="muted">Invested</span><strong>${esc(maskAmt(fmtLakh(summ.invested)))}</strong></div>
         <div class="kpi"><span class="muted">Current value</span><strong>${esc(maskAmt(fmtLakh(summ.current)))}</strong></div>
@@ -103,7 +104,7 @@ export default function BackupAndPdfCard({ portfolio, user, onRestored, onToast 
       </div>
       <h3>Top sectors</h3>
       <table><thead><tr><th>Sector</th><th class="r">Count</th><th class="r">Value</th><th class="r">Weight</th><th class="r">Return</th></tr></thead><tbody>
-        ${sectors.slice(0, 12).map((s) => `<tr><td>${esc(s.sector)}</td><td class="r">${esc(s.count)}</td><td class="r">${esc(maskAmt(fmtLakh(s.cur)))}</td><td class="r">${esc(s.wt != null && s.wt !== '' && typeof s.wt !== 'boolean' && Number.isFinite(Number(s.wt)) ? Number(s.wt).toFixed(1) : '0.0')}%</td><td class="r ${(s.retPct || 0) >= 0 ? 'pos' : 'neg'}">${esc(fmtPct(s.retPct))}</td></tr>`).join('')}
+        ${sectors.slice(0, 12).map((s) => `<tr><td>${esc(s.sector)}</td><td class="r">${esc(s.count)}</td><td class="r">${esc(maskAmt(fmtLakh(s.cur)))}</td><td class="r">${esc((optNum(s.wt) ?? 0).toFixed(1))}%</td><td class="r ${(s.retPct || 0) >= 0 ? 'pos' : 'neg'}">${esc(fmtPct(s.retPct))}</td></tr>`).join('')}
       </tbody></table>
       <h3 style="margin-top:18px">Top 30 holdings by value</h3>
       <table><thead><tr><th>Stock</th><th>Market</th><th class="r">Qty</th><th class="r">Avg</th><th class="r">LTP</th><th class="r">Current</th><th class="r">P&amp;L %</th><th>Signal</th></tr></thead><tbody>
@@ -117,9 +118,14 @@ export default function BackupAndPdfCard({ portfolio, user, onRestored, onToast 
     iframe.setAttribute('aria-hidden', 'true');
     iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;';
     let cleaned = false;
+    let fallbackTimer = null;
     const cleanup = () => {
       if (cleaned) return;
       cleaned = true;
+      if (fallbackTimer) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
       try { iframe.remove(); } catch {}
     };
     const triggerPrint = () => {
@@ -132,7 +138,7 @@ export default function BackupAndPdfCard({ portfolio, user, onRestored, onToast 
       } catch {
         onToast?.('Could not open print dialog for PDF report');
       } finally {
-        setTimeout(cleanup, 60_000);
+        if (!cleaned) fallbackTimer = setTimeout(cleanup, 60_000);
       }
     };
     iframe.addEventListener('load', triggerPrint, { once: true });

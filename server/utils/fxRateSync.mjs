@@ -70,17 +70,19 @@ export function parseErApiUsdInr(jsonText) {
   };
 }
 
+const IST_FX_FMT = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Kolkata',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
 export function getNextDailyFxSchedule(nowDate = new Date()) {
   const safeDate = nowDate instanceof Date && !Number.isNaN(nowDate.getTime()) ? nowDate : new Date();
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Kolkata',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(safeDate);
+  const parts = IST_FX_FMT.formatToParts(safeDate);
   const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
   const istDate = `${map.year}-${map.month}-${map.day}`;
   const istHhmm = `${map.hour}:${map.minute}`;

@@ -387,6 +387,7 @@ function TabRouter({
 
         {tab === 'intraday' && (
           <IntradayTab
+            userSub={user?.sub || ''}
             marketStatus={marketStatus}
             onToast={showToast}
             kiteSessionActive={kiteSessionActive}

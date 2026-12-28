@@ -4,17 +4,13 @@ import { optNum } from '../../src/utils/safePrimitives.js';
 import { computeMarketSplit, resolveFxRate } from '../config.mjs';
 import { checkRateLimit, readBody, sanitizeSym } from '../security.mjs';
 import { decryptBackup, encryptBackup } from '../utils/backupCrypto.mjs';
-import { handleCrud, isNonEmptyInput, isPlainObject, parseOptionalIsoDate, parseOptionalMarket, sendJson, validateOptionalEnum, validateOptionalNum } from '../utils/http.mjs';
+import { handleCrud, isNonEmptyInput, isPlainObject, parseOptionalIsoDate, parseOptionalMarket, parseRouteMarketSym, sendJson, validateOptionalEnum, validateOptionalNum } from '../utils/http.mjs';
 import { VALID_SCREENER_UNIVERSES } from '../utils/customScreener.mjs';
 import { computeRiskAndBackcast, evaluateTrailingStops, evaluateUserAlerts } from '../utils/riskEngine.mjs';
 import { computeStockFundOverlap } from '../utils/overlapXray.mjs';
 import { invalidateUserCaches } from '../utils/userCacheCleanup.mjs';
 
 const wrapId = (r) => (r && typeof r === 'object' && r.error ? r : { id: r });
-const normMarket = (v) => {
-  const s = typeof v === 'string' ? v.trim().toUpperCase() : '';
-  return s === 'US' || s === 'IN' ? s : '';
-};
 
 const VALID_ALERT_KINDS = new Set(['price_above', 'price_below', 'sl_hit', 'rsi_below', 'rsi_above', 'target_buy', 'pattern']);
 const VALID_VERDICTS = new Set(['upcoming', 'beat', 'inline', 'miss']);
@@ -47,14 +43,9 @@ const CRUD_RESOURCES = [
         const thr = optNum(b.threshold);
         if (thr == null || thr <= 0 || thr > 1e9) return { error: 'Price threshold must be between 0 and 1e9' };
       }
-      const mktRes = parseOptionalMarket(b.market);
-      if (mktRes.error) return { error: mktRes.error };
-      const hasUs = /\.US$/i.test(sym);
-      const hasIn = /\.(?:IN|NS|BO)$/i.test(sym);
-      const market = hasUs ? 'US' : (hasIn ? 'IN' : mktRes.value);
-      const normSym = hasIn ? sym.replace(/\.(?:IN|NS|BO)$/i, '') : sym;
-      if (!normSym) return { error: 'Valid stock symbol required' };
-      return { data: { sym: normSym, market, kind, threshold: b.threshold, note: b.note } };
+      const symMkt = parseRouteMarketSym(b.sym, b.market);
+      if (symMkt.error) return { error: symMkt.error };
+      return { data: { sym: symMkt.sym, market: symMkt.market, kind, threshold: b.threshold, note: b.note } };
     },
     create: (sub, d) => wrapId(store.createAlert(sub, d)),
   },
@@ -62,20 +53,13 @@ const CRUD_RESOURCES = [
     path: '/api/analytics/earnings', key: 'notes', rateKey: 'en', rateLimit: 40,
     list: store.listEarningsNotes, remove: store.deleteEarningsNote,
     parse: (b) => {
-      const sym = sanitizeSym(b.sym);
-      if (!sym) return { error: 'Valid stock symbol required' };
-      const mktRes = parseOptionalMarket(b.market);
-      if (mktRes.error) return { error: mktRes.error };
+      const symMkt = parseRouteMarketSym(b.sym, b.market);
+      if (symMkt.error) return { error: symMkt.error };
       const verdictErr = validateOptionalEnum(b.verdict, VALID_VERDICTS, 'Invalid earnings verdict');
       if (verdictErr) return { error: verdictErr };
       const resDateRes = parseOptionalIsoDate(b.resultDate, 'Result date');
       if (resDateRes.error) return { error: resDateRes.error };
-      const hasUs = /\.US$/i.test(sym);
-      const hasIn = /\.(?:IN|NS|BO)$/i.test(sym);
-      const market = hasUs ? 'US' : (hasIn ? 'IN' : mktRes.value);
-      const normSym = hasIn ? sym.replace(/\.(?:IN|NS|BO)$/i, '') : sym;
-      if (!normSym) return { error: 'Valid stock symbol required' };
-      return { data: { ...b, sym: normSym, market } };
+      return { data: { ...b, sym: symMkt.sym, market: symMkt.market } };
     },
     create: (sub, d) => wrapId(store.createEarningsNote(sub, d)),
   },
@@ -116,16 +100,13 @@ const CRUD_RESOURCES = [
     path: '/api/analytics/tax-lots', key: 'lots', rateKey: 'tl', rateLimit: 60,
     list: store.listTaxLots, remove: store.deleteTaxLot,
     parse: (b) => {
-      const sym = sanitizeSym(b.sym);
+      const symMkt = parseRouteMarketSym(b.sym, b.market, { invalidSymError: 'Valid symbol and quantity between 0.000001 and 1e9 required' });
       const q = optNum(b.qty);
       const bp = optNum(b.buyPrice);
-      if (!sym || q == null || q < 1e-6 || q > 1e9) return { error: 'Valid symbol and quantity between 0.000001 and 1e9 required' };
-      if (bp == null || bp < 0 || bp > 1e8 || !Number.isFinite(q * bp)) return { error: 'Valid buy price between 0 and 1e8 required' };
-      if (b.market !== undefined && b.market !== null) {
-        if (typeof b.market !== 'string' || (b.market.trim() !== '' && !normMarket(b.market))) {
-          return { error: 'Market must be IN or US' };
-        }
+      if (symMkt.error || q == null || q < 1e-6 || q > 1e9) {
+        return { error: symMkt.error && symMkt.error.includes('Market') ? symMkt.error : 'Valid symbol and quantity between 0.000001 and 1e9 required' };
       }
+      if (bp == null || bp < 0 || bp > 1e8 || !Number.isFinite(q * bp)) return { error: 'Valid buy price between 0 and 1e8 required' };
       const buyDateRes = parseOptionalIsoDate(b.buyDate, 'Buy date');
       if (buyDateRes.error) return { error: buyDateRes.error };
       const soldDateRes = parseOptionalIsoDate(b.soldDate, 'Sold date');
@@ -142,12 +123,7 @@ const CRUD_RESOURCES = [
         const fxB = optNum(b.fxRateAtBuy);
         if (fxB == null || fxB <= 0 || fxB > 1000) return { error: 'FX rate at buy must be a positive number' };
       }
-      const hasUs = /\.US$/i.test(sym);
-      const hasIn = /\.(?:IN|NS|BO)$/i.test(sym);
-      const market = hasUs ? 'US' : (hasIn ? 'IN' : normMarket(b.market));
-      const normSym = hasIn ? sym.replace(/\.(?:IN|NS|BO)$/i, '') : sym;
-      if (!normSym) return { error: 'Valid symbol and positive quantity required' };
-      return { data: { ...b, sym: normSym, market } };
+      return { data: { ...b, sym: symMkt.sym, market: symMkt.market } };
     },
     create: (sub, d) => wrapId(store.createTaxLot(sub, d)),
   },
@@ -240,26 +216,14 @@ export async function handleAnalyticsRoutes(req, res, url, { sub }) {
     if (!checkRateLimit(`snap:${sub}`, 20)) return sendJson(res, { ok: false, error: 'Rate limit exceeded' }, 429);
     const body = await readBody(req, 16 * 1024).catch(() => null);
     if (!isPlainObject(body)) return sendJson(res, { ok: false, error: 'Invalid JSON body' }, 400);
-    let snapDay = body.day;
-    if (snapDay !== undefined && snapDay !== null && snapDay !== '') {
-      if (typeof snapDay !== 'string') return sendJson(res, { ok: false, error: 'day must be a YYYY-MM-DD string' }, 400);
-      const trimmed = snapDay.trim();
-      if (trimmed) {
-        const dm = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-        let okDay = false;
-        if (dm) {
-          const [, y, mo, d] = dm.map(Number);
-          const dt = new Date(Date.UTC(y, mo - 1, d));
-          okDay = dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
-        }
-        const todayIst = store.getIstDay();
-        if (!okDay || trimmed < '2000-01-01' || trimmed > todayIst) {
-          return sendJson(res, { ok: false, error: `day must be a valid YYYY-MM-DD date between 2000-01-01 and ${todayIst}` }, 400);
-        }
-        snapDay = trimmed;
-      } else {
-        snapDay = undefined;
+    let snapDay;
+    if (isNonEmptyInput(body.day)) {
+      const dayRes = parseOptionalIsoDate(body.day, 'day');
+      const todayIst = store.getIstDay();
+      if (dayRes.error || dayRes.value < '2000-01-01' || dayRes.value > todayIst) {
+        return sendJson(res, { ok: false, error: `day must be a valid YYYY-MM-DD date between 2000-01-01 and ${todayIst}` }, 400);
       }
+      snapDay = dayRes.value;
     }
     for (const key of ['niftyClose', 'sp500Close']) {
       if (body[key] !== undefined && body[key] !== null && body[key] !== '') {
@@ -496,20 +460,16 @@ export async function handleAnalyticsRoutes(req, res, url, { sub }) {
           return sendJson(res, { ok: false, error: 'Peak price must be between 0 and 1e9' }, 400);
         }
       }
-      const hasUs = /\.US$/i.test(sym);
-      const hasIn = /\.(?:IN|NS|BO)$/i.test(sym);
-      const normTsSym = hasIn ? sym.replace(/\.(?:IN|NS|BO)$/i, '') : sym;
-      if (!normTsSym) return sendJson(res, { ok: false, error: 'Valid stock symbol required' }, 400);
+      const symMkt = parseRouteMarketSym(body.sym, body.market);
+      if (symMkt.error) return sendJson(res, { ok: false, error: symMkt.error }, 400);
       if (body.active !== undefined && typeof body.active !== 'boolean') {
         return sendJson(res, { ok: false, error: 'active must be a boolean' }, 400);
       }
-      const tsMkt = parseOptionalMarket(body.market);
-      if (tsMkt.error) return sendJson(res, { ok: false, error: tsMkt.error }, 400);
       const peakDateRes = parseOptionalIsoDate(body.peakDate, 'Peak date');
       if (peakDateRes.error) return sendJson(res, { ok: false, error: peakDateRes.error }, 400);
       const out = store.upsertTrailingStop(sub, {
-        sym: normTsSym,
-        market: hasUs ? 'US' : (hasIn ? 'IN' : tsMkt.value),
+        sym: symMkt.sym,
+        market: symMkt.market,
         mode,
         param: rawParam,
         peakPrice: body.peakPrice,
@@ -531,25 +491,12 @@ export async function handleAnalyticsRoutes(req, res, url, { sub }) {
     if (!checkRateLimit(`tla:${sub}`, 20)) return sendJson(res, { ok: false, error: 'Rate limit exceeded' }, 429);
     const body = await readBody(req, 8 * 1024).catch(() => null);
     if (!isPlainObject(body)) return sendJson(res, { ok: false, error: 'Invalid JSON body' }, 400);
-    const sym = sanitizeSym(body.sym);
-    if (!sym) return sendJson(res, { ok: false, error: 'Valid symbol is required' }, 400);
-    const rawEffDate = typeof body.effectiveDate === 'string' ? body.effectiveDate.trim() : '';
-    const dateMatch = rawEffDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    let validEffDate = false;
-    if (dateMatch) {
-      const [, y, mo, d] = dateMatch.map(Number);
-      const dt = new Date(Date.UTC(y, mo - 1, d));
-      validEffDate = dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
-    }
-    if (!validEffDate) {
+    const symMkt = parseRouteMarketSym(body.sym, body.market, { invalidSymError: 'Valid symbol is required' });
+    if (symMkt.error) return sendJson(res, { ok: false, error: symMkt.error }, 400);
+    const effDateRes = parseOptionalIsoDate(body.effectiveDate, 'ex-date / effectiveDate');
+    if (effDateRes.error || !effDateRes.value) {
       return sendJson(res, { ok: false, error: 'Valid ex-date / effectiveDate (YYYY-MM-DD) is required' }, 400);
     }
-    const hasUs = /\.US$/i.test(sym);
-    const hasIn = /\.(?:IN|NS|BO)$/i.test(sym);
-    const normAdjSym = hasIn ? sym.replace(/\.(?:IN|NS|BO)$/i, '') : sym;
-    if (!normAdjSym) return sendJson(res, { ok: false, error: 'Valid symbol is required' }, 400);
-    const adjMkt = parseOptionalMarket(body.market);
-    if (adjMkt.error) return sendJson(res, { ok: false, error: adjMkt.error }, 400);
     const actionType = body.actionType === undefined || body.actionType === null || body.actionType === ''
       ? 'split'
       : (typeof body.actionType === 'string' ? body.actionType : '');
@@ -560,12 +507,12 @@ export async function handleAnalyticsRoutes(req, res, url, { sub }) {
       }
     }
     const out = store.adjustLotsForCorporateAction(sub, {
-      sym: normAdjSym,
-      market: hasUs ? 'US' : (hasIn ? 'IN' : adjMkt.value),
+      sym: symMkt.sym,
+      market: symMkt.market,
       actionType,
       ratioNew: body.ratioNew,
       ratioOld: body.ratioOld,
-      effectiveDate: rawEffDate,
+      effectiveDate: effDateRes.value,
       costRetentionPct: body.costRetentionPct,
     });
     if (out?.error) return sendJson(res, { ok: false, error: out.error }, out.status || 400);

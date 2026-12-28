@@ -1,5 +1,4 @@
 import React, { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   ArrowLeftRight,
   CheckCircle2,
@@ -23,19 +22,37 @@ import {
   describeTradeSettlement,
   isTradeTargetMet,
 } from '../utils/intradayConstants';
+import { formatIstHhmmssFromIso } from '../utils/intradayIndicators';
 import { optNum } from '../utils/safePrimitives';
+import IntradayChargePopover, { buildChargePopoverData, fmtSignedPct } from './IntradayChargePopover';
+import IntradayTradeBookKpis from './IntradayTradeBookKpis';
 
-const CAPITAL_STORAGE_KEY = 'meridian_intraday_tb_capital';
+const CAPITAL_STORAGE_PREFIX = 'meridian_intraday_tb_capital';
 
-function loadSavedTradeCapital() {
+function readTradeCapital(userSub) {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return DEFAULT_INTRADAY_TRADE_CAPITAL;
-    const raw = window.localStorage.getItem(CAPITAL_STORAGE_KEY);
+    if (typeof window === 'undefined') return DEFAULT_INTRADAY_TRADE_CAPITAL;
+    // Always purge legacy un-scoped global key so cross-account preferences cannot leak
+    try { window.localStorage?.removeItem(CAPITAL_STORAGE_PREFIX); } catch {}
+    const cleanSub = typeof userSub === 'string' ? userSub.trim() : '';
+    const storage = cleanSub ? window.localStorage : window.sessionStorage;
+    const key = cleanSub ? `${CAPITAL_STORAGE_PREFIX}:${cleanSub}` : CAPITAL_STORAGE_PREFIX;
+    const raw = storage?.getItem(key);
     if (raw == null || raw === '') return DEFAULT_INTRADAY_TRADE_CAPITAL;
-    const n = Number(raw);
-    if (Number.isFinite(n) && INTRADAY_CAPITAL_PRESETS.includes(n)) return n;
+    const n = optNum(raw);
+    if (n != null && INTRADAY_CAPITAL_PRESETS.includes(n)) return n;
   } catch {}
   return DEFAULT_INTRADAY_TRADE_CAPITAL;
+}
+
+function saveTradeCapital(userSub, cap) {
+  try {
+    if (typeof window === 'undefined') return;
+    const cleanSub = typeof userSub === 'string' ? userSub.trim() : '';
+    const storage = cleanSub ? window.localStorage : window.sessionStorage;
+    const key = cleanSub ? `${CAPITAL_STORAGE_PREFIX}:${cleanSub}` : CAPITAL_STORAGE_PREFIX;
+    storage?.setItem(key, String(cap));
+  } catch {}
 }
 
 function fmtCapitalOption(cap) {
@@ -43,24 +60,8 @@ function fmtCapitalOption(cap) {
   return `₹${Number(cap).toLocaleString('en-IN')} / trade`;
 }
 
-function fmtSignedPct(v) {
-  const n = optNum(v);
-  if (n == null) return '—';
-  return `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`;
-}
-
-function fmtIsoToIstTime(iso) {
-  if (!iso) return '';
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return '';
-  const ist = new Date(ms + 19_800_000);
-  const hh = String(ist.getUTCHours()).padStart(2, '0');
-  const mm = String(ist.getUTCMinutes()).padStart(2, '0');
-  const ss = String(ist.getUTCSeconds()).padStart(2, '0');
-  return `${hh}:${mm}:${ss}`;
-}
-
 const IntradayTradeBook = memo(function IntradayTradeBook({
+  userSub = '',
   tradeBook,
   strategies = [],
   activeStrategyId,
@@ -77,12 +78,22 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
   const [sideFilter, setSideFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [query, setQuery] = useState('');
-  const [capitalPerTrade, setCapitalPerTrade] = useState(loadSavedTradeCapital);
+  const [capitalPerTrade, setCapitalPerTrade] = useState(() => readTradeCapital(userSub));
   const [confirmClear, setConfirmClear] = useState(false);
   const [tickDirById, setTickDirById] = useState(() => ({}));
   const [chargeTip, setChargeTip] = useState(null); // { kind: 'row' | 'summary', rowId?, left, top, placeBelow, width }
   const chargeTipId = useId();
   const prevPxByIdRef = useRef(new Map());
+  const tickTimersRef = useRef(new Map());
+
+  useEffect(() => {
+    setCapitalPerTrade(readTradeCapital(userSub));
+  }, [userSub]);
+
+  useEffect(() => () => {
+    for (const timer of tickTimersRef.current.values()) clearTimeout(timer);
+    tickTimersRef.current.clear();
+  }, []);
 
   const showChargeTip = useCallback((el, meta) => {
     if (!el || typeof window === 'undefined') return;
@@ -117,14 +128,10 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
   }, [chargeTip]);
 
   const handleCapitalChange = (nextVal) => {
-    const num = Number(nextVal);
-    if (!Number.isFinite(num) || !INTRADAY_CAPITAL_PRESETS.includes(num)) return;
+    const num = optNum(nextVal);
+    if (num == null || !INTRADAY_CAPITAL_PRESETS.includes(num)) return;
     setCapitalPerTrade(num);
-    try {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.setItem(CAPITAL_STORAGE_KEY, String(num));
-      }
-    } catch {}
+    saveTradeCapital(userSub, num);
   };
 
   const items = tradeBook?.items || [];
@@ -135,11 +142,12 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
   const clearsThisMorning = Boolean(hhmm && hhmm < purgeTime && activeSessionDate && todayIst && activeSessionDate < todayIst);
   const purgePhrase = clearsThisMorning ? `this morning at ${purgeTime} IST` : `tomorrow morning at ${purgeTime} IST`;
   const lastLiveTickIst = useMemo(
-    () => fmtIsoToIstTime(lastTickAt || tradeBook?.liveUpdatedAt || ''),
+    () => formatIstHhmmssFromIso(lastTickAt || tradeBook?.liveUpdatedAt || ''),
     [lastTickAt, tradeBook?.liveUpdatedAt]
   );
 
-  // Track per-row live price tick direction (up/down) so WebSocket updates visibly pulse
+  // Track per-row live price tick direction (up/down) with isolated per-row timers so
+  // concurrent ticks on other rows never cancel an active row's pulse cleanup.
   useEffect(() => {
     const prevMap = prevPxByIdRef.current;
     const nextDirs = {};
@@ -164,25 +172,31 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
       prevMap.set(r.id, px);
     }
     for (const k of prevMap.keys()) {
-      if (!activeIds.has(k)) prevMap.delete(k);
-    }
-    if (!hasNewMove) return undefined;
-    setTickDirById((cur) => ({ ...cur, ...nextDirs }));
-    const clearIds = Object.keys(nextDirs);
-    const timer = setTimeout(() => {
-      setTickDirById((cur) => {
-        let changed = false;
-        const copy = { ...cur };
-        for (const id of clearIds) {
-          if (copy[id]) {
-            delete copy[id];
-            changed = true;
-          }
+      if (!activeIds.has(k)) {
+        prevMap.delete(k);
+        const existingTimer = tickTimersRef.current.get(k);
+        if (existingTimer) {
+          clearTimeout(existingTimer);
+          tickTimersRef.current.delete(k);
         }
-        return changed ? copy : cur;
-      });
-    }, 900);
-    return () => clearTimeout(timer);
+      }
+    }
+    if (!hasNewMove) return;
+    setTickDirById((cur) => ({ ...cur, ...nextDirs }));
+    for (const id of Object.keys(nextDirs)) {
+      const prevTimer = tickTimersRef.current.get(id);
+      if (prevTimer) clearTimeout(prevTimer);
+      const timer = setTimeout(() => {
+        tickTimersRef.current.delete(id);
+        setTickDirById((cur) => {
+          if (!cur[id]) return cur;
+          const copy = { ...cur };
+          delete copy[id];
+          return copy;
+        });
+      }, 900);
+      tickTimersRef.current.set(id, timer);
+    }
   }, [items]);
 
   useEffect(() => {
@@ -221,53 +235,15 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
     () => computeTradeBookNetSummary(filtered, { capitalPerTrade }),
     [filtered, capitalPerTrade]
   );
-  const activeChargeTipData = useMemo(() => {
-    if (!chargeTip) return null;
-    if (chargeTip.kind === 'summary') {
-      if (!netSummary.pricedCount) return null;
-      const effPct = netSummary.totalCapital > 0
-        ? (netSummary.totalChargesInr / netSummary.totalCapital) * 100
-        : 0;
-      return {
-        heading: `Session Brokerage & Tax (${netSummary.pricedCount} trades)`,
-        subline: `Turnover ${fmtInrExact(netSummary.totalTurnover)} · Zerodha NSE MIS`,
-        rows: [
-          { label: 'Brokerage (0.03% / ₹20 cap)', value: netSummary.totalBrokerage },
-          { label: 'STT (0.025% sell side)', value: netSummary.totalStt },
-          { label: 'NSE Txn + IPFT (0.00307%)', value: netSummary.totalExchangeTxn },
-          { label: 'SEBI Turnover Fee (0.0001%)', value: netSummary.totalSebi },
-          { label: 'GST (18% on brok + txn + SEBI)', value: netSummary.totalGst },
-          { label: 'Stamp Duty (0.003% buy side)', value: netSummary.totalStampDuty },
-        ],
-        totalCharges: netSummary.totalChargesInr,
-        chargesPct: effPct,
-        grossPnlInr: netSummary.totalGrossPnlInr,
-        netPnlInr: netSummary.totalNetPnlInr,
-        netPnlPct: netSummary.netPnlPctSum,
-      };
-    }
-    const row = filtered.find((r) => r.id === chargeTip.rowId);
-    if (!row) return null;
-    const cost = computeIntradayTradeCosts(row, { capitalPerTrade });
-    if (!cost) return null;
-    return {
-      heading: `${row.symbol} (${row.signal}) · Zerodha NSE MIS`,
-      subline: `${cost.qty} sh · Buy ${fmtInrExact(cost.buyValue)} · Sell ${fmtInrExact(cost.sellValue)}`,
-      rows: [
-        { label: `Brokerage (${fmtInrExact(cost.buyBrokerage)} + ${fmtInrExact(cost.sellBrokerage)})`, value: cost.brokerage },
-        { label: 'STT (0.025% sell side)', value: cost.stt },
-        { label: 'NSE Txn + IPFT (0.00307%)', value: cost.exchangeTxn },
-        { label: 'SEBI Turnover Fee (0.0001%)', value: cost.sebi },
-        { label: 'GST (18% on brok + txn + SEBI)', value: cost.gst },
-        { label: 'Stamp Duty (0.003% buy side)', value: cost.stampDuty },
-      ],
-      totalCharges: cost.totalCharges,
-      chargesPct: cost.chargesPct,
-      grossPnlInr: cost.grossPnlInr,
-      netPnlInr: cost.netPnlInr,
-      netPnlPct: cost.netPnlPct,
-    };
-  }, [chargeTip, filtered, capitalPerTrade, netSummary]);
+  const activeChargeTipData = useMemo(
+    () => buildChargePopoverData(chargeTip, filtered, capitalPerTrade, netSummary),
+    [chargeTip, filtered, capitalPerTrade, netSummary]
+  );
+
+  useEffect(() => {
+    if (chargeTip && !activeChargeTipData) setChargeTip(null);
+  }, [chargeTip, activeChargeTipData]);
+
   const strategyCount = strategies.length || 10;
   const strategyShortById = useMemo(() => {
     const map = new Map();
@@ -342,7 +318,7 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
             ) : null}
           </h3>
           <p className="intraday-tb-sub">
-            <Clock size={12} /> Trades settle automatically on <strong>Target Hit</strong>, <strong>Stop-Loss Hit</strong>, <strong>Trailing Stop</strong>, or at{' '}
+            <Clock size={12} aria-hidden="true" /> Trades settle automatically on <strong>Target Hit</strong>, <strong>Stop-Loss Hit</strong>, <strong>Trailing Stop</strong>, or at{' '}
             <strong>{INTRADAY_AUTO_SETTLE_HHMM} IST</strong> (10 mins before 15:30 close) at current price irrespective of P&amp;L. Session ({activeSessionDate || 'current session'}) entries{' '}
             <strong>auto-delete {purgePhrase}</strong>.
           </p>
@@ -356,7 +332,7 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
             disabled={syncingAll || busy}
             title={`Run all ${strategyCount} intraday strategies across all 50 Nifty 50 stocks and log every signal into today's Trade Book`}
           >
-            {syncingAll ? <Loader2 size={13} className="spin" /> : <Radar size={13} />}
+            {syncingAll ? <Loader2 size={13} className="spin" aria-hidden="true" /> : <Radar size={13} aria-hidden="true" />}
             Scan All {strategyCount} Strategies
           </button>
           <button
@@ -365,7 +341,7 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
             onClick={handleExportCsv}
             disabled={!filtered.length}
           >
-            <Download size={13} /> CSV
+            <Download size={13} aria-hidden="true" /> CSV
           </button>
           {!confirmClear ? (
             <button
@@ -375,7 +351,7 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
               disabled={!items.length || busy}
               title="Clear today's intraday trade book"
             >
-              <Trash2 size={13} /> Clear Book
+              <Trash2 size={13} aria-hidden="true" /> Clear Book
             </button>
           ) : (
             <span className="intraday-confirm-inline">
@@ -399,87 +375,21 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
         </div>
       </div>
 
-      {/* Trade Book KPI Strip (reacts live to live prices, filters & trade capital sizing) */}
-      <div className="intraday-tb-kpis">
-        <div className="intraday-tb-kpi">
-          <span>{isFiltered ? 'Matching Rows' : 'Logged Today'}</span>
-          <strong className="num">
-            {displayStats.total}
-            <span className="muted-xs" style={{ marginLeft: 6 }}>
-              <span className="pos">{displayStats.buys}B</span> · <span className="neg">{displayStats.sells}S</span>
-              {displayStats.reversals > 0 ? ` · ${displayStats.reversals}R` : ''}
-            </span>
-          </strong>
-        </div>
-        <div className={`intraday-tb-kpi ${displayStats.targetLegs > 0 ? 'intraday-tb-kpi-target' : ''}`}>
-          <span>Target / Trail / SL / 15:20</span>
-          <strong className="num">
-            <span className="pos">{displayStats.targetLegs}</span> · <span className="pos">{displayStats.trailLegs}</span> / <span className="neg">{displayStats.stopLegs}</span> / <span className="muted">{displayStats.closedLegs ?? 0}</span>
-            {displayStats.openLegs > 0 ? ` (${displayStats.openLegs} open)` : ''}
-          </strong>
-        </div>
-        <div className="intraday-tb-kpi">
-          <span>Gross Hit Rate / PF</span>
-          <strong className="num">
-            {displayStats.winRatePct != null ? `${displayStats.winRatePct}%` : '—'}
-            {displayStats.profitFactor != null ? ` · ${displayStats.profitFactor.toFixed(2)}` : ''}
-          </strong>
-        </div>
-        <div className="intraday-tb-kpi">
-          <span>Net Hit Rate / PF (Post-Tax)</span>
-          <strong className="num">
-            {netSummary.netWinRatePct != null ? `${netSummary.netWinRatePct}%` : '—'}
-            {netSummary.netProfitFactor != null ? ` · ${netSummary.netProfitFactor.toFixed(2)}` : ''}
-          </strong>
-        </div>
-        <div className="intraday-tb-kpi">
-          <span>Gross Session P&amp;L</span>
-          <strong className={`num ${netSummary.pricedCount === 0 ? 'muted' : netSummary.totalGrossPnlInr >= 0 ? 'pos' : 'neg'}`}>
-            {netSummary.pricedCount > 0 ? fmtInrExact(netSummary.totalGrossPnlInr, true) : '—'}
-            {displayStats.netPnlPct != null ? ` (${fmtSignedPct(displayStats.netPnlPct)})` : ''}
-          </strong>
-        </div>
-        <div
-          className="intraday-tb-kpi intraday-tb-kpi-charges"
-          tabIndex={netSummary.pricedCount > 0 ? 0 : undefined}
-          aria-describedby={chargeTip?.kind === 'summary' && activeChargeTipData ? chargeTipId : undefined}
-          onMouseEnter={(e) => {
-            if (netSummary.pricedCount > 0) showChargeTip(e.currentTarget, { kind: 'summary' });
-          }}
-          onMouseLeave={hideChargeTip}
-          onFocus={(e) => {
-            if (netSummary.pricedCount > 0) showChargeTip(e.currentTarget, { kind: 'summary' });
-          }}
-          onBlur={hideChargeTip}
-        >
-          <span>Total Brokerage &amp; Tax</span>
-          <strong className="num intraday-charges-val">
-            {netSummary.pricedCount > 0 ? fmtInrExact(netSummary.totalChargesInr) : '—'}
-          </strong>
-        </div>
-        <div
-          className={`intraday-tb-kpi ${netSummary.pricedCount > 0 ? (netSummary.totalNetPnlInr >= 0 ? 'intraday-tb-kpi-net-pos' : 'intraday-tb-kpi-net-neg') : ''}`}
-          title="Final session profit or loss after deducting all brokerage fees and statutory taxes"
-        >
-          <span>Final Net P&amp;L (After Tax)</span>
-          <strong className={`num ${netSummary.pricedCount === 0 ? 'muted' : netSummary.totalNetPnlInr >= 0 ? 'pos' : 'neg'}`}>
-            {netSummary.pricedCount > 0 ? fmtInrExact(netSummary.totalNetPnlInr, true) : '—'}
-            {netSummary.netPnlPctSum != null ? ` (${fmtSignedPct(netSummary.netPnlPctSum)})` : ''}
-          </strong>
-        </div>
-        <div className="intraday-tb-kpi">
-          <span>Avg Net P&amp;L / Trade</span>
-          <strong className={`num ${netSummary.avgNetPnlPct == null ? 'muted' : netSummary.avgNetPnlPct >= 0 ? 'pos' : 'neg'}`}>
-            {netSummary.pricedCount > 0 ? fmtInrExact(netSummary.totalNetPnlInr / netSummary.pricedCount, true) : '—'}
-            {netSummary.avgNetPnlPct != null ? ` (${fmtSignedPct(netSummary.avgNetPnlPct)})` : ''}
-          </strong>
-        </div>
-      </div>
+      <IntradayTradeBookKpis
+        isFiltered={isFiltered}
+        displayStats={displayStats}
+        netSummary={netSummary}
+        chargeTip={chargeTip}
+        hasActiveChargeTip={Boolean(activeChargeTipData)}
+        chargeTipId={chargeTipId}
+        onShowChargeTip={showChargeTip}
+        onHideChargeTip={hideChargeTip}
+      />
 
       {/* Trade Book Filter Bar */}
       <div className="intraday-tb-filters">
         <div className="intraday-search-box">
-          <Search size={13} />
+          <Search size={13} aria-hidden="true" />
           <input
             type="text"
             placeholder="Filter symbol or strategy..."
@@ -489,7 +399,7 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
           />
         </div>
         <div className="intraday-filter-group">
-          <Filter size={13} />
+          <Filter size={13} aria-hidden="true" />
           <select
             value={stratFilter}
             onChange={(e) => setStratFilter(e.target.value)}
@@ -517,7 +427,7 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
             onClick={() => setStatusFilter((cur) => (cur === 'TARGET' ? 'ALL' : 'TARGET'))}
             title="Show only trades that met their target and closed successfully"
           >
-            <CheckCircle2 size={12} />
+            <CheckCircle2 size={12} aria-hidden="true" />
             Target Met ({totalTargetMetCount})
           </button>
           <select
@@ -627,7 +537,7 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
                       </span>
                       {row.isReversal && (
                         <span className="intraday-rev-tag" title="Opposite-side reversal (BUY ↔ SELL)">
-                          <ArrowLeftRight size={10} /> REV
+                          <ArrowLeftRight size={10} aria-hidden="true" /> REV
                         </span>
                       )}
                     </td>
@@ -729,43 +639,7 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
         </table>
       </div>
 
-      {chargeTip && activeChargeTipData && typeof document !== 'undefined' &&
-        createPortal(
-          <div
-            id={chargeTipId}
-            role="tooltip"
-            className="intraday-charge-popover"
-            style={{
-              left: chargeTip.left,
-              top: chargeTip.top,
-              width: chargeTip.width,
-              transform: chargeTip.placeBelow ? 'translateY(0)' : 'translateY(-100%)',
-            }}
-          >
-            <div className="intraday-charge-pop-head">{activeChargeTipData.heading}</div>
-            <div className="intraday-charge-pop-sub num">{activeChargeTipData.subline}</div>
-            <div className="intraday-charge-pop-list">
-              {activeChargeTipData.rows.map((item) => (
-                <div key={item.label} className="intraday-charge-pop-row">
-                  <span>{item.label}</span>
-                  <span className="num">{fmtInrExact(item.value)}</span>
-                </div>
-              ))}
-            </div>
-            <div className="intraday-charge-pop-total">
-              <span>Total Brokerage &amp; Tax ({activeChargeTipData.chargesPct.toFixed(2)}%)</span>
-              <strong className="num intraday-charges-val">{fmtInrExact(activeChargeTipData.totalCharges)}</strong>
-            </div>
-            <div className="intraday-charge-pop-net num">
-              <span>Gross {fmtInrExact(activeChargeTipData.grossPnlInr, true)} − {fmtInrExact(activeChargeTipData.totalCharges)}</span>
-              <strong className={activeChargeTipData.netPnlInr >= 0 ? 'pos' : 'neg'}>
-                Final {fmtInrExact(activeChargeTipData.netPnlInr, true)}
-                {activeChargeTipData.netPnlPct != null ? ` (${fmtSignedPct(activeChargeTipData.netPnlPct)})` : ''}
-              </strong>
-            </div>
-          </div>,
-          document.body
-        )}
+      <IntradayChargePopover chargeTip={chargeTip} data={activeChargeTipData} id={chargeTipId} />
     </div>
   );
 });

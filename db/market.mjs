@@ -1,5 +1,5 @@
 import { db, getDbVersionToken, getIstDay, noteIgnoredMetricsChanges, parseJsonSafe, withWriteTx } from './connection.mjs';
-import { sanitizeHttpsUrl } from './helpers.mjs';
+import { safeNum, sanitizeHttpsUrl } from './helpers.mjs';
 import { optNum } from '../src/utils/safePrimitives.js';
 export {
   getIndicatorHealthMeta,
@@ -49,8 +49,7 @@ function allowlistIpoApplyUrl(safeUrl) {
   }
 }
 
-function sanitizeIpoTextList(rawJson, maxItems = 20, maxItemLen = 300) {
-  const arr = parseJsonSafe(rawJson, []);
+function sanitizeIpoTextArray(arr, maxItems = 20, maxItemLen = 300) {
   if (!Array.isArray(arr)) return [];
   const out = [];
   for (const item of arr) {
@@ -61,6 +60,10 @@ function sanitizeIpoTextList(rawJson, maxItems = 20, maxItemLen = 300) {
     if (out.length >= maxItems) break;
   }
   return out;
+}
+
+function sanitizeIpoTextList(rawJson, maxItems = 20, maxItemLen = 300) {
+  return sanitizeIpoTextArray(parseJsonSafe(rawJson, []), maxItems, maxItemLen);
 }
 
 export function pruneExpiredIpos(retentionDays = 14, { force = true } = {}) {
@@ -158,6 +161,10 @@ export function pruneExpiredIpos(retentionDays = 14, { force = true } = {}) {
            OR ((close_date IS NULL OR close_date = '') AND listing_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND listing_date < ?)
          )`
     ).run(cutoffIso, cutoffIso).changes;
+
+    if (deleted > 0) {
+      db.prepare('DELETE FROM ipo_video_analyses WHERE ipo_id NOT IN (SELECT id FROM ipos)').run();
+    }
   });
   lastIpoPruneAt = nowMs;
   lastIpoPruneDay = todayIso;
@@ -186,7 +193,7 @@ function mapIpoVideoRow(r) {
     videoUrl: `https://www.youtube.com/watch?v=${videoId}`,
     videoType,
     publishedAt: cleanVideoText(r.published_at || '', 40) || null,
-    durationSec: Math.max(0, Math.floor(Number(r.duration_sec) || 0)),
+    durationSec: Math.max(0, Math.floor(safeNum(r.duration_sec, 0))),
     verdictCode,
     verdictLabel: cleanVideoText(r.verdict_label || '', 120),
     expectedListingGain: cleanVideoText(r.expected_listing_gain || '', 80) || null,
@@ -314,13 +321,9 @@ export function upsertIpoVideoAnalyses(entries, { overwriteLlm = false } = {}) {
       const analysisSource = VALID_ANALYSIS_SOURCES.has(raw.analysisSource || raw.analysis_source)
         ? (raw.analysisSource || raw.analysis_source)
         : 'llm_transcript';
-      const posList = Array.isArray(raw.keyPositives)
-        ? sanitizeIpoTextList(JSON.stringify(raw.keyPositives), 10, 320)
-        : [];
-      const riskList = Array.isArray(raw.keyRisks)
-        ? sanitizeIpoTextList(JSON.stringify(raw.keyRisks), 10, 320)
-        : [];
-      const dur = Math.max(0, Math.min(86_400, Math.floor(Number(raw.durationSec ?? raw.duration_sec) || 0)));
+      const posList = sanitizeIpoTextArray(raw.keyPositives, 10, 320);
+      const riskList = sanitizeIpoTextArray(raw.keyRisks, 10, 320);
+      const dur = Math.max(0, Math.min(86_400, Math.floor(safeNum(raw.durationSec ?? raw.duration_sec, 0))));
       stmt.run(
         ipoId,
         videoId,
@@ -533,7 +536,9 @@ export function getApiMetrics(daysRaw = 14) {
   const rawD = optNum(daysRaw);
   const windowDays = Math.min(90, Math.max(1, rawD != null && rawD >= 1 ? Math.floor(rawD) : 14));
   const pruneCutoff = getIstDay(new Date(Date.now() - 90 * 86400000));
-  db.prepare('DELETE FROM api_metrics WHERE day < ?').run(pruneCutoff);
+  if (db.prepare('SELECT 1 FROM api_metrics WHERE day < ? LIMIT 1').get(pruneCutoff)) {
+    db.prepare('DELETE FROM api_metrics WHERE day < ?').run(pruneCutoff);
+  }
 
   const cutoff = getIstDay(new Date(Date.now() - (windowDays - 1) * 86400000));
   const rows = db

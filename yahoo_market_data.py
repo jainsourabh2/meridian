@@ -113,8 +113,8 @@ def adjust_unadjusted_splits(candles):
 
 def _normalize_yahoo_sym(sym, suffix=""):
     clean = str(sym or "").strip().upper()
-    pat = r"^\^?[A-Z0-9][A-Z0-9.&-]{0,18}$" if not suffix else r"^[A-Z0-9][A-Z0-9.&-]{0,18}$"
-    if not clean or ".." in clean or not re.match(pat, clean):
+    pat = r"\^?[A-Z0-9][A-Z0-9.&-]{0,18}" if not suffix else r"[A-Z0-9][A-Z0-9.&-]{0,18}"
+    if not clean or ".." in clean or not re.fullmatch(pat, clean):
         return ""
     y_sym = clean
     if suffix in (".NS", ".BO"):

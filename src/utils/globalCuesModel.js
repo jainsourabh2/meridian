@@ -2,7 +2,7 @@
 // Zero external dependencies — shared across Node server and React client.
 
 import { fmtCountdown, formatIsoDate, getIstParts, isTradingDayIso } from './marketClock.js';
-import { optNum } from './safePrimitives.js';
+import { clamp, optNum, roundTo as round } from './safePrimitives.js';
 import {
   buildSectorDefinitions,
   classifySectorBias,
@@ -29,14 +29,6 @@ export {
 const PREOPEN_UPDATE_TOTAL_MIN = PREOPEN_UPDATE_HOUR_IST * 60 + PREOPEN_UPDATE_MIN_IST;
 const NSE_OPEN_TOTAL_MIN = 9 * 60 + 15;
 const NSE_CLOSE_TOTAL_MIN = 15 * 60 + 30;
-
-const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-const round = (v, dp = 2) => {
-  if (!Number.isFinite(v)) return 0;
-  const f = 10 ** dp;
-  const r = Math.round(v * f) / f;
-  return Object.is(r, -0) ? 0 : r;
-};
 
 function classifyBias(score) {
   if (score >= 35) return { code: 'strong_bull', label: 'Strong Gap-Up Expected', shortLabel: 'Strong Positive', tone: 'pos' };

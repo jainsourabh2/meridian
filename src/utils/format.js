@@ -1,4 +1,4 @@
-import { optNum } from './safePrimitives.js';
+import { optNum, safePositiveFx } from './safePrimitives.js';
 
 export const US_EXCHANGES = new Set(['NASDAQ', 'NYSE', 'AMEX', 'ARCA', 'BATS', 'US', 'OTC', 'NMS', 'NYQ']);
 export const SIGNAL_OPTIONS = ['Strong Buy', 'Buy', 'Hold', 'Sell', 'Strong Sell'];
@@ -102,8 +102,7 @@ export function fmtIsoDayShort(iso) {
 export function resolveUsdPrice(usdVal, inrVal, fxRate = 86) {
   const u = optNum(usdVal);
   if (u != null && u > 0) return u;
-  const rawFx = optNum(fxRate);
-  const fx = rawFx != null && rawFx > 0 ? rawFx : 86;
+  const fx = safePositiveFx(fxRate, 86);
   const inr = optNum(inrVal);
   if (inr == null) return null;
   const res = inr / fx;
@@ -115,8 +114,7 @@ export function resolveUsdPrice(usdVal, inrVal, fxRate = 86) {
  * cost basis (qty * avgUsd) and stock return rather than historical-INR / live-FX drift.
  */
 export function resolveUsPositionUsd(h, fxRate = 86) {
-  const rawFx = optNum(fxRate);
-  const safeFx = rawFx != null && rawFx > 0 ? rawFx : 86;
+  const safeFx = safePositiveFx(fxRate, 86);
   const rawQty = optNum(h?.qty);
   const qty = rawQty != null && rawQty > 0 ? rawQty : 0;
   const avgUsd = resolveUsdPrice(h?.avgUsd, h?.avg, safeFx);
@@ -152,10 +150,8 @@ export function fmtInr(val, showSign = false) {
 }
 
 export function fmtInrExact(val, showSign = false) {
-  if (val == null || typeof val === 'boolean' || typeof val === 'symbol' || typeof val === 'object') return '-';
-  if (typeof val === 'string' && val.trim() === '') return '-';
-  const n = Number(val);
-  if (!Number.isFinite(n)) return '-';
+  const n = optNum(val);
+  if (n == null) return '-';
   const rounded = Math.round(n * 100) / 100;
   if (rounded === 0) return `₹${inrDecFmt.format(0)}`;
   const sign = rounded < 0 ? '−' : showSign && rounded > 0 ? '+' : '';
@@ -193,9 +189,7 @@ export function fmtDisplayPrice(val, showUsd = false, fxRate = 86) {
   const n = optNum(val);
   if (n == null) return '-';
   if (showUsd) {
-    const rawFx = optNum(fxRate);
-    const fx = rawFx != null && rawFx > 0 ? rawFx : 86;
-    return fmtUsd(n / fx);
+    return fmtUsd(n / safePositiveFx(fxRate, 86));
   }
   return fmtPrice(n);
 }
@@ -217,8 +211,7 @@ export function dayMoveInfo(item, showUsd = false, fxRate = 86) {
   } else {
     return null;
   }
-  const rawFx = optNum(fxRate);
-  const safeFx = rawFx != null && rawFx > 0 ? rawFx : 86;
+  const safeFx = safePositiveFx(fxRate, 86);
   const diffDisp = showUsd ? diffInr / safeFx : diffInr;
   const amtText = showUsd ? fmtUsd(diffDisp, true) : fmtPriceChg(diffDisp);
   const pctText = pct !== null ? fmtPct(pct, true, 2) : '';
@@ -381,7 +374,7 @@ export function safeHttpsUrl(raw) {
   if (!raw || typeof raw !== 'string') return null;
   try {
     const u = new URL(raw.trim());
-    return u.protocol === 'https:' && !u.username && !u.password ? u.toString() : null;
+    return u.protocol === 'https:' && (!u.port || u.port === '443') && !u.username && !u.password ? u.toString() : null;
   } catch {
     return null;
   }

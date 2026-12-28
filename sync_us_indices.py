@@ -72,12 +72,12 @@ def fetch_us_constituents(timeout=15, conn=None):
             if not isinstance(r, dict):
                 continue
             sym = str(r.get("symbol") or "").strip().upper()
-            if not sym or not re.match(r"^[A-Z0-9][A-Z0-9.-]{0,12}$", sym):
+            if not sym or ".." in sym or not re.fullmatch(r"[A-Z0-9][A-Z0-9.-]{0,12}", sym):
                 continue
             n100_count += 1
             stocks[sym] = {
                 "sym": sym,
-                "name": str(r.get("companyName") or sym).strip(),
+                "name": isc.clean_str(r.get("companyName"), sym, max_len=160) or sym,
                 "exch": "NASDAQ",
                 "sector": "Other",
                 "industry": "",
@@ -95,16 +95,16 @@ def fetch_us_constituents(timeout=15, conn=None):
         text = raw2.decode("utf-8-sig", errors="replace")
         for r in csv.DictReader(io.StringIO(text)):
             sym = str(r.get("Symbol") or "").strip().upper()
-            if not sym or not re.match(r"^[A-Z0-9][A-Z0-9.-]{0,12}$", sym):
+            if not sym or ".." in sym or not re.fullmatch(r"[A-Z0-9][A-Z0-9.-]{0,12}", sym):
                 continue
             sp_count += 1
             exch_raw = str(r.get("Exchange") or "").strip().upper()
             exch = "NYSE" if "NYSE" in exch_raw else ("NASDAQ" if "NASDAQ" in exch_raw else "US")
-            sec = str(r.get("GICS Sector") or "Other").strip() or "Other"
-            ind = str(r.get("GICS Sub-Industry") or "").strip()
+            sec = isc.clean_str(r.get("GICS Sector"), "Other", max_len=100) or "Other"
+            ind = isc.clean_str(r.get("GICS Sub-Industry"), "", max_len=120) or ""
             entry = stocks.setdefault(sym, {
                 "sym": sym,
-                "name": str(r.get("Security") or sym).strip(),
+                "name": isc.clean_str(r.get("Security"), sym, max_len=160) or sym,
                 "exch": exch,
                 "sector": sec,
                 "industry": ind,
@@ -171,14 +171,14 @@ def fetch_us_screener(timeout=20):
         mcap = _num(r.get("marketCap"))
         vol = _num(r.get("volume"))
         entry = {
-            "name": str(r.get("name") or sym).strip(),
+            "name": isc.clean_str(r.get("name"), sym, max_len=160) or sym,
             "ltp": ltp,
             "chg": chg,
             "pct": pct,
             "mcap": mcap,
             "volume": vol,
-            "sector": str(r.get("sector") or "").strip(),
-            "industry": str(r.get("industry") or "").strip(),
+            "sector": isc.clean_str(r.get("sector"), "", max_len=100) or "",
+            "industry": isc.clean_str(r.get("industry"), "", max_len=120) or "",
         }
         out[sym] = entry
         if "/" in sym:

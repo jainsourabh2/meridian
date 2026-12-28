@@ -10,7 +10,7 @@ _PROJ = os.path.dirname(os.path.abspath(__file__))
 if _PROJ not in sys.path:
     sys.path.insert(0, _PROJ)
 from db import US_EXCH as US_EXCHANGES
-from index_sync_common import read_regular_bytes_nofollow
+from index_sync_common import clean_str, read_regular_bytes_nofollow, sanitize_sym
 
 MAX_ABS_NUM = 1e12
 
@@ -20,7 +20,9 @@ def parse_num(val, default=0.0):
         return default
     if isinstance(val, (int, float)):
         f = float(val)
-        return f if (math.isfinite(f) and abs(f) <= MAX_ABS_NUM) else default
+        if math.isfinite(f) and abs(f) <= MAX_ABS_NUM:
+            return 0.0 if f == 0 else f
+        return default
     s = str(val).strip().replace("\u2212", "-").replace("\u2013", "-")
     if not s or s in ("-", "--", "N/A", "NA", "null", "None"):
         return default
@@ -41,7 +43,8 @@ def parse_num(val, default=0.0):
         n = float(s)
         if not math.isfinite(n) or abs(n) > MAX_ABS_NUM:
             return default
-        return -abs(n) if neg else n
+        res = -abs(n) if neg else n
+        return 0.0 if res == 0 else res
     except ValueError:
         return default
 
@@ -190,10 +193,7 @@ def parse_holdings_csv(csv_path, by_sym, by_name):
                 nn = re.sub(r"[^a-z0-9]+", "", get("name").lower())
                 inst = by_name.get(nn)
 
-        cleaned_sym = re.sub(r"^[^A-Z0-9]+", "", re.sub(r"[^A-Z0-9.&_-]+", "", sym_clean))[:24]
-        while ".." in cleaned_sym:
-            cleaned_sym = cleaned_sym.replace("..", ".")
-        cleaned_sym = cleaned_sym.strip(".")
+        cleaned_sym = sanitize_sym(sym_clean, max_len=24)
         sym = inst["sym"] if inst else cleaned_sym
         if not sym:
             continue
@@ -214,7 +214,7 @@ def parse_holdings_csv(csv_path, by_sym, by_name):
             token = inst["token"] if inst else 0
             market = "IN"
             currency = "INR"
-        name = re.sub(r"[\x00-\x1f\x7f]+", " ", str(get("name") or (inst["name"] if inst else raw_sym.strip()))).strip()
+        name = clean_str(get("name") or (inst["name"] if inst else raw_sym.strip()), sym, max_len=160) or sym
         isin_clean = re.sub(r"[\x00-\x1f\x7f]+", "", get("isin")).strip()[:32]
 
         qty = max(0.0, parse_num(get("qty"))) + max(0.0, parse_num(get("t1_qty")))

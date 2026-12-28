@@ -5,8 +5,12 @@ import {
   INTRADAY_FIRST_BAR_HHMM,
   INTRADAY_LAST_BAR_HHMM,
   INTRADAY_MAX_DAYS,
+  calcIntradayPnlPct,
   computeTradeBookStats,
+  formatIntradayExitReason,
+  round2ZeroSafe,
 } from './intradayConstants.js';
+import { formatIstHhmmssFromSec } from './intradayIndicators.js';
 import {
   computeIntradayIndicators,
   evaluateIntradayStrategy,
@@ -53,31 +57,19 @@ function roundArr(arr, dp = 2) {
   return out;
 }
 
-function round2(v) {
-  const n = optNum(v);
-  return n != null ? (Number(n.toFixed(2)) || 0) : 0;
-}
-
-function fmtInrPx(v) {
-  return `₹${Number(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-}
-
-function formatIstHhmmss(epochSec) {
-  const sec = optNum(epochSec);
-  if (sec == null || !Number.isFinite(sec) || sec <= 0) return '';
-  const ist = new Date((Math.floor(sec) + 19_800) * 1000);
-  const hh = String(ist.getUTCHours()).padStart(2, '0');
-  const mm = String(ist.getUTCMinutes()).padStart(2, '0');
-  const ss = String(ist.getUTCSeconds()).padStart(2, '0');
-  return `${hh}:${mm}:${ss}`;
-}
-
-function calcTradePnlPct(signal, entryPx, exitPx) {
-  if (entryPx <= 0 || exitPx <= 0) return 0;
-  const raw = signal === 'BUY'
-    ? ((exitPx - entryPx) / entryPx) * 100
-    : ((entryPx - exitPx) / entryPx) * 100;
-  return Number(raw.toFixed(2)) || 0;
+function makeSettledTradeRow(row, status, exitPrice, exitTimeIst, entryPx, { exitTs, closeTag = '' } = {}) {
+  const fillPx = round2ZeroSafe(exitPrice);
+  const pnlPct = calcIntradayPnlPct(row.signal, entryPx, fillPx);
+  return {
+    ...row,
+    status,
+    exitPrice: fillPx,
+    ...(exitTs !== undefined ? { exitTs } : {}),
+    exitTimeIst,
+    pnlPct,
+    exitReason: formatIntradayExitReason(status, fillPx, exitTimeIst, pnlPct, closeTag),
+    liveUpdated: true,
+  };
 }
 
 /**
@@ -164,23 +156,11 @@ export function applyLiveTicksToTradeBook(
 
     // Auto-settle any prior-day OPEN row cleanly without applying next-day ticks
     if (cur.tradeDate && nowParts.day && cur.tradeDate < nowParts.day) {
-      const fallbackPx = round2(posNum(cur.exitPrice, entryPx));
-      const pnlPct = calcTradePnlPct(cur.signal, entryPx, fallbackPx);
-      const outcome = pnlPct > 0 ? 'Profit' : pnlPct < 0 ? 'Loss' : 'Flat';
       const settleTime = cur.exitTimeIst || INTRADAY_AUTO_SETTLE_HHMM;
-      const reasonPrefix = settleTime >= INTRADAY_AUTO_SETTLE_HHMM
-        ? 'Auto-settled 10m pre-close'
-        : 'Auto-settled at session close';
       changed = true;
-      return {
-        ...cur,
-        status: 'CLOSED',
-        exitPrice: fallbackPx,
-        exitTimeIst: settleTime,
-        pnlPct,
-        exitReason: `${reasonPrefix} (${settleTime} IST) @ current price ${fmtInrPx(fallbackPx)} (${outcome})`,
-        liveUpdated: true,
-      };
+      return makeSettledTradeRow(cur, 'CLOSED', posNum(cur.exitPrice, entryPx), settleTime, entryPx, {
+        closeTag: settleTime >= INTRADAY_AUTO_SETTLE_HHMM ? 'AUTO_SETTLE_1520' : '',
+      });
     }
 
     const tick = hasTicks && sym && Object.hasOwn(liveTicks, sym) ? liveTicks[sym] : null;
@@ -191,21 +171,11 @@ export function applyLiveTicksToTradeBook(
     // Pure clock-based 15:20 IST auto-settlement fallback when no fresh tick has arrived yet
     if (ltp == null) {
       if (cur.tradeDate && nowParts.day === cur.tradeDate && nowParts.hhmm >= INTRADAY_AUTO_SETTLE_HHMM) {
-        const fallbackPx = round2(posNum(cur.exitPrice, entryPx));
-        const pnlPct = calcTradePnlPct(cur.signal, entryPx, fallbackPx);
-        const outcome = pnlPct > 0 ? 'Profit' : pnlPct < 0 ? 'Loss' : 'Flat';
-        const settleTime = clampedNowHhmm;
         changed = true;
-        return {
-          ...cur,
-          status: 'CLOSED',
-          exitPrice: fallbackPx,
+        return makeSettledTradeRow(cur, 'CLOSED', posNum(cur.exitPrice, entryPx), clampedNowHhmm, entryPx, {
           exitTs: nowParts.hhmm > INTRADAY_CLOSE_TICK_HHMM ? (cur.exitTs ?? Math.floor(nowMs / 1000)) : Math.floor(nowMs / 1000),
-          exitTimeIst: settleTime,
-          pnlPct,
-          exitReason: `Auto-settled 10m pre-close (${settleTime} IST) @ current price ${fmtInrPx(fallbackPx)} (${outcome})`,
-          liveUpdated: true,
-        };
+          closeTag: 'AUTO_SETTLE_1520',
+        });
       }
       return cur;
     }
@@ -231,7 +201,7 @@ export function applyLiveTicksToTradeBook(
     const barHigh = postEntryBar ? Math.max(ltp, posNum(srvBar.h, ltp)) : ltp;
     const barLow = postEntryBar ? Math.min(ltp, posNum(srvBar.l, ltp)) : ltp;
     const liveTimeIst = tickParts.istTime || cur.exitTimeIst || '';
-    const liveTimeSecIst = formatIstHhmmss(Math.max(tickSec, tickReceiptSec)) || liveTimeIst;
+    const liveTimeSecIst = formatIstHhmmssFromSec(Math.max(tickSec, tickReceiptSec)) || liveTimeIst;
 
     // Precedence matches intradayStrategies.js:
     // (1) 15:20 IST (10m pre-close) auto-settlement at current price irrespective of P&L
@@ -240,64 +210,37 @@ export function applyLiveTicksToTradeBook(
       (cur.tradeDate && nowParts.day === cur.tradeDate && nowParts.hhmm >= INTRADAY_AUTO_SETTLE_HHMM)
     );
     if (reachedAutoSettle) {
-      const settlePx = round2(ltp);
       const settleTime = liveTimeIst && liveTimeIst >= INTRADAY_AUTO_SETTLE_HHMM && liveTimeIst <= INTRADAY_CLOSE_TICK_HHMM
         ? liveTimeIst
         : (clampedNowHhmm >= INTRADAY_AUTO_SETTLE_HHMM ? clampedNowHhmm : INTRADAY_AUTO_SETTLE_HHMM);
-      const pnlPct = calcTradePnlPct(cur.signal, entryPx, settlePx);
-      const outcome = pnlPct > 0 ? 'Profit' : pnlPct < 0 ? 'Loss' : 'Flat';
       changed = true;
-      return {
-        ...cur,
-        status: 'CLOSED',
-        exitPrice: settlePx,
+      return makeSettledTradeRow(cur, 'CLOSED', ltp, settleTime, entryPx, {
         exitTs: tickSec,
-        exitTimeIst: settleTime,
-        pnlPct,
-        exitReason: `Auto-settled 10m pre-close (${settleTime} IST) @ current price ${fmtInrPx(settlePx)} (${outcome})`,
-        liveUpdated: true,
-      };
+        closeTag: 'AUTO_SETTLE_1520',
+      });
     }
 
     // (2) Conservative Stop-Loss check BEFORE Target
     const slHit = sl != null && (isBuy ? barLow <= sl : barHigh >= sl);
     if (slHit) {
-      const fillPx = round2(isBuy ? Math.min(barOpen, sl) : Math.max(barOpen, sl));
-      const pnlPct = calcTradePnlPct(cur.signal, entryPx, fillPx);
       changed = true;
-      return {
-        ...cur,
-        status: 'STOP',
-        exitPrice: fillPx,
+      return makeSettledTradeRow(cur, 'STOP', isBuy ? Math.min(barOpen, sl) : Math.max(barOpen, sl), liveTimeIst, entryPx, {
         exitTs: tickSec,
-        exitTimeIst: liveTimeIst,
-        pnlPct,
-        exitReason: `Stop-Loss hit @ ${fmtInrPx(fillPx)}${liveTimeIst ? ` (${liveTimeIst} IST)` : ''}`,
-        liveUpdated: true,
-      };
+      });
     }
 
     // (3) Target Hit check
     const tgtHit = tgt != null && (isBuy ? barHigh >= tgt : barLow <= tgt);
     if (tgtHit) {
-      const fillPx = round2(tgt);
-      const pnlPct = calcTradePnlPct(cur.signal, entryPx, fillPx);
       changed = true;
-      return {
-        ...cur,
-        status: 'TARGET',
-        exitPrice: fillPx,
+      return makeSettledTradeRow(cur, 'TARGET', tgt, liveTimeIst, entryPx, {
         exitTs: tickSec,
-        exitTimeIst: liveTimeIst,
-        pnlPct,
-        exitReason: `Target hit @ ${fmtInrPx(fillPx)}${liveTimeIst ? ` (${liveTimeIst} IST)` : ''}`,
-        liveUpdated: true,
-      };
+      });
     }
 
     // (4) Live mark-to-market price & P&L update on OPEN trade
-    const livePx = round2(ltp);
-    const pnlPct = calcTradePnlPct(cur.signal, entryPx, livePx);
+    const livePx = round2ZeroSafe(ltp);
+    const pnlPct = calcIntradayPnlPct(cur.signal, entryPx, livePx);
     if (
       livePx === optNum(cur.exitPrice) &&
       pnlPct === optNum(cur.pnlPct) &&

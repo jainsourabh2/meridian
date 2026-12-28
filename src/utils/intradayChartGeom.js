@@ -3,6 +3,7 @@ import {
   INTRADAY_CLOSE_TICK_HHMM,
   INTRADAY_FIRST_BAR_HHMM,
   INTRADAY_LAST_BAR_HHMM,
+  fmtIntradayInr,
 } from './intradayConstants.js';
 import { formatIstParts } from './intradayIndicators.js';
 import { optNum } from './safePrimitives.js';
@@ -13,14 +14,9 @@ export const CHART_PAD = { top: 24, right: 76, bottom: 32, left: 16 };
 export const CHART_INNER_W = CHART_W - CHART_PAD.left - CHART_PAD.right;
 
 export const volFmt = new Intl.NumberFormat('en-IN', { notation: 'compact', maximumFractionDigits: 1 });
-const candlePxFmt = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export function fmtCandlePx(v) {
-  const n = optNum(v);
-  if (n == null) return '—';
-  const r = Math.round(n * 100) / 100;
-  if (r === 0) return `₹${candlePxFmt.format(0)}`;
-  return `${r < 0 ? '−' : ''}₹${candlePxFmt.format(Math.abs(r))}`;
+  return fmtIntradayInr(v, { fallback: '—' });
 }
 
 export function fmtSigned(v, suf = '%') {

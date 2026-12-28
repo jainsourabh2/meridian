@@ -62,7 +62,7 @@ function readStorageSafe(getter) {
 export function clearUserBrowserStorage({ keepSub = '' } = {}) {
   const ls = readStorageSafe(() => (typeof localStorage !== 'undefined' ? localStorage : null));
   const ss = readStorageSafe(() => (typeof sessionStorage !== 'undefined' ? sessionStorage : null));
-  for (const key of ['meridian_compare_syms', 'meridian_learn_done', 'meridian_guidebook_progress_v1']) {
+  for (const key of ['meridian_compare_syms', 'meridian_learn_done', 'meridian_guidebook_progress_v1', 'meridian_intraday_tb_capital']) {
     try { ls?.removeItem(key); } catch {}
     try { ss?.removeItem(key); } catch {}
   }
@@ -80,6 +80,9 @@ export function clearUserBrowserStorage({ keepSub = '' } = {}) {
   const keepGuideKey = keepSub ? `meridian_guidebook_progress_v1:${keepSub}` : '';
   purgePrefixedKeys(ls, ['meridian_guidebook_progress_v1'], keepGuideKey);
   purgePrefixedKeys(ss, ['meridian_guidebook_progress_v1'], keepGuideKey);
+  const keepCapitalKey = keepSub ? `meridian_intraday_tb_capital:${keepSub}` : '';
+  purgePrefixedKeys(ls, ['meridian_intraday_tb_capital'], keepCapitalKey);
+  purgePrefixedKeys(ss, ['meridian_intraday_tb_capital'], keepCapitalKey);
 }
 
 /**

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiGet } from '../utils/api';
+import { optNum } from '../utils/safePrimitives';
 import { useSessionAbort } from './useSessionAbort';
 
 const EMPTY_STREAM = {
@@ -213,10 +214,12 @@ export function useKiteStream({ authenticated = false, marketStatus = null, sess
         }
         const isConn = Boolean(d.connected);
         if (isConn) reconnectAttemptsRef.current = 0;
+        const subCnt = optNum(d.subscribedCount) ?? 0;
+        const ticksCnt = optNum(d.ticksReceived) ?? 0;
         setStreamStatus((prev) => ({
           state: isConn ? 'connected' : (d.state || 'connecting'),
-          subscribedCount: Number(d.subscribedCount || 0),
-          ticksReceived: Math.max(prev.ticksReceived, Number(d.ticksReceived || 0)),
+          subscribedCount: subCnt,
+          ticksReceived: Math.max(prev.ticksReceived, ticksCnt),
           lastTickAt: d.lastTickAt || prev.lastTickAt || null,
           error: d.error || null,
         }));
@@ -234,9 +237,9 @@ export function useKiteStream({ authenticated = false, marketStatus = null, sess
         setStreamStatus((prev) => ({
           ...prev,
           state: 'connected',
-          ticksReceived: d.ticksReceived != null
-            ? Math.max(prev.ticksReceived, Number(d.ticksReceived))
-            : prev.ticksReceived + Number(d.count || Object.keys(d.ticks).length),
+          ticksReceived: optNum(d.ticksReceived) != null
+            ? Math.max(prev.ticksReceived, optNum(d.ticksReceived))
+            : prev.ticksReceived + (optNum(d.count) ?? Object.keys(d.ticks).length),
           lastTickAt: nowIso,
           error: null,
         }));
@@ -253,13 +256,14 @@ export function useKiteStream({ authenticated = false, marketStatus = null, sess
           const delays = [2_500, 5_000, 10_000, 15_000, 25_000, 30_000];
           const delayMs = delays[Math.min(reconnectAttemptsRef.current, delays.length - 1)];
           reconnectAttemptsRef.current += 1;
+          const schedEpoch = getEpoch();
           setStreamStatus((prev) => ({ ...prev, state: 'connecting', error: null }));
           if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
           reconnectTimerRef.current = setTimeout(() => {
             reconnectTimerRef.current = null;
-            if (!mountedRef.current || !authRef.current || !liveEnabledRef.current) return;
+            if (!mountedRef.current || !authRef.current || !liveEnabledRef.current || schedEpoch !== getEpoch()) return;
             refreshKiteStatus().then((stillActive) => {
-              if (stillActive && mountedRef.current && liveEnabledRef.current) {
+              if (stillActive && mountedRef.current && liveEnabledRef.current && schedEpoch === getEpoch()) {
                 setReconnectSeq((n) => n + 1);
               }
             });
@@ -287,7 +291,7 @@ export function useKiteStream({ authenticated = false, marketStatus = null, sess
       try { es.close(); } catch {}
       if (esRef.current === es) esRef.current = null;
     };
-  }, [authenticated, liveEnabled, kiteSessionActive, reconnectSeq, refreshKiteStatus, mountedRef, authRef]);
+  }, [authenticated, liveEnabled, kiteSessionActive, reconnectSeq, refreshKiteStatus, mountedRef, authRef, getEpoch]);
 
   const toggleLiveStream = useCallback(() => {
     if (!kiteSessionActive) {

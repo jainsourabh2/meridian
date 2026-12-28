@@ -4,6 +4,8 @@ import IpoCard from './IpoCard';
 import { apiPost, clearApiCache } from '../utils/api';
 import { fmtDateTime } from '../utils/format';
 import { effectiveIpoStatus as effectiveStatus } from '../utils/planningMath';
+import { optNum } from '../utils/safePrimitives';
+import { useMountedRef } from '../hooks/useMountedRef';
 
 const VIBHOR_CHANNEL_URL = 'https://www.youtube.com/@VibhorVarshney/videos';
 
@@ -25,14 +27,8 @@ export default function IposTab({
   const [query, setQuery] = useState('');
   const [scannedData, setScannedData] = useState(null);
   const [scanningVideos, setScanningVideos] = useState(false);
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  const mountedRef = useMountedRef();
+  const scanInFlightRef = useRef(false);
 
   useEffect(() => {
     setScannedData(null);
@@ -44,7 +40,8 @@ export default function IposTab({
   const activeMarket = marketFilter !== 'ALL' ? marketFilter : localMarket;
 
   const handleScanVideos = async () => {
-    if (scanningVideos) return;
+    if (scanInFlightRef.current) return;
+    scanInFlightRef.current = true;
     setScanningVideos(true);
     try {
       const r = await apiPost('/api/ipos/videos/scan', {});
@@ -66,6 +63,7 @@ export default function IposTab({
         onToast?.(r?.error || 'Could not scan YouTube IPO videos');
       }
     } finally {
+      scanInFlightRef.current = false;
       if (mountedRef.current) setScanningVideos(false);
     }
   };
@@ -86,7 +84,7 @@ export default function IposTab({
       total += 1;
       if (it.videoSummary) {
         videoReviewed += 1;
-        totalVideos += Number(it.videoSummary.videoCount || it.videoAnalyses?.length || 1);
+        totalVideos += optNum(it.videoSummary.videoCount) ?? it.videoAnalyses?.length ?? 1;
       }
       const st = effectiveStatus(it);
       if (st === 'open') open += 1;

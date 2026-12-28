@@ -1,6 +1,5 @@
 import { db, getIstDay, parseJsonSafe, withWriteTx } from './connection.mjs';
 import { checkRowCap, inferUntaggedMarketForSub, parseMarketSymbol, safeDate, safeNum, safeOptNum, safeStr, stripUnsafeKeys, uid, UNSAFE_OBJ_KEYS } from './helpers.mjs';
-import { US_EXCHANGES } from '../src/utils/format.js';
 
 const MIN_SNAPSHOT_DAY = '2000-01-01';
 

@@ -25,23 +25,25 @@ let globalTicking = false;
 let userTicking = false;
 const inFlightUsers = new Set();
 
+const IST_CLOCK_FMT = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Kolkata',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  weekday: 'short',
+  hourCycle: 'h23',
+});
+const DOW_MAP = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+
 export function getIstClock(date = new Date()) {
   const safeDate = date instanceof Date && !Number.isNaN(date.getTime()) ? date : new Date();
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Kolkata',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    weekday: 'short',
-    hourCycle: 'h23',
-  }).formatToParts(safeDate);
+  const parts = IST_CLOCK_FMT.formatToParts(safeDate);
   const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
   const day = `${map.year}-${map.month}-${map.day}`;
   const hhmm = `${map.hour}:${map.minute}`;
-  const dowMap = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
-  return { day, hhmm, dow: dowMap[map.weekday] ?? 0 };
+  return { day, hhmm, dow: DOW_MAP[map.weekday] ?? 0 };
 }
 
 export function isDueWithinWindow(nowHhmm, targetHhmm, windowMins = 10) {
@@ -79,6 +81,17 @@ async function ensureTodayGlobalSnapshot(today, isScheduledTick, fallbackTrigger
     if (refreshed?.ok && refreshed.snapshot) gSnap = refreshed.snapshot;
   }
   return gSnap;
+}
+
+function sliceScreenerUniverse(uni, in500, usAll) {
+  if (uni === 'NIFTY50') return in500.filter((x) => x.inNifty50);
+  if (uni === 'NIFTY100') return in500.filter((x) => x.inNifty100);
+  if (uni === 'IN' || uni === 'NIFTY500') return in500;
+  if (uni === 'NASDAQ100') return usAll.filter((x) => x.inNasdaq100);
+  if (uni === 'SP500') return usAll.filter((x) => x.inSp500);
+  if (uni === 'US') return usAll;
+  if (uni === 'ALL') return [...in500, ...usAll];
+  return null;
 }
 
 function finalizeDeliveredRun(sub, taskKey, isScheduledTick, delivered, emptySummary, { useJoinedSummary = false } = {}) {
@@ -183,15 +196,8 @@ export async function runScheduledTaskForUser(sub, taskKey, { isScheduledTick = 
       const rawUni = v.config?.universe;
       if (rawUni != null && typeof rawUni !== 'string') continue;
       const uni = (rawUni || '').trim().toUpperCase() || 'ALL';
-      let universe;
-      if (uni === 'NIFTY50') universe = in500.filter((x) => x.inNifty50);
-      else if (uni === 'NIFTY100') universe = in500.filter((x) => x.inNifty100);
-      else if (uni === 'IN' || uni === 'NIFTY500') universe = in500;
-      else if (uni === 'NASDAQ100') universe = usAll.filter((x) => x.inNasdaq100);
-      else if (uni === 'SP500') universe = usAll.filter((x) => x.inSp500);
-      else if (uni === 'US') universe = usAll;
-      else if (uni === 'ALL') universe = [...in500, ...usAll];
-      else continue;
+      const universe = sliceScreenerUniverse(uni, in500, usAll);
+      if (!universe) continue;
 
       let rules = Array.isArray(v.config?.rules) ? [...v.config.rules] : [];
       if (typeof v.config?.expression === 'string' && v.config.expression.trim()) {
@@ -263,28 +269,7 @@ export async function runScheduledTaskForUser(sub, taskKey, { isScheduledTick = 
       if (isScheduledTick) store.recordScheduleRun(sub, taskKey, { ok: false, scheduled: true, fatal: true, summary: 'Skipped (WhatsApp not configured)' });
       return res;
     }
-    const rateLimited = !isScheduledTick && delivered.some((d) => /rate limit exceeded/i.test(d));
-    if (rateLimited) {
-      return { ok: false, status: 429, error: delivered.join(' · '), delivered };
-    }
-    const sentOk = delivered.some((d) => /:\s*sent$/i.test(d));
-    const joined = delivered.join(' · ');
-    const isAuthFatal = !sentOk && /\b(401|403|unauth|invalid token|not configured)\b/i.test(joined);
-    const res = {
-      ok: sentOk,
-      ...(sentOk ? {} : { status: 502 }),
-      summary: joined,
-      delivered,
-      ...(sentOk ? {} : { error: joined }),
-    };
-    store.recordScheduleRun(sub, taskKey, {
-      ok: sentOk,
-      scheduled: isScheduledTick,
-      manual: !isScheduledTick,
-      ...(isAuthFatal ? { fatal: true } : {}),
-      summary: res.summary,
-    });
-    return res;
+    return finalizeDeliveredRun(sub, taskKey, isScheduledTick, delivered, '', { useJoinedSummary: true });
   }
 
   if (taskKey === 'fx_rate') {
@@ -493,17 +478,17 @@ async function dispatchUserScheduleEntry(entry, { day, hhmm, dow, isWeekday, isN
   if (isWeekday && config.autoSnapshotEnabled && isDueWithinWindow(hhmm, config.autoSnapshotTime) && !ranToday('auto_snapshot')) {
     await runScheduledTaskForUser(sub, 'auto_snapshot', { isScheduledTick: true });
   }
-  if (isWeekday && config.evaluateAlerts && isDueWithinWindow(hhmm, config.preMarketTime) && !ranToday('eval_pre')) {
+  const runAlertEvalSlot = async (runKey) => {
     const evalRes = await runScheduledTaskForUser(sub, 'evaluate_alerts', { isScheduledTick: true });
     const evalOk = Boolean(evalRes?.ok);
     const evalFatal = !evalOk && /\b(401|403|unauth|invalid token|not configured)\b/i.test(evalRes?.error || '');
-    store.recordScheduleRun(sub, 'eval_pre', { ok: evalOk, scheduled: true, day, ...(evalFatal ? { fatal: true } : {}) });
+    store.recordScheduleRun(sub, runKey, { ok: evalOk, scheduled: true, day, ...(evalFatal ? { fatal: true } : {}) });
+  };
+  if (isWeekday && config.evaluateAlerts && isDueWithinWindow(hhmm, config.preMarketTime) && !ranToday('eval_pre')) {
+    await runAlertEvalSlot('eval_pre');
   }
   if (isWeekday && config.evaluateAlerts && isDueWithinWindow(hhmm, config.postCloseTime) && !ranToday('eval_post')) {
-    const evalRes = await runScheduledTaskForUser(sub, 'evaluate_alerts', { isScheduledTick: true });
-    const evalOk = Boolean(evalRes?.ok);
-    const evalFatal = !evalOk && /\b(401|403|unauth|invalid token|not configured)\b/i.test(evalRes?.error || '');
-    store.recordScheduleRun(sub, 'eval_post', { ok: evalOk, scheduled: true, day, ...(evalFatal ? { fatal: true } : {}) });
+    await runAlertEvalSlot('eval_post');
   }
   if (isWeekday && config.preMarketDigest && isDueWithinWindow(hhmm, config.preMarketTime) && !ranToday('pre_market')) {
     await runScheduledTaskForUser(sub, 'pre_market', { isScheduledTick: true });

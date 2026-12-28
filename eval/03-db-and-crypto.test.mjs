@@ -5684,6 +5684,30 @@ describe('Consolidated Security Audit backend & DB regressions (H1, H3, H4, M1-M
             assert.equal(summaryObj?.verdictCode, 'APPLY_BOTH');
             assert.equal(summaryObj?.listingStrategy, 'Book 50% on listing, hold 50%');
             assert.equal(summaryObj?.videoCount, 2);
+
+            // #68-4 regression: pruneExpiredIpos must cascade orphan ipo_video_analyses cleanup
+            const expIpoId = 'eval_expired_ipo_prune_2025';
+            try {
+              db.prepare(
+                `INSERT OR REPLACE INTO ipos (id, name, sym, market, status, close_date, listing_date)
+                 VALUES (?, 'Expired Eval IPO', 'EXPEVAL', 'IN', 'closed', '2025-01-01', '2025-01-05')`
+              ).run(expIpoId);
+              store.upsertIpoVideoAnalyses([{
+                ipoId: expIpoId, videoId: 'ZyXwVuTsRq9', videoTitle: 'Expired IPO Review', videoType: 'review',
+                verdictCode: 'AVOID', summary: 'Expired', analysisSource: 'llm_transcript',
+              }]);
+              assert.equal(store.listIpoVideoAnalyses(expIpoId).length, 1);
+              store.pruneExpiredIpos(14, '2026-12-28');
+              assert.equal(store.listIpoVideoAnalyses(expIpoId).length, 0, 'pruneExpiredIpos must delete orphaned ipo_video_analyses rows');
+            } finally {
+              db.prepare('DELETE FROM ipo_video_analyses WHERE ipo_id = ?').run(expIpoId);
+              db.prepare('DELETE FROM ipos WHERE id = ?').run(expIpoId);
+            }
+
+            // #68-5 regression: getKiteTickerStatus defaults isAdmin=false (fail-closed)
+            const { getKiteTickerStatus } = await import('../server/utils/kiteTicker.mjs');
+            const defaultKtStatus = getKiteTickerStatus();
+            assert.equal('lastError' in defaultKtStatus ? defaultKtStatus.lastError : null, null, 'getKiteTickerStatus() with default args must fail closed (isAdmin=false)');
           } finally {
             db.prepare('DELETE FROM ipo_video_analyses WHERE ipo_id = ?').run(testIpoVidId);
           }

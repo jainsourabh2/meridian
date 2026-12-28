@@ -205,3 +205,40 @@ export function buildPositionedGuides({ stock, activeSl, showLevels, showAvg, mi
   }
   return positioned;
 }
+
+/**
+ * Compute viewport-safe percentage CSS positioning (`left`/`right` + `top`/`bottom`)
+ * for docked SVG chart hover tooltips so they never overflow plot edges.
+ */
+export function computeChartHoverStyle(
+  cx,
+  cy,
+  W,
+  H,
+  {
+    rightMin = 8,
+    rightMax = 78,
+    leftMin = 2,
+    leftMax = 64,
+    xPad = 1.8,
+    bottomMin = 12,
+    bottomMax = 68,
+    bottomPad = 4,
+    topMin = 6,
+    topMax = 54,
+    topOffset = 10,
+  } = {}
+) {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !(W > 0) || !(H > 0)) return null;
+  const xPct = (cx / W) * 100;
+  const yPct = (cy / H) * 100;
+  const flipLeft = xPct > 50;
+  const anchorBottom = yPct > 55;
+  const horizStyle = flipLeft
+    ? { right: `${Math.max(rightMin, Math.min(rightMax, 100 - xPct + xPad)).toFixed(2)}%` }
+    : { left: `${Math.max(leftMin, Math.min(leftMax, xPct + xPad)).toFixed(2)}%` };
+  const vertStyle = anchorBottom
+    ? { bottom: `${Math.max(bottomMin, Math.min(bottomMax, 100 - yPct + bottomPad)).toFixed(2)}%` }
+    : { top: `${Math.max(topMin, Math.min(topMax, yPct - topOffset)).toFixed(2)}%` };
+  return { ...horizStyle, ...vertStyle };
+}

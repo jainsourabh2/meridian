@@ -10,7 +10,7 @@ import sync_nifty_indices as sni
 import yahoo_market_data as ymd
 from portfolio_indicator_merge import _sf
 
-_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 def fetch_best_in_yahoo_candles(sym, current_bars, yahoo_sess, yahoo_crumb):
@@ -45,7 +45,7 @@ def load_kite_daily_file(path_str):
             dt = str(b.get("date") or "").strip()[:10]
             o, h, l, c = _sf(b.get("open")), _sf(b.get("high")), _sf(b.get("low")), _sf(b.get("close"))
             v = _sf(b.get("volume")) or 0.0
-            if not _ISO_DATE_RE.match(dt) or not (o and h and l and c) or o <= 0 or h <= 0 or l <= 0 or c <= 0:
+            if not _ISO_DATE_RE.fullmatch(dt) or not (o and h and l and c) or o <= 0 or h <= 0 or l <= 0 or c <= 0:
                 continue
             by_date[dt] = {
                 "date": dt,

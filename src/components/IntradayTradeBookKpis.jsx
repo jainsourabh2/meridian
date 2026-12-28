@@ -1,0 +1,94 @@
+import React, { memo } from 'react';
+import { fmtInrExact } from '../utils/format';
+import { fmtSignedPct } from './IntradayChargePopover';
+
+const IntradayTradeBookKpis = memo(function IntradayTradeBookKpis({
+  isFiltered,
+  displayStats,
+  netSummary,
+  chargeTip,
+  hasActiveChargeTip,
+  chargeTipId,
+  onShowChargeTip,
+  onHideChargeTip,
+}) {
+  return (
+    <div className="intraday-tb-kpis">
+      <div className="intraday-tb-kpi">
+        <span>{isFiltered ? 'Matching Rows' : 'Logged Today'}</span>
+        <strong className="num">
+          {displayStats.total}
+          <span className="muted-xs" style={{ marginLeft: 6 }}>
+            <span className="pos">{displayStats.buys}B</span> · <span className="neg">{displayStats.sells}S</span>
+            {displayStats.reversals > 0 ? ` · ${displayStats.reversals}R` : ''}
+          </span>
+        </strong>
+      </div>
+      <div className={`intraday-tb-kpi ${displayStats.targetLegs > 0 ? 'intraday-tb-kpi-target' : ''}`}>
+        <span>Target / Trail / SL / 15:20</span>
+        <strong className="num">
+          <span className="pos">{displayStats.targetLegs}</span> · <span className="pos">{displayStats.trailLegs}</span> / <span className="neg">{displayStats.stopLegs}</span> / <span className="muted">{displayStats.closedLegs ?? 0}</span>
+          {displayStats.openLegs > 0 ? ` (${displayStats.openLegs} open)` : ''}
+        </strong>
+      </div>
+      <div className="intraday-tb-kpi">
+        <span>Gross Hit Rate / PF</span>
+        <strong className="num">
+          {displayStats.winRatePct != null ? `${displayStats.winRatePct}%` : '—'}
+          {displayStats.profitFactor != null ? ` · ${displayStats.profitFactor.toFixed(2)}` : ''}
+        </strong>
+      </div>
+      <div className="intraday-tb-kpi">
+        <span>Net Hit Rate / PF (Post-Tax)</span>
+        <strong className="num">
+          {netSummary.netWinRatePct != null ? `${netSummary.netWinRatePct}%` : '—'}
+          {netSummary.netProfitFactor != null ? ` · ${netSummary.netProfitFactor.toFixed(2)}` : ''}
+        </strong>
+      </div>
+      <div className="intraday-tb-kpi">
+        <span>Gross Session P&amp;L</span>
+        <strong className={`num ${netSummary.pricedCount === 0 ? 'muted' : netSummary.totalGrossPnlInr >= 0 ? 'pos' : 'neg'}`}>
+          {netSummary.pricedCount > 0 ? fmtInrExact(netSummary.totalGrossPnlInr, true) : '—'}
+          {displayStats.netPnlPct != null ? ` (${fmtSignedPct(displayStats.netPnlPct)})` : ''}
+        </strong>
+      </div>
+      <div
+        className="intraday-tb-kpi intraday-tb-kpi-charges"
+        tabIndex={netSummary.pricedCount > 0 ? 0 : undefined}
+        aria-describedby={chargeTip?.kind === 'summary' && hasActiveChargeTip ? chargeTipId : undefined}
+        onMouseEnter={(e) => {
+          if (netSummary.pricedCount > 0) onShowChargeTip(e.currentTarget, { kind: 'summary' });
+        }}
+        onMouseLeave={onHideChargeTip}
+        onFocus={(e) => {
+          if (netSummary.pricedCount > 0) onShowChargeTip(e.currentTarget, { kind: 'summary' });
+        }}
+        onBlur={onHideChargeTip}
+      >
+        <span>Total Brokerage &amp; Tax</span>
+        <strong className="num intraday-charges-val">
+          {netSummary.pricedCount > 0 ? fmtInrExact(netSummary.totalChargesInr) : '—'}
+        </strong>
+      </div>
+      <div
+        className={`intraday-tb-kpi ${netSummary.pricedCount > 0 ? (netSummary.totalNetPnlInr >= 0 ? 'intraday-tb-kpi-net-pos' : 'intraday-tb-kpi-net-neg') : ''}`}
+        title="Final session profit or loss after deducting all brokerage fees and statutory taxes"
+      >
+        <span>Final Net P&amp;L (After Tax)</span>
+        <strong className={`num ${netSummary.pricedCount === 0 ? 'muted' : netSummary.totalNetPnlInr >= 0 ? 'pos' : 'neg'}`}>
+          {netSummary.pricedCount > 0 ? fmtInrExact(netSummary.totalNetPnlInr, true) : '—'}
+          {netSummary.netPnlPctSum != null ? ` (${fmtSignedPct(netSummary.netPnlPctSum)})` : ''}
+        </strong>
+      </div>
+      <div className="intraday-tb-kpi">
+        <span>Avg Net P&amp;L / Trade</span>
+        <strong className={`num ${netSummary.avgNetPnlPct == null ? 'muted' : netSummary.avgNetPnlPct >= 0 ? 'pos' : 'neg'}`}>
+          {netSummary.pricedCount > 0 ? fmtInrExact(netSummary.totalNetPnlInr / netSummary.pricedCount, true) : '—'}
+          {netSummary.avgNetPnlPct != null ? ` (${fmtSignedPct(netSummary.avgNetPnlPct)})` : ''}
+        </strong>
+      </div>
+    </div>
+  );
+});
+
+export default IntradayTradeBookKpis;

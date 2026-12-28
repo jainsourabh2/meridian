@@ -3678,8 +3678,22 @@ with tempfile.TemporaryDirectory() as td_wf:
             _vc = pydb.get_conn(_vdb)
             try:
                 assert _vc.execute("SELECT verdict_code FROM ipo_video_analyses WHERE ipo_id='in-test-ipo' AND video_id='SlfUMqgZ4S8'").fetchone()["verdict_code"] == "APPLY_LONG_TERM"
+                # #69-1: auto_transcript must never downgrade an existing llm_transcript row, and invalid calendar date is rejected
+                w_down = siva.upsert_video_analyses(_vc, [siva.build_video_analysis_row({"ipoId": "in-test-ipo", "videoId": "SlfUMqgZ4S8", "verdictCode": "AVOID", "analysisSource": "auto_transcript"})])
+                assert w_down == 0 and _vc.execute("SELECT verdict_code FROM ipo_video_analyses WHERE ipo_id='in-test-ipo' AND video_id='SlfUMqgZ4S8'").fetchone()["verdict_code"] == "APPLY_LONG_TERM"
+                assert not siva._is_valid_iso_date("9999-99-99") and siva._is_valid_iso_date("2026-12-28")
+                # #69-2: save_ipos subscription allowlist + orphan ipo_video_analyses pruning on replace
+                import save_ipos as s_ipos
+                sub_clean = s_ipos._sanitize_subscription({"qib": "12.5x", "retail": 3.4, "evil": {"nested": 1}, "nii": True, "total": "4.2x" + chr(0) + chr(10)})
+                assert set(sub_clean.keys()) == {"qib", "retail", "total"} and chr(0) not in sub_clean["total"]
+                s_ipos.upsert_ipos(_vc, [s_ipos.build_ipo_row({"id": "keep-ipo", "name": "Keep IPO", "market": "IN", "status": "open"})], merge=False)
+                assert _vc.execute("SELECT COUNT(*) AS c FROM ipo_video_analyses WHERE ipo_id='in-test-ipo'").fetchone()["c"] == 0
             finally:
                 _vc.close()
+        # #69-3 & #76: sanitize_sym trailing-dot truncation, valid_usd_inr bounds, and safe bars coercion
+        assert isc.sanitize_sym("A" * 23 + ".US", max_len=24) == "A" * 23
+        assert isc.valid_usd_inr(92.3) == 92.3 and isc.valid_usd_inr(5.0) is None and isc.valid_usd_inr(500.0) is None
+        assert isinstance(ci.should_write_enrichment_cache({"tech": {"bars": "bad"}}, {"tech": {"bars": float("nan")}}), bool)
     finally:
         p3c.close()
 

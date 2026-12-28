@@ -4,6 +4,12 @@ Re-exported by metrics.py as compute_extra(candles).
 import math
 
 
+def _r(val, digits):
+    """Round finite float to digits and normalize -0.0 to 0.0."""
+    out = round(val, digits)
+    return 0.0 if out == 0 else out
+
+
 def _empty_extra():
     return {
         "ema9": None, "ema21": None, "emaBias": "N/A",
@@ -182,8 +188,8 @@ def _compute_bollinger(closes, ltp, n):
         sd = math.sqrt(sum((x - m) ** 2 for x in win) / 20)
         raw_up, raw_lo = m + 2 * sd, m - 2 * sd
         bb_mid, bb_up, bb_lo = round(m, 2), round(raw_up, 2), round(raw_lo, 2)
-        bb_pctb = round((ltp - raw_lo) / (raw_up - raw_lo) * 100, 1) if (raw_up - raw_lo) > 1e-9 else 50.0
-        bb_bw = round((raw_up - raw_lo) / m * 100, 1) if m > 0 else 0.0
+        bb_pctb = _r((ltp - raw_lo) / (raw_up - raw_lo) * 100, 1) if (raw_up - raw_lo) > 1e-9 else 50.0
+        bb_bw = _r((raw_up - raw_lo) / m * 100, 1) if m > 0 else 0.0
     bb_squeeze = bool(bb_bw is not None and bb_bw < 10.0)
     return bb_mid, bb_up, bb_lo, bb_pctb, bb_bw, bb_squeeze, bb_series
 
@@ -205,13 +211,13 @@ def _compute_oscillators(highs, lows, closes, vols, ltp, n):
         tps = [(highs[i] + lows[i] + closes[i]) / 3 for i in range(n - 20, n)]
         sma_tp = sum(tps) / 20
         mad = sum(abs(x - sma_tp) for x in tps) / 20
-        cci = round((tps[-1] - sma_tp) / (0.015 * mad), 0) if mad > 0 else 0.0
+        cci = _r((tps[-1] - sma_tp) / (0.015 * mad), 0) if mad > 0 else 0.0
 
     willr = hh14 = ll14 = None
     if n >= 14:
         hh, ll = max(highs[-14:]), min(lows[-14:])
         hh14, ll14 = round(hh, 4), round(ll, 4)
-        willr = (round(-100 * (hh - ltp) / (hh - ll), 1) + 0.0) if (hh - ll) > 0 else -50.0
+        willr = _r(-100 * (hh - ltp) / (hh - ll), 1) if (hh - ll) > 0 else -50.0
 
     mfi = None
     if n >= 15 and sum(vols[-14:]) > 0:
@@ -255,7 +261,7 @@ def _compute_volume_indicators(highs, lows, closes, vols, n):
                 hl = highs[i] - lows[i]
                 mfm = ((closes[i] - lows[i]) - (highs[i] - closes[i])) / hl if hl > 1e-12 else 0.0
                 mfv_sum += mfm * vols[i]
-            cmf20 = round(max(-1.0, min(1.0, mfv_sum / vol_sum)), 2)
+            cmf20 = _r(max(-1.0, min(1.0, mfv_sum / vol_sum)), 2)
 
     return obv_trend, vwap20, cmf20
 
@@ -288,7 +294,7 @@ def _compute_channels_and_vol(highs, lows, closes, ltp, n, bb_up, bb_lo, ema_ser
         max_h, min_l = max(wh), min(wl)
         aroon_up = round(max(i for i, v in enumerate(wh) if v == max_h) / 25.0 * 100.0, 1)
         aroon_down = round(max(i for i, v in enumerate(wl) if v == min_l) / 25.0 * 100.0, 1)
-        aroon_osc = round(aroon_up - aroon_down, 1)
+        aroon_osc = _r(aroon_up - aroon_down, 1)
 
     hv20 = None
     if n >= 21:
@@ -324,7 +330,7 @@ def compute_extra_indicators(candles, clean_candles, ema_series, wilder_smooth):
     if n >= 35:
         ml = [a - b for a, b in zip(ema_series(closes, 12), ema_series(closes, 26))]
         sg = ema_series(ml, 9)
-        macd_val, macd_sig, macd_hist_val = round(ml[-1], 2), round(sg[-1], 2), round(ml[-1] - sg[-1], 2)
+        macd_val, macd_sig, macd_hist_val = _r(ml[-1], 2), _r(sg[-1], 2), _r(ml[-1] - sg[-1], 2)
 
     bb_mid, bb_up, bb_lo, bb_pctb, bb_bw, bb_squeeze, bb_series = _compute_bollinger(closes, ltp, n)
     adx, di_plus, di_minus = _compute_adx(highs, lows, closes, n, wilder_smooth)
@@ -341,7 +347,7 @@ def compute_extra_indicators(candles, clean_candles, ema_series, wilder_smooth):
         cross = "N/A"
 
     ref_c14 = round(closes[-15], 4) if (n >= 15 and closes[-15] > 0) else None
-    roc14 = round((ltp - ref_c14) / ref_c14 * 100.0, 2) if ref_c14 else None
+    roc14 = _r((ltp - ref_c14) / ref_c14 * 100.0, 2) if ref_c14 else None
     stoch_rsi = _compute_stoch_rsi(closes, n)
     uo = _compute_uo(highs, lows, closes, n)
     psar_val, psar_dir = _compute_psar(highs, lows, closes, n)
