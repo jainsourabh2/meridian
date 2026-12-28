@@ -950,7 +950,7 @@
 
 .intraday-tb-kpis {
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -977,6 +977,39 @@
 .intraday-tb-kpi-target {
   border-color: var(--profit);
   background: var(--profit-soft);
+}
+
+.intraday-tb-kpi-charges {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+  background: color-mix(in srgb, var(--warn) 7%, var(--surface-2));
+}
+
+.intraday-tb-kpi-net-pos {
+  border-color: color-mix(in srgb, var(--profit) 55%, var(--border));
+  background: color-mix(in srgb, var(--profit) 8%, var(--surface-2));
+}
+
+.intraday-tb-kpi-net-neg {
+  border-color: color-mix(in srgb, var(--loss) 50%, var(--border));
+  background: color-mix(in srgb, var(--loss) 7%, var(--surface-2));
+}
+
+.intraday-charges-val {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.intraday-charges-cell {
+  cursor: help;
+}
+
+.intraday-charges-cell .intraday-charges-val {
+  text-decoration: underline dotted color-mix(in srgb, var(--warn) 55%, transparent);
+  text-underline-offset: 2px;
+}
+
+.intraday-final-pnl-cell {
+  font-weight: 700;
 }
 
 .intraday-target-filter-btn {
@@ -1305,9 +1338,6 @@
   }
   .intraday-tb-kpis {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .intraday-tb-kpi:last-child {
-    grid-column: 1 / -1;
   }
   .intraday-tb-filters .intraday-search-box {
     min-width: 0;

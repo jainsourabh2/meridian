@@ -4922,4 +4922,77 @@ describe('Consolidated Security Audit frontend regressions (M5, M6, M9, L1)', ()
     assert.equal(fullIntra.tradeBook.items.find((x) => x.id === 'tb_buy_mtm').exitPrice, 1015);
     assert.equal(fullIntra.tradeBook.items.find((x) => x.id === 'tb_buy_mtm').pnlPct, 1.5);
   });
+
+  it('Zerodha NSE intraday (MIS) brokerage, statutory taxes & final net P&L calculations for Trade Book', async () => {
+    const {
+      computeIntradayTradeCosts,
+      computeTradeBookNetSummary,
+    } = await import('../src/utils/intradayConstants.js');
+
+    // 1. Standard ₹1,00,000 BUY trade: 100 shares @ ₹1,000 -> ₹1,010 (Gross +₹1,000)
+    // Buy = ₹1,00,000, Sell = ₹1,01,000, Turnover = ₹2,01,000
+    // Brokerage = min(30,20) + min(30.3,20) = ₹40.00
+    // STT = 0.025% of sell (1,01,000) = ₹25.25
+    // NSE Txn + IPFT = 0.00307% of 2,01,000 = ₹6.17
+    // SEBI = 0.0001% of 2,01,000 = ₹0.20
+    // GST = 18% of (40 + 6.17 + 0.20 = 46.37) = ₹8.35
+    // Stamp Duty = 0.003% of buy (1,00,000) = ₹3.00
+    // Total Charges = 40 + 25.25 + 6.17 + 0.20 + 8.35 + 3.00 = ₹82.97
+    // Final Net P&L = 1000 - 82.97 = ₹917.03 (+0.92%)
+    const buyCost = computeIntradayTradeCosts(
+      { signal: 'BUY', price: 1000, exitPrice: 1010 },
+      { capitalPerTrade: 100_000 }
+    );
+    assert.equal(buyCost.qty, 100);
+    assert.equal(buyCost.brokerage, 40);
+    assert.equal(buyCost.stt, 25.25);
+    assert.equal(buyCost.exchangeTxn, 6.17);
+    assert.equal(buyCost.sebi, 0.2);
+    assert.equal(buyCost.gst, 8.35);
+    assert.equal(buyCost.stampDuty, 3);
+    assert.equal(buyCost.totalCharges, 82.97);
+    assert.equal(buyCost.grossPnlInr, 1000);
+    assert.equal(buyCost.netPnlInr, 917.03);
+    assert.equal(buyCost.netPnlPct, 0.92);
+
+    // 2. Short SELL trade: STT applies to Entry (sell leg), Stamp Duty applies to Exit (buy cover leg)
+    // Entry = ₹1,000 (sell), Exit = ₹999.50 (buy cover), 100 shares -> Gross = +₹50.00, Charges ≈ ₹82.70 -> Net is negative!
+    const sellCost = computeIntradayTradeCosts(
+      { signal: 'SELL', price: 1000, exitPrice: 999.5 },
+      { capitalPerTrade: 100_000 }
+    );
+    assert.equal(sellCost.sellValue, 100_000);
+    assert.equal(sellCost.buyValue, 99_950);
+    assert.equal(sellCost.stt, 25); // 0.025% of sell (entry) ₹1,00,000
+    assert.equal(sellCost.stampDuty, 3); // 0.003% of buy (exit) ₹99,950 = 2.9985 -> 3.00
+    assert.equal(sellCost.grossPnlInr, 50);
+    assert.ok(sellCost.netPnlInr < 0, 'Tiny gross gain smaller than brokerage & tax must yield negative final net P&L');
+    assert.equal(sellCost.netPnlInr, Number((sellCost.grossPnlInr - sellCost.totalCharges).toFixed(2)));
+
+    // 3. 1-share mode (`capitalPerTrade: 0`) uses 0.03% uncapped brokerage (< ₹20)
+    const oneShare = computeIntradayTradeCosts(
+      { signal: 'BUY', price: 500, exitPrice: 510 },
+      { capitalPerTrade: 0 }
+    );
+    assert.equal(oneShare.qty, 1);
+    assert.equal(oneShare.brokerage, 0.3); // 0.03% of 500 (0.15) + 0.03% of 510 (0.153) = 0.303 -> 0.30
+    assert.equal(oneShare.grossPnlInr, 10);
+    assert.equal(oneShare.netPnlInr, Number((10 - oneShare.totalCharges).toFixed(2)));
+
+    // 4. Missing/invalid inputs return null safely
+    assert.equal(computeIntradayTradeCosts(null), null);
+    assert.equal(computeIntradayTradeCosts({ signal: 'HOLD', price: 100, exitPrice: 105 }), null);
+    assert.equal(computeIntradayTradeCosts({ signal: 'BUY', price: 0, exitPrice: 105 }), null);
+
+    // 5. Net summary aggregates Gross, Total Charges & Final Net P&L across multiple rows
+    const sum = computeTradeBookNetSummary([
+      { signal: 'BUY', price: 1000, exitPrice: 1010 },
+      { signal: 'SELL', price: 1000, exitPrice: 999.5 },
+    ], { capitalPerTrade: 100_000 });
+    assert.equal(sum.pricedCount, 2);
+    assert.equal(sum.totalGrossPnlInr, 1050);
+    assert.equal(sum.totalChargesInr, Number((buyCost.totalCharges + sellCost.totalCharges).toFixed(2)));
+    assert.equal(sum.totalNetPnlInr, Number((buyCost.netPnlInr + sellCost.netPnlInr).toFixed(2)));
+    assert.equal(sum.netWinRatePct, 50);
+  });
 });

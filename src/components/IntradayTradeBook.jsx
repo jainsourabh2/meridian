@@ -13,12 +13,34 @@ import {
 } from 'lucide-react';
 import { csvCell, downloadFile, fmtInrExact } from '../utils/format';
 import {
+  DEFAULT_INTRADAY_TRADE_CAPITAL,
   INTRADAY_AUTO_SETTLE_HHMM,
+  INTRADAY_CAPITAL_PRESETS,
+  computeIntradayTradeCosts,
+  computeTradeBookNetSummary,
   computeTradeBookStats,
   describeTradeSettlement,
   isTradeTargetMet,
 } from '../utils/intradayConstants';
 import { optNum } from '../utils/safePrimitives';
+
+const CAPITAL_STORAGE_KEY = 'meridian_intraday_tb_capital';
+
+function loadSavedTradeCapital() {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return DEFAULT_INTRADAY_TRADE_CAPITAL;
+    const raw = window.localStorage.getItem(CAPITAL_STORAGE_KEY);
+    if (raw == null || raw === '') return DEFAULT_INTRADAY_TRADE_CAPITAL;
+    const n = Number(raw);
+    if (Number.isFinite(n) && INTRADAY_CAPITAL_PRESETS.includes(n)) return n;
+  } catch {}
+  return DEFAULT_INTRADAY_TRADE_CAPITAL;
+}
+
+function fmtCapitalOption(cap) {
+  if (cap === 0) return '1 Share / trade';
+  return `₹${Number(cap).toLocaleString('en-IN')} / trade`;
+}
 
 function fmtSignedPct(v) {
   const n = optNum(v);
@@ -54,9 +76,21 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
   const [sideFilter, setSideFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [query, setQuery] = useState('');
+  const [capitalPerTrade, setCapitalPerTrade] = useState(loadSavedTradeCapital);
   const [confirmClear, setConfirmClear] = useState(false);
   const [tickDirById, setTickDirById] = useState(() => ({}));
   const prevPxByIdRef = useRef(new Map());
+
+  const handleCapitalChange = (nextVal) => {
+    const num = Number(nextVal);
+    if (!Number.isFinite(num) || !INTRADAY_CAPITAL_PRESETS.includes(num)) return;
+    setCapitalPerTrade(num);
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(CAPITAL_STORAGE_KEY, String(num));
+      }
+    } catch {}
+  };
 
   const items = tradeBook?.items || [];
   const purgeTime = tradeBook?.purgeHhmmIst || '08:30';
@@ -148,6 +182,10 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
     if (!isFiltered && tradeBook?.stats) return tradeBook.stats;
     return computeTradeBookStats(filtered);
   }, [isFiltered, tradeBook?.stats, filtered]);
+  const netSummary = useMemo(
+    () => computeTradeBookNetSummary(filtered, { capitalPerTrade }),
+    [filtered, capitalPerTrade]
+  );
   const strategyCount = strategies.length || 10;
   const strategyShortById = useMemo(() => {
     const map = new Map();
@@ -160,10 +198,14 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
   const handleExportCsv = () => {
     const headers = [
       'Symbol', 'Trade Date', 'Time (IST)', 'Strategy', 'Signal', 'Reversal',
-      'Entry Price', 'Stop-Loss', 'Target', 'Exit / Live', 'Exit Time (IST)', 'P&L %', 'Settlement', 'Settlement Detail', 'Target Met', 'Reason',
+      'Qty', 'Entry Price', 'Stop-Loss', 'Target', 'Exit / Live', 'Exit Time (IST)',
+      'Gross P&L %', 'Gross P&L (INR)', 'Brokerage (INR)', 'STT (INR)', 'NSE Txn+IPFT (INR)',
+      'SEBI (INR)', 'GST (INR)', 'Stamp Duty (INR)', 'Total Brokerage & Tax (INR)',
+      'Final Net P&L (INR)', 'Final Net P&L %', 'Settlement', 'Settlement Detail', 'Target Met', 'Reason',
     ];
     const rows = filtered.map((r) => {
       const settle = describeTradeSettlement(r);
+      const cost = computeIntradayTradeCosts(r, { capitalPerTrade });
       return [
         r.symbol,
         r.tradeDate,
@@ -171,12 +213,23 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
         r.strategyName,
         r.signal,
         r.isReversal ? 'Yes' : 'No',
+        cost?.qty ?? '',
         r.price,
         r.stopLoss ?? '',
         r.target ?? '',
         r.exitPrice ?? '',
         r.exitTimeIst || '',
         r.pnlPct ?? '',
+        cost?.grossPnlInr ?? '',
+        cost?.brokerage ?? '',
+        cost?.stt ?? '',
+        cost?.exchangeTxn ?? '',
+        cost?.sebi ?? '',
+        cost?.gst ?? '',
+        cost?.stampDuty ?? '',
+        cost?.totalCharges ?? '',
+        cost?.netPnlInr ?? '',
+        cost?.netPnlPct ?? '',
         settle.badge,
         settle.detail,
         settle.targetMet ? 'Yes' : 'No',
@@ -264,23 +317,17 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
         </div>
       </div>
 
-      {/* Trade Book KPI Strip (reacts live to active filters) */}
+      {/* Trade Book KPI Strip (reacts live to live prices, filters & trade capital sizing) */}
       <div className="intraday-tb-kpis">
         <div className="intraday-tb-kpi">
           <span>{isFiltered ? 'Matching Rows' : 'Logged Today'}</span>
-          <strong className="num">{displayStats.total}</strong>
-        </div>
-        <div className="intraday-tb-kpi">
-          <span>BUY Signals</span>
-          <strong className="num pos">{displayStats.buys}</strong>
-        </div>
-        <div className="intraday-tb-kpi">
-          <span>SELL Signals</span>
-          <strong className="num neg">{displayStats.sells}</strong>
-        </div>
-        <div className="intraday-tb-kpi">
-          <span>Reversals (B↔S)</span>
-          <strong className="num">{displayStats.reversals}</strong>
+          <strong className="num">
+            {displayStats.total}
+            <span className="muted-xs" style={{ marginLeft: 6 }}>
+              <span className="pos">{displayStats.buys}B</span> · <span className="neg">{displayStats.sells}S</span>
+              {displayStats.reversals > 0 ? ` · ${displayStats.reversals}R` : ''}
+            </span>
+          </strong>
         </div>
         <div className={`intraday-tb-kpi ${displayStats.targetLegs > 0 ? 'intraday-tb-kpi-target' : ''}`}>
           <span>Target / Trail / SL / 15:20</span>
@@ -290,17 +337,50 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
           </strong>
         </div>
         <div className="intraday-tb-kpi">
-          <span>Hit Rate / PF</span>
+          <span>Gross Hit Rate / PF</span>
           <strong className="num">
             {displayStats.winRatePct != null ? `${displayStats.winRatePct}%` : '—'}
             {displayStats.profitFactor != null ? ` · ${displayStats.profitFactor.toFixed(2)}` : ''}
           </strong>
         </div>
         <div className="intraday-tb-kpi">
-          <span>Session Net / Avg</span>
-          <strong className={`num ${displayStats.netPnlPct == null ? 'muted' : displayStats.netPnlPct >= 0 ? 'pos' : 'neg'}`}>
-            {fmtSignedPct(displayStats.netPnlPct)}
-            {displayStats.avgPnlPct != null ? ` (${fmtSignedPct(displayStats.avgPnlPct)})` : ''}
+          <span>Net Hit Rate / PF (Post-Tax)</span>
+          <strong className="num">
+            {netSummary.netWinRatePct != null ? `${netSummary.netWinRatePct}%` : '—'}
+            {netSummary.netProfitFactor != null ? ` · ${netSummary.netProfitFactor.toFixed(2)}` : ''}
+          </strong>
+        </div>
+        <div className="intraday-tb-kpi">
+          <span>Gross Session P&amp;L</span>
+          <strong className={`num ${netSummary.pricedCount === 0 ? 'muted' : netSummary.totalGrossPnlInr >= 0 ? 'pos' : 'neg'}`}>
+            {netSummary.pricedCount > 0 ? fmtInrExact(netSummary.totalGrossPnlInr, true) : '—'}
+            {displayStats.netPnlPct != null ? ` (${fmtSignedPct(displayStats.netPnlPct)})` : ''}
+          </strong>
+        </div>
+        <div
+          className="intraday-tb-kpi intraday-tb-kpi-charges"
+          title="Zerodha NSE Equity Intraday (MIS): Brokerage (0.03% or ₹20/order) + STT (0.025% sell) + NSE Txn & IPFT (0.00307%) + SEBI (0.0001%) + GST (18%) + Stamp Duty (0.003% buy)"
+        >
+          <span>Total Brokerage &amp; Tax</span>
+          <strong className="num intraday-charges-val">
+            {netSummary.pricedCount > 0 ? fmtInrExact(netSummary.totalChargesInr) : '—'}
+          </strong>
+        </div>
+        <div
+          className={`intraday-tb-kpi ${netSummary.pricedCount > 0 ? (netSummary.totalNetPnlInr >= 0 ? 'intraday-tb-kpi-net-pos' : 'intraday-tb-kpi-net-neg') : ''}`}
+          title="Final session profit or loss after deducting all brokerage fees and statutory taxes"
+        >
+          <span>Final Net P&amp;L (After Tax)</span>
+          <strong className={`num ${netSummary.pricedCount === 0 ? 'muted' : netSummary.totalNetPnlInr >= 0 ? 'pos' : 'neg'}`}>
+            {netSummary.pricedCount > 0 ? fmtInrExact(netSummary.totalNetPnlInr, true) : '—'}
+            {netSummary.netPnlPctSum != null ? ` (${fmtSignedPct(netSummary.netPnlPctSum)})` : ''}
+          </strong>
+        </div>
+        <div className="intraday-tb-kpi">
+          <span>Avg Net P&amp;L / Trade</span>
+          <strong className={`num ${netSummary.avgNetPnlPct == null ? 'muted' : netSummary.avgNetPnlPct >= 0 ? 'pos' : 'neg'}`}>
+            {netSummary.pricedCount > 0 ? fmtInrExact(netSummary.totalNetPnlInr / netSummary.pricedCount, true) : '—'}
+            {netSummary.avgNetPnlPct != null ? ` (${fmtSignedPct(netSummary.avgNetPnlPct)})` : ''}
           </strong>
         </div>
       </div>
@@ -362,6 +442,16 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
             <option value="CLOSED">AUTO-SETTLED ({INTRADAY_AUTO_SETTLE_HHMM} IST)</option>
             <option value="REVERSED">REVERSED</option>
           </select>
+          <select
+            value={capitalPerTrade}
+            onChange={(e) => handleCapitalChange(e.target.value)}
+            aria-label="Capital per intraday trade for brokerage and tax calculation"
+            title="Position sizing used to calculate exact Zerodha NSE MIS brokerage, STT, NSE txn, SEBI, GST, and stamp duty per trade"
+          >
+            {INTRADAY_CAPITAL_PRESETS.map((cap) => (
+              <option key={cap} value={cap}>{fmtCapitalOption(cap)}</option>
+            ))}
+          </select>
         </div>
       </div>
 
@@ -378,7 +468,9 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
               <th className="num">Stop-Loss</th>
               <th className="num">Target</th>
               <th className="num">Live / Exit</th>
-              <th className="num">P&amp;L %</th>
+              <th className="num">Gross P&amp;L</th>
+              <th className="num" title="Total Zerodha NSE MIS brokerage + STT + NSE Txn/IPFT + SEBI + 18% GST + Stamp Duty">Brokerage &amp; Tax</th>
+              <th className="num" title="Final net profit or loss after deducting total brokerage and statutory taxes">Final P&amp;L</th>
               <th>Settlement</th>
               <th>Trigger Reason</th>
             </tr>
@@ -386,7 +478,7 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
           <tbody>
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={11} className="intraday-tb-empty-cell">
+                <td colSpan={13} className="intraday-tb-empty-cell">
                   {items.length === 0
                     ? `No intraday signals logged for today (${todayIst || 'current session'}) yet. Trades settle automatically on Target/SL or at ${INTRADAY_AUTO_SETTLE_HHMM} IST (10m pre-close) and clear every morning at ${purgeTime} IST.`
                     : 'No trade book rows match your current filters.'}
@@ -395,6 +487,7 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
             ) : (
               filtered.map((row) => {
                 const settle = describeTradeSettlement(row);
+                const cost = computeIntradayTradeCosts(row, { capitalPerTrade });
                 const targetMet = settle.targetMet;
                 const isStopHit = settle.code === 'STOP';
                 const sigStr = String(row?.signal || '');
@@ -412,7 +505,7 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
                     data-target-met={targetMet ? 'true' : undefined}
                     data-settlement={settle.code}
                     onClick={() => onSelectEntry?.(row.symbol, row.strategyId)}
-                    title={`${settle.detail} (${fmtSignedPct(row.pnlPct)}). Click to view ${row.symbol} on ${row.strategyName}.`}
+                    title={`${settle.detail} (${fmtSignedPct(row.pnlPct)})${cost ? ` · Net ${fmtInrExact(cost.netPnlInr, true)} after ${fmtInrExact(cost.totalCharges)} charges` : ''}. Click to view ${row.symbol} on ${row.strategyName}.`}
                   >
                     <td>
                       <button
@@ -447,7 +540,10 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
                         </span>
                       )}
                     </td>
-                    <td className="num">{fmtInrExact(row.price)}</td>
+                    <td className="num">
+                      <div>{fmtInrExact(row.price)}</div>
+                      {cost && <div className="muted-xs">{cost.qty} sh</div>}
+                    </td>
                     <td className={`num neg ${isStopHit ? 'intraday-stop-cell-hit' : ''}`}>
                       {row.stopLoss != null ? fmtInrExact(row.stopLoss) : '—'}
                     </td>
@@ -476,7 +572,31 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
                       ) : '—'}
                     </td>
                     <td className={`num ${row.pnlPct == null ? 'muted' : row.pnlPct >= 0 ? 'pos' : 'neg'}`}>
-                      <strong>{fmtSignedPct(row.pnlPct)}</strong>
+                      <div>{fmtSignedPct(row.pnlPct)}</div>
+                      {cost && (
+                        <div className="muted-xs">
+                          {fmtInrExact(cost.grossPnlInr, true)}
+                        </div>
+                      )}
+                    </td>
+                    <td className="num intraday-charges-cell" title={cost?.breakdownText || ''}>
+                      {cost ? (
+                        <>
+                          <div className="intraday-charges-val">{fmtInrExact(cost.totalCharges)}</div>
+                          <div className="muted-xs">{cost.chargesPct.toFixed(2)}%</div>
+                        </>
+                      ) : '—'}
+                    </td>
+                    <td
+                      className={`num intraday-final-pnl-cell ${!cost ? 'muted' : cost.netPnlInr >= 0 ? 'pos' : 'neg'}`}
+                      title={cost ? `Gross ${fmtInrExact(cost.grossPnlInr, true)} − Charges ${fmtInrExact(cost.totalCharges)} = Final ${fmtInrExact(cost.netPnlInr, true)} (${fmtSignedPct(cost.netPnlPct)})` : ''}
+                    >
+                      {cost ? (
+                        <>
+                          <strong>{fmtInrExact(cost.netPnlInr, true)}</strong>
+                          <div className="muted-xs">{fmtSignedPct(cost.netPnlPct)}</div>
+                        </>
+                      ) : '—'}
                     </td>
                     <td>
                       <div className="intraday-settle-cell">
