@@ -1,6 +1,6 @@
 import React from 'react';
 import { Activity, Search } from 'lucide-react';
-import { fmtPrice } from '../utils/format';
+import { fmtInrExact } from '../utils/format';
 import { describeTradeSettlement } from '../utils/intradayConstants';
 import { optNum } from '../utils/safePrimitives';
 
@@ -115,7 +115,7 @@ export default function IntradayScannerPane({
                   </span>
                 </span>
                 <span className="intraday-stock-row-r num btn-blk">
-                  <span className="intraday-row-ltp btn-blk">{fmtPrice(optNum(st?.ltp))}</span>
+                  <span className="intraday-row-ltp btn-blk">{fmtInrExact(optNum(st?.ltp))}</span>
                   <span className={`intraday-row-pct ${dp == null ? 'muted' : dp >= 0 ? 'pos' : 'neg'} btn-blk`}>
                     {dp == null ? '—' : `${dp >= 0 ? '+' : ''}${dp.toFixed(2)}%`}
                   </span>

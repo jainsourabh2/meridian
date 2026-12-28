@@ -292,7 +292,9 @@ export default function IntradayTab({
     }
   }, [mountedRef, onToast]);
 
-  const wsOverlayActive = Boolean(liveStreamEnabled && liveStreamStatus?.state === 'connected');
+  const wsOverlayActive = Boolean(
+    liveStreamEnabled && (liveStreamStatus?.state === 'connected' || (liveTicks && Object.keys(liveTicks).length > 0))
+  );
   const loadedStrategyId = data?.activeStrategy?.id || strategyId;
   const liveData = useMemo(
     () => (wsOverlayActive ? applyLiveTicksToIntraday(data, liveTicks, { isNseOpen, strategyId: loadedStrategyId }) : data),
@@ -541,6 +543,7 @@ export default function IntradayTab({
         busy={busy}
         wsLive={wsLive}
         isMarketLive={Boolean(isNseOpen)}
+        lastTickAt={liveStreamStatus?.lastTickAt || null}
         onSelectEntry={handleSelectStock}
         onSyncAllStrategies={handleSyncAllStrategies}
         onClearBook={handleClearTradeBook}

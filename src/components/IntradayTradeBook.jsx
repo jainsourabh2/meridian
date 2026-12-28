@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useMemo, useState } from 'react';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   CheckCircle2,
@@ -11,7 +11,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import { csvCell, downloadFile, fmtPrice } from '../utils/format';
+import { csvCell, downloadFile, fmtInrExact } from '../utils/format';
 import {
   INTRADAY_AUTO_SETTLE_HHMM,
   computeTradeBookStats,
@@ -26,6 +26,17 @@ function fmtSignedPct(v) {
   return `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`;
 }
 
+function fmtIsoToIstTime(iso) {
+  if (!iso) return '';
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return '';
+  const ist = new Date(ms + 19_800_000);
+  const hh = String(ist.getUTCHours()).padStart(2, '0');
+  const mm = String(ist.getUTCMinutes()).padStart(2, '0');
+  const ss = String(ist.getUTCSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
 const IntradayTradeBook = memo(function IntradayTradeBook({
   tradeBook,
   strategies = [],
@@ -34,6 +45,7 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
   busy = false,
   wsLive = false,
   isMarketLive = false,
+  lastTickAt = null,
   onSelectEntry,
   onSyncAllStrategies,
   onClearBook,
@@ -43,6 +55,8 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [query, setQuery] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
+  const [tickDirById, setTickDirById] = useState(() => ({}));
+  const prevPxByIdRef = useRef(new Map());
 
   const items = tradeBook?.items || [];
   const purgeTime = tradeBook?.purgeHhmmIst || '08:30';
@@ -51,6 +65,56 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
   const activeSessionDate = items[0]?.tradeDate || todayIst;
   const clearsThisMorning = Boolean(hhmm && hhmm < purgeTime && activeSessionDate && todayIst && activeSessionDate < todayIst);
   const purgePhrase = clearsThisMorning ? `this morning at ${purgeTime} IST` : `tomorrow morning at ${purgeTime} IST`;
+  const lastLiveTickIst = useMemo(
+    () => fmtIsoToIstTime(lastTickAt || tradeBook?.liveUpdatedAt || ''),
+    [lastTickAt, tradeBook?.liveUpdatedAt]
+  );
+
+  // Track per-row live price tick direction (up/down) so WebSocket updates visibly pulse
+  useEffect(() => {
+    const prevMap = prevPxByIdRef.current;
+    const nextDirs = {};
+    let hasNewMove = false;
+    const activeIds = new Set();
+    for (let i = 0; i < items.length; i += 1) {
+      const r = items[i];
+      if (!r?.id) continue;
+      activeIds.add(r.id);
+      const px = optNum(r.exitPrice);
+      if (px == null || px <= 0) continue;
+      if (r.status === 'OPEN' && prevMap.has(r.id)) {
+        const prev = prevMap.get(r.id);
+        if (px > prev) {
+          nextDirs[r.id] = 'up';
+          hasNewMove = true;
+        } else if (px < prev) {
+          nextDirs[r.id] = 'down';
+          hasNewMove = true;
+        }
+      }
+      prevMap.set(r.id, px);
+    }
+    for (const k of prevMap.keys()) {
+      if (!activeIds.has(k)) prevMap.delete(k);
+    }
+    if (!hasNewMove) return undefined;
+    setTickDirById((cur) => ({ ...cur, ...nextDirs }));
+    const clearIds = Object.keys(nextDirs);
+    const timer = setTimeout(() => {
+      setTickDirById((cur) => {
+        let changed = false;
+        const copy = { ...cur };
+        for (const id of clearIds) {
+          if (copy[id]) {
+            delete copy[id];
+            changed = true;
+          }
+        }
+        return changed ? copy : cur;
+      });
+    }, 900);
+    return () => clearTimeout(timer);
+  }, [items]);
 
   useEffect(() => {
     if (!items.length && confirmClear) setConfirmClear(false);
@@ -85,6 +149,13 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
     return computeTradeBookStats(filtered);
   }, [isFiltered, tradeBook?.stats, filtered]);
   const strategyCount = strategies.length || 10;
+  const strategyShortById = useMemo(() => {
+    const map = new Map();
+    for (const s of strategies) {
+      if (s?.id && s?.shortName) map.set(s.id, s.shortName);
+    }
+    return map;
+  }, [strategies]);
 
   const handleExportCsv = () => {
     const headers = [
@@ -124,9 +195,9 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
             Daily Intraday Signal Trade Book
             <span className="pill-subtle num">{filtered.length} / {items.length}</span>
             {wsLive && isMarketLive ? (
-              <span className="intraday-tb-live-pill live" title="Open legs & settlements update in real time from Kite WebSocket live prices">
+              <span className="intraday-tb-live-pill live num" title="Open legs & settlements update in real time from Kite WebSocket live prices">
                 <span className="intraday-live-dot" aria-hidden="true" />
-                Live WS Prices
+                Live WS Prices{lastLiveTickIst ? ` · ${lastLiveTickIst}` : ''}
               </span>
             ) : isMarketLive ? (
               <span className="intraday-tb-live-pill syncing" title="Open legs & settlements update automatically with live market prices">
@@ -362,7 +433,9 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
                       <div className="muted-xs">{row.tradeDate}</div>
                     </td>
                     <td>
-                      <span className="intraday-strat-pill">{row.strategyName}</span>
+                      <span className="intraday-strat-pill" title={row.strategyName}>
+                        {strategyShortById.get(row.strategyId) || row.strategyName}
+                      </span>
                     </td>
                     <td>
                       <span className={`intraday-sig-chip sig-${sigStr.toLowerCase()}`}>
@@ -374,25 +447,29 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
                         </span>
                       )}
                     </td>
-                    <td className="num">{fmtPrice(row.price)}</td>
+                    <td className="num">{fmtInrExact(row.price)}</td>
                     <td className={`num neg ${isStopHit ? 'intraday-stop-cell-hit' : ''}`}>
-                      {row.stopLoss != null ? fmtPrice(row.stopLoss) : '—'}
+                      {row.stopLoss != null ? fmtInrExact(row.stopLoss) : '—'}
                     </td>
                     <td className={`num pos ${targetMet ? 'intraday-target-cell-hit' : ''}`}>
                       {row.target != null ? (
                         <span className="intraday-target-val">
-                          {fmtPrice(row.target)}
+                          {fmtInrExact(row.target)}
                           {targetMet && <span className="intraday-target-check" title="Target price reached">✓</span>}
                         </span>
                       ) : '—'}
                     </td>
-                    <td className={`num ${targetMet ? 'pos' : isStopHit ? 'neg' : ''}`}>
+                    <td className={`num ${targetMet ? 'pos' : isStopHit ? 'neg' : ''} ${tickDirById[row.id] ? `intraday-tick-${tickDirById[row.id]}` : ''}`}>
                       {row.exitPrice != null ? (
                         <>
-                          <div className={settle.isSettled ? 'intraday-exit-hit-px' : (row.liveUpdated ? 'intraday-live-px' : undefined)}>{fmtPrice(row.exitPrice)}</div>
-                          {row.exitTimeIst && (
+                          <div className={settle.isSettled ? 'intraday-exit-hit-px' : (row.liveUpdated ? 'intraday-live-px' : undefined)}>
+                            {fmtInrExact(row.exitPrice)}
+                          </div>
+                          {(row.exitTimeSecIst || row.exitTimeIst) && (
                             <div className={`muted-xs ${!settle.isSettled && (row.liveUpdated || (wsLive && isMarketLive)) ? 'intraday-live-time' : ''}`}>
-                              {settle.isSettled ? `Settled ${row.exitTimeIst}` : `Live ${row.exitTimeIst}`}
+                              {settle.isSettled
+                                ? `Settled ${row.exitTimeIst || row.exitTimeSecIst}`
+                                : `Live ${row.exitTimeSecIst || row.exitTimeIst}`}
                             </div>
                           )}
                         </>

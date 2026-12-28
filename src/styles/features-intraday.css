@@ -908,6 +908,16 @@
   font-weight: 600;
 }
 
+.intraday-tick-up {
+  background: color-mix(in srgb, var(--profit) 14%, transparent);
+  transition: background-color 0.35s ease;
+}
+
+.intraday-tick-down {
+  background: color-mix(in srgb, var(--loss) 14%, transparent);
+  transition: background-color 0.35s ease;
+}
+
 .intraday-tb-sub {
   margin: 4px 0 0;
   font-size: var(--text-xs);

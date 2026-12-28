@@ -4848,7 +4848,17 @@ describe('Consolidated Security Audit frontend regressions (M5, M6, M9, L1)', ()
     assert.equal(byId.get('tb_buy_mtm').exitPrice, 1015);
     assert.equal(byId.get('tb_buy_mtm').pnlPct, 1.5);
     assert.equal(byId.get('tb_buy_mtm').exitTimeIst, '10:12');
+    assert.equal(byId.get('tb_buy_mtm').exitTimeSecIst, '10:12:00');
     assert.equal(byId.get('tb_buy_mtm').liveUpdated, true);
+
+    // Sub-rupee paise tick & second-level timestamp update (must never stay stuck on integer rupee or minute)
+    const subRupee = applyLiveTicksToTradeBook(res, {
+      RELIANCE: { sym: 'RELIANCE', ltp: 1015.35, ts: Date.parse('2026-12-28T10:12:14+05:30') },
+    }, { isNseOpen: true, nowMs: Date.parse('2026-12-28T10:12:14+05:30') });
+    const subRow = subRupee.items.find((x) => x.id === 'tb_buy_mtm');
+    assert.equal(subRow.exitPrice, 1015.35);
+    assert.equal(subRow.pnlPct, 1.54);
+    assert.equal(subRow.exitTimeSecIst, '10:12:14');
 
     assert.equal(byId.get('tb_sell_tgt').status, 'TARGET', 'Live SELL tick reaching target must settle as TARGET');
     assert.equal(byId.get('tb_sell_tgt').exitPrice, 3920);

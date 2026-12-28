@@ -18,6 +18,7 @@ import {
   isTickStaleAgainstBase,
   posNum,
   resolveTickEpochSec,
+  resolveTickTimeMs,
 } from './portfolioLiveOverlay.js';
 import { optNum } from './safePrimitives.js';
 
@@ -59,6 +60,16 @@ function round2(v) {
 
 function fmtInrPx(v) {
   return `₹${Number(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function formatIstHhmmss(epochSec) {
+  const sec = optNum(epochSec);
+  if (sec == null || !Number.isFinite(sec) || sec <= 0) return '';
+  const ist = new Date((Math.floor(sec) + 19_800) * 1000);
+  const hh = String(ist.getUTCHours()).padStart(2, '0');
+  const mm = String(ist.getUTCMinutes()).padStart(2, '0');
+  const ss = String(ist.getUTCSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
 }
 
 function calcTradePnlPct(signal, entryPx, exitPx) {
@@ -178,12 +189,13 @@ export function applyLiveTicksToTradeBook(
     }
 
     const tickSec = resolveTickEpochSec(tick, nowMs);
+    const tickReceiptSec = Math.floor((resolveTickTimeMs(tick) || nowMs) / 1000);
     const tickParts = formatIstParts(tickSec);
     // Only apply ticks belonging to this trade's session at/after entry (never cross-day or pre-entry ticks)
     if (cur.tradeDate && tickParts.istDate && tickParts.istDate !== cur.tradeDate) return cur;
-    if (cur.candleTs > 0 && tickSec < cur.candleTs) return cur;
+    if (cur.candleTs > 0 && Math.max(tickSec, tickReceiptSec) + 5 < cur.candleTs) return cur;
     const prevExitTs = optNum(cur.exitTs);
-    if (prevExitTs != null && tickSec < prevExitTs) return cur;
+    if (prevExitTs != null && Math.max(tickSec, tickReceiptSec) + 10 < prevExitTs) return cur;
     // Outside live market hours, ignore pre-open ticks before 09:15 IST unless clock auto-settles
     if (!isNseOpen && tickParts.istTime && tickParts.istTime < INTRADAY_FIRST_BAR_HHMM) return cur;
 
@@ -197,6 +209,7 @@ export function applyLiveTicksToTradeBook(
     const barHigh = postEntryBar ? Math.max(ltp, posNum(srvBar.h, ltp)) : ltp;
     const barLow = postEntryBar ? Math.min(ltp, posNum(srvBar.l, ltp)) : ltp;
     const liveTimeIst = tickParts.istTime || cur.exitTimeIst || '';
+    const liveTimeSecIst = formatIstHhmmss(Math.max(tickSec, tickReceiptSec)) || liveTimeIst;
 
     // Precedence matches intradayStrategies.js:
     // (1) 15:20 IST (10m pre-close) auto-settlement at current price irrespective of P&L
@@ -266,7 +279,8 @@ export function applyLiveTicksToTradeBook(
     if (
       livePx === optNum(cur.exitPrice) &&
       pnlPct === optNum(cur.pnlPct) &&
-      liveTimeIst === (cur.exitTimeIst || '')
+      liveTimeIst === (cur.exitTimeIst || '') &&
+      liveTimeSecIst === (cur.exitTimeSecIst || '')
     ) {
       return cur;
     }
@@ -274,8 +288,9 @@ export function applyLiveTicksToTradeBook(
     return {
       ...cur,
       exitPrice: livePx,
-      exitTs: tickSec,
+      exitTs: Math.max(tickSec, tickReceiptSec),
       exitTimeIst: liveTimeIst,
+      exitTimeSecIst: liveTimeSecIst,
       pnlPct,
       liveUpdated: true,
     };
