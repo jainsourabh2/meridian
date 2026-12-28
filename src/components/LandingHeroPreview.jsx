@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   PREVIEW_GLOBAL_CUES_ROWS,
   PREVIEW_INTRADAY_ROWS,
+  PREVIEW_IPO_VIDEO_ROWS,
   PREVIEW_NIFTY_ROWS,
   PREVIEW_ROWS,
   PREVIEW_US_INDEX_ROWS,
@@ -13,6 +14,7 @@ const PREVIEW_TABS = [
   ['US', 'US'],
   ['GLOBAL', '08:15 Open'],
   ['INTRADAY', 'Intraday 5m'],
+  ['IPOS', 'IPOs · Video'],
   ['NIFTY', 'Nifty 500'],
   ['USIDX', 'Nasdaq / S&P'],
 ];
@@ -28,18 +30,29 @@ export default function LandingHeroPreview() {
 
   const isGlobalPreview = previewMkt === 'GLOBAL';
   const isIntradayPreview = previewMkt === 'INTRADAY';
+  const isIpoPreview = previewMkt === 'IPOS';
   const isNiftyPreview = previewMkt === 'NIFTY';
   const isUsIdxPreview = previewMkt === 'USIDX';
 
   const kpi = useMemo(() => {
+    if (previewMkt === 'IPOS') {
+      return {
+        label1: 'IPO Video Scan (08:20 IST)',
+        val: '7 Mainboard Analyzed',
+        valSub: 'Vibhor Varshney YouTube · Auto daily scan',
+        label2: 'Verdicts & Listing Plans',
+        pnl: 'Apply / Wait / Avoid',
+        pnlSub: 'Est. listing gain, positives, red flags & strategies',
+      };
+    }
     if (previewMkt === 'INTRADAY') {
       return {
         label1: 'Nifty 50 Intraday Desk (5m)',
-        val: '50 Stocks · In-Place 5m',
-        valSub: '15D zoom & OHLCV hover · 10 strategies · Auto 09:00 IST Kite WS',
-        label2: 'Daily Signal Trade Book',
-        pnl: 'Target-Met Highlights',
-        pnlSub: 'Live MTM P&L · Auto-deletes 08:30 IST next morning',
+        val: '50 Stocks · Auto Kite WS',
+        valSub: '09:00 IST auto-start · 15D zoom · 10 strategies',
+        label2: 'Live Trade Book (Net P&L)',
+        pnl: '15:20 Auto-Settle',
+        pnlSub: 'Live paise · MIS Brokerage & Tax hover · 08:30 purge',
       };
     }
     if (previewMkt === 'GLOBAL') {
@@ -83,9 +96,9 @@ export default function LandingHeroPreview() {
       };
     }
     if (previewMkt === 'IN') {
-      return { label1: 'Current value', val: '₹40.18L', valSub: 'NSE / BSE · 102 stocks', label2: 'Net unrealized P&L', pnl: '+₹13.92L', pnlSub: '+53.0% overall' };
+      return { label1: 'Current value', val: '₹40.18L', valSub: 'NSE / BSE · 102 stocks · 2-dec LTP', label2: 'Net unrealized P&L', pnl: '+₹13.92L', pnlSub: '+53.0% overall' };
     }
-    return { label1: 'Current value', val: '₹42.36L', valSub: 'India 94.8% · US 5.2%', label2: 'Net unrealized P&L', pnl: '+₹14.08L', pnlSub: '+49.8% overall' };
+    return { label1: 'Current value', val: '₹42.36L', valSub: 'India 94.8% · US 5.2% · 2-dec LTP', label2: 'Net unrealized P&L', pnl: '+₹14.08L', pnlSub: '+49.8% overall' };
   }, [previewMkt, previewUsd]);
 
   return (
@@ -107,7 +120,7 @@ export default function LandingHeroPreview() {
               </button>
             ))}
           </div>
-          {!isNiftyPreview && !isGlobalPreview && !isIntradayPreview && (
+          {!isNiftyPreview && !isGlobalPreview && !isIntradayPreview && !isIpoPreview && (
             <div className="segmented lp-preview-toggle" role="group" aria-label="Preview US currency">
               <button type="button" aria-pressed={previewUsd} className={`seg-btn ${previewUsd ? 'active' : ''}`} onClick={() => setPreviewUsd(true)}>US: $</button>
               <button type="button" aria-pressed={!previewUsd} className={`seg-btn ${!previewUsd ? 'active' : ''}`} onClick={() => setPreviewUsd(false)}>US: ₹</button>
@@ -142,10 +155,31 @@ export default function LandingHeroPreview() {
         </div>
 
         <div className="lp-preview-table-wrap">
-          {isIntradayPreview ? (
+          {isIpoPreview ? (
             <table className="lp-preview-table">
               <thead>
-                <tr><th>Nifty 50</th><th className="r">Strategy / IST</th><th className="r">Entry / P&amp;L</th><th>Signal</th></tr>
+                <tr><th>India IPO</th><th className="r">Price Band</th><th className="r">Video Outlook</th><th>Verdict</th></tr>
+              </thead>
+              <tbody>
+                {PREVIEW_IPO_VIDEO_ROWS.map((row) => (
+                  <tr key={row.name}>
+                    <td>
+                      <div className="lp-prev-sym">
+                        <strong>{row.name}</strong>
+                        <span className="mkt-tag mkt-tag-in">{row.tag}</span>
+                      </div>
+                    </td>
+                    <td className="r num" style={{ fontSize: '0.72rem', whiteSpace: 'nowrap' }}>{row.band}</td>
+                    <td className="r muted num" style={{ fontSize: '0.68rem', whiteSpace: 'nowrap' }}>{row.gain}</td>
+                    <td><span className={`sig-pill ${row.cls}`}>{row.verdict}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : isIntradayPreview ? (
+            <table className="lp-preview-table">
+              <thead>
+                <tr><th>Nifty 50</th><th className="r">Strategy / IST</th><th className="r">Entry / Net P&amp;L</th><th>Status</th></tr>
               </thead>
               <tbody>
                 {PREVIEW_INTRADAY_ROWS.map((row) => (
@@ -163,7 +197,7 @@ export default function LandingHeroPreview() {
                     <td className="r num">
                       <div>{row.entry}</div>
                       <div className={row.pos ? 'pos' : 'neg'} style={{ fontSize: '0.64rem', whiteSpace: 'nowrap' }}>
-                        {row.pnl}
+                        {row.netPnl}
                       </div>
                     </td>
                     <td><span className={`sig-pill ${row.cls}`}>{row.sig}</span></td>
@@ -261,7 +295,7 @@ export default function LandingHeroPreview() {
           )}
         </div>
         <div className="lp-preview-foot muted" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-          <span>Interactive sample · Kite WS, 7-Gate Audit, Intraday 5m, 08:15 WhatsApp Cues &amp; Guidebook (?) inside</span>
+          <span>Interactive sample · Kite WS, 10-Strat 5m Desk, MIS Net P&amp;L, 08:20 IPO Videos &amp; Guidebook (?)</span>
           <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
             <span className="mkt-pill mkt-open" style={{ padding: '1px 6px', fontSize: '0.64rem' }}>7/7 Audit</span>
             <span className="mkt-pill mkt-closed" style={{ padding: '1px 6px', fontSize: '0.64rem' }}>1 USD = ₹92.30</span>

@@ -183,20 +183,21 @@ export const MARKETS_PAGE_GUIDES = {
     id: 'ipos',
     title: 'IPO Calendar',
     group: 'Markets',
-    tagline: 'Track open, upcoming, closed, and recently listed India (Mainboard/SME/InvIT) & US IPOs with price bands, GMP, and subscription demand.',
+    tagline: 'Track open, upcoming, closed, and recently listed India (Mainboard/SME/InvIT) & US IPOs with price bands, GMP, subscription demand, and automated 08:20 IST YouTube video reviews.',
     summary:
-      'Stay ahead of primary market opportunities across India and the US. Inspect issue sizes, lot minimums, live QIB/NII/Retail subscription demand, indicative GMP, strengths, risks, and direct application links.',
+      'Stay ahead of primary market opportunities across India and the US. Inspect issue sizes, lot minimums, live QIB/NII/Retail subscription demand, indicative GMP, RHP strengths/risks, and daily 08:20 IST YouTube IPO video analyses (Vibhor Varshney verdicts, expected listing gains, listing-day strategies, and red flags).',
     benefits: [
+      { title: 'Daily 08:20 IST YouTube IPO video analysis', detail: 'Automatically scans @VibhorVarshney every morning against listed India IPOs and attaches transcript-backed verdicts (Apply / Wait Day 3 / Avoid), expected listing gains, listing-day plans, and direct YouTube links.' },
       { title: 'Live demand & GMP context', detail: 'Track QIB, NII, and Retail subscription multiples alongside indicative grey-market premium before applying.' },
-      { title: 'Balanced due diligence', detail: 'Displays Fresh Issue vs. OFS split, valuation, strengths, and key risks side by side — not just GMP hype.' },
+      { title: 'Balanced due diligence', detail: 'Displays Fresh Issue vs. OFS split, valuation, video & RHP strengths, and key red flags side by side — not just GMP hype.' },
     ],
     steps: [
-      { title: 'Filter by market, status & board', detail: 'Switch between Open, Upcoming, and Closed/Listed, and filter India Mainboard/SME/InvIT or US IPOs.' },
-      { title: 'Expand an IPO card', detail: 'Inspect dates (Open, Close, Allotment, Listing), lot size, min investment, Fresh vs. OFS split, and subscription multiples.' },
-      { title: 'Check strengths, risks & apply link', detail: 'Read business objectives, strengths, and risk factors before clicking the verified HTTPS apply link.' },
+      { title: 'Filter by status, market, board or video reviews', detail: 'Switch between Open, Upcoming, and Closed/Listed, or click Filter Video Reviews to isolate IPOs with analyzed YouTube verdicts.' },
+      { title: 'Expand an IPO card', detail: 'Inspect the Analyst Video Review panel (verdict, listing gain outlook, listing-day strategy, positives & red flags), timeline dates, lot size, and Fresh vs. OFS split.' },
+      { title: 'Trigger on-demand YouTube scans anytime', detail: 'Click Scan IPO Videos in the header (or let the 08:20 IST morning scheduler run automatically) to check for newly posted review or listing-day strategy videos.' },
     ],
     proTips: [
-      'Past-close IPOs are automatically archived after 14 days so the calendar stays fresh and focused.',
+      'Past-close IPOs are automatically archived after 14 days so the calendar stays fresh and focused, while video analyses remain preserved across calendar refreshes.',
     ],
     relatedTabs: ['brief', 'actions', 'watchlist'],
   },

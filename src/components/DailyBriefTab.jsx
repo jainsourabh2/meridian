@@ -160,12 +160,26 @@ export default function DailyBriefTab({
             <h3 style={{ fontSize: 'var(--text-sm)', margin: '0 0 8px', display: 'flex', alignItems: 'center', gap: 6 }}>
               <Calendar size={15} /> Upcoming events &amp; open IPOs
             </h3>
-            {brief.openIpos.map((i) => (
-              <div key={i.id} style={{ display: 'flex', justifyContent: 'space-between', padding: '5px 0', borderBottom: '1px solid var(--border)', fontSize: 'var(--text-xs)' }}>
-                <button type="button" className="sym-link-btn" style={{ textAlign: 'left', fontWeight: 400 }} onClick={() => onGoTab?.('ipos')}><span className="ipo-st ipo-st-open" style={{ fontSize: '0.6rem', marginRight: 5 }}>IPO</span><strong>{i.name}</strong></button>
-                <span className="muted num">Closes {i.closeDate || 'TBA'}</span>
-              </div>
-            ))}
+            {brief.openIpos.map((i) => {
+              const vc = String(i.videoSummary?.verdictCode || '').toUpperCase();
+              const vCls = vc.startsWith('APPLY') ? 'ipo-vid-verdict-apply' : vc === 'AVOID' ? 'ipo-vid-verdict-avoid' : 'ipo-vid-verdict-wait';
+              return (
+                <div key={i.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap', padding: '5px 0', borderBottom: '1px solid var(--border)', fontSize: 'var(--text-xs)' }}>
+                  <button type="button" className="sym-link-btn" style={{ textAlign: 'left', fontWeight: 400 }} onClick={() => onGoTab?.('ipos')}>
+                    <span className="ipo-st ipo-st-open" style={{ fontSize: '0.6rem', marginRight: 5 }}>IPO</span>
+                    <strong>{i.name}</strong>
+                  </button>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    {i.videoSummary?.verdictLabel && (
+                      <span className={`ipo-vid-badge ${vCls}`} style={{ fontSize: '0.62rem', padding: '1px 6px' }}>
+                        {i.videoSummary.verdictLabel}
+                      </span>
+                    )}
+                    <span className="muted num">Closes {i.closeDate || 'TBA'}</span>
+                  </span>
+                </div>
+              );
+            })}
             {brief.upcomingCa.map((c) => (
               <div key={c.id} style={{ display: 'flex', justifyContent: 'space-between', padding: '5px 0', borderBottom: '1px solid var(--border)', fontSize: 'var(--text-xs)' }}>
                 <span><button type="button" className="sym-link-btn" onClick={() => onSelectStock?.(c.sym, isUsHolding(c) ? 'US' : 'IN')}>{c.sym}</button> · {c.type}</span>

@@ -80,23 +80,27 @@ export default function LandingPage({ authenticated, onOpenAuth, onGoWorkbench }
               <span className="lp-h1-accent">India and US</span> equities.
             </h1>
             <p className="lp-lead">
-              Unify 8 brokers (with optional official <strong>Zerodha Kite Connect API</strong> &amp;
-              opt-in <strong>real-time WebSocket ticks</strong>), AMFI mutual funds, and FDs in one
-              fast, private workspace with automatic <strong>08:00 IST USD/INR FX</strong>{' '}
-              revaluation. Every metric is backed by a single verified data store, in-portal{' '}
-              <strong>Data Sources</strong> provenance, and a live{' '}
+              Unify 8 brokers (with official <strong>Zerodha Kite Connect API</strong> &amp;
+              auto-enabled <strong>09:00 IST pre-market WebSocket live ticks</strong>), AMFI mutual
+              funds, and FDs in one fast, private workspace with exact{' '}
+              <strong>2-decimal stock prices</strong> and automatic{' '}
+              <strong>08:00 IST USD/INR FX</strong> revaluation. Every metric is backed by a single
+              verified data store, in-portal <strong>Data Sources</strong> provenance, and a live{' '}
               <strong>7-Gate Integrity Audit</strong> with daily India (19:30 IST) &amp; US (06:30
               IST) EOD sync. Start each morning with an automatic{' '}
-              <strong>08:15 IST Global Cues &amp; India Pre-Open Impact</strong> brief on{' '}
-              <strong>WhatsApp</strong>, track zoomable{' '}
-              <strong>Nifty 50 5-minute candlesticks</strong> (in-place 2-minute live bar updates,
-              OHLCV hover, 8 selectable intraday strategies, and a Target-Met daily Trade Book), and
-              research 1,050+ India &amp; US stocks with 49 customizable indicators, hover company
-              profiles, Treemap heatmaps, custom 100-point scoring, DCF valuation, 5-Factor &amp;
-              Brinson attribution, VaR stress replays, LTCG ₹1.25L &amp; ITR 112A / Schedule FA tax
-              packs, Signal Paper Trading, Monte Carlo FIRE, and Options hedging. Press{' '}
-              <strong>⌘K</strong> to jump anywhere, <strong>⌘J</strong> to ask in plain English, or{' '}
-              <strong>?</strong> for a step-by-step Guidebook on every page.
+              <strong>08:15 IST Global Cues</strong> brief on <strong>WhatsApp</strong> and a daily{' '}
+              <strong>08:20 IST YouTube IPO Video Scanner</strong> (Vibhor Varshney verdicts,
+              listing-day plans &amp; red flags), trade zoomable{' '}
+              <strong>Nifty 50 5-minute candlesticks</strong> across 15 days and{' '}
+              <strong>10 walk-forward strategies</strong> with a live-tick Trade Book featuring
+              Target/SL/Trail &amp; <strong>15:20 IST auto-settlement</strong> plus{' '}
+              <strong>Zerodha MIS Brokerage &amp; Tax hover breakdowns</strong> and Final Net
+              P&amp;L, and research 1,050+ India &amp; US stocks with 49 customizable indicators,
+              DCF valuation, 5-Factor &amp; Brinson attribution, VaR stress replays, LTCG ₹1.25L
+              &amp; ITR 112A / Schedule FA packs, Signal Paper Trading, Monte Carlo FIRE, and
+              Options hedging. Press <strong>⌘K</strong> to jump anywhere, <strong>⌘J</strong> to
+              ask in plain English, or <strong>?</strong> for a step-by-step Guidebook on every
+              page.
             </p>
             <div className="lp-hero-cta">
               {primaryCta('Log in to Meridian', 'Open your workbench', true)}
@@ -233,15 +237,16 @@ export default function LandingPage({ authenticated, onOpenAuth, onGoWorkbench }
               <div className="bento-copy">
                 <div className="bento-title-row">
                   <MessageSquare size={17} className="bento-ico" style={{ color: '#2DD4BF' }} />
-                  <h3>08:15 IST Global Cues, WhatsApp, Day-End Briefs &amp; Ask Meridian</h3>
+                  <h3>08:15 Global Cues, 08:20 IPO Video Scan &amp; Ask Meridian</h3>
                 </div>
                 <p>
                   Get an automatic <strong>08:15 IST</strong> India market opening outlook from 23
-                  global benchmarks delivered to <strong>WhatsApp</strong> (WhatsApp Business,
-                  Twilio, or one-click share) plus India &amp; US Post-Close Summaries and EOD
-                  indicator sync. Run Historical &amp; Parametric VaR crisis stress replays,
-                  decompose 5-Factor &amp; Brinson alpha, and ask anything via{' '}
-                  <strong>⌘K / ⌘J</strong>.
+                  global benchmarks delivered to <strong>WhatsApp</strong>, plus a daily{' '}
+                  <strong>08:20 IST YouTube IPO Video Scanner</strong> that matches Vibhor Varshney
+                  reviews against listed IPOs with verdicts, expected listing gains, listing-day
+                  strategies, and red flags. Review India &amp; US Post-Close Summaries, run VaR
+                  crisis stress replays, decompose 5-Factor &amp; Brinson alpha, and ask anything
+                  via <strong>⌘K / ⌘J</strong>.
                 </p>
               </div>
               <div className="bv-score-box" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -263,35 +268,39 @@ export default function LandingPage({ authenticated, onOpenAuth, onGoWorkbench }
 
             <article className="bento-card bento-7">
               <div className="bento-copy">
-                <h3>Intraday 5m Nifty 50 Desk, Signal Paper Lab &amp; Quant Analytics</h3>
+                <h3>Intraday 5m Nifty 50 Desk, Live Net P&amp;L Trade Book &amp; Quant Labs</h3>
                 <p>
                   Monitor zoomable 5-minute Nifty 50 candlesticks (15 trading days of multi-day
                   history with 1D to 15D viewports, EMA 200, CPR bands, OHLCV hover crosshair,
-                  and automatic 09:00 IST pre-market Kite WebSocket streaming) across 10
-                  walk-forward optimized BUY/SELL strategies (Alpha Consensus, Trend Sniper,
-                  Opening Gap-Fill, TTM Squeeze, SuperTrend 15m HTF, VWAP Reclaim, CPR Breakout,
-                  ORB Failure Trap, MACD + VWAP, and Bollinger + VWAP-SD) with live Nifty 50
-                  breadth and a <strong>Target-Met</strong> highlighted Trade Book that auto-clears at <strong>08:30 IST</strong>. Plus Signal Paper
-                  Trading with weekly/monthly P&amp;L follow-ups, 16 chart patterns, Rebased-100 RS,
-                  Monthly Returns matrices, 3-tranche pyramids, RRG rotation, 1Y backtests,
-                  1,000-path Monte Carlo FIRE, and Black-Scholes beta hedging.
+                  2-decimal price axes, and automatic <strong>09:00 IST pre-market Kite WebSocket</strong>{' '}
+                  streaming) across <strong>10 walk-forward optimized BUY/SELL strategies</strong>{' '}
+                  (Alpha Consensus, Trend Sniper, Opening Gap-Fill, TTM Squeeze, SuperTrend 15m
+                  HTF, VWAP Reclaim, CPR Breakout, ORB Failure Trap, MACD + VWAP, and Bollinger +
+                  VWAP-SD). Every signal updates live in the <strong>Daily Trade Book</strong> with
+                  exact paise &amp; tick pulse, settles automatically on Target, Stop-Loss,
+                  Trailing Stop, or <strong>15:20 IST (10m pre-close)</strong>, and computes{' '}
+                  <strong>Zerodha MIS Brokerage &amp; Statutory Taxes</strong> (with an itemized
+                  hover breakdown) alongside <strong>Final Net P&amp;L</strong> before clearing at{' '}
+                  <strong>08:30 IST</strong>. Plus Signal Paper Trading, 16 chart patterns,
+                  Rebased-100 RS, Monthly Returns matrices, 3-tranche pyramids, RRG rotation, 1Y
+                  backtests, 1,000-path Monte Carlo FIRE, and Black-Scholes beta hedging.
                 </p>
               </div>
               <div className="bv-chart-box">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 4 }}>
-                  <span className="pat-pill pat-bull" style={{ fontSize: '0.66rem' }}>5m Intraday · Zoom · OHLCV Hover · 10 Strategies</span>
-                  <span className="muted num" style={{ fontSize: '0.66rem' }}>Kite WS Pre-Market Auto · 15D History · Target-Met Trade Book</span>
+                  <span className="pat-pill pat-bull" style={{ fontSize: '0.66rem' }}>5m Kite WS · 10 Strategies · 15:20 Auto-Settle</span>
+                  <span className="muted num" style={{ fontSize: '0.66rem' }}>Live Trade Book · MIS Brokerage &amp; Tax Hover · Final Net P&amp;L</span>
                 </div>
-                <svg viewBox="0 0 360 92" fill="none" className="bv-chart-svg" aria-hidden="true">
+                <svg viewBox="0 0 380 92" fill="none" className="bv-chart-svg" aria-hidden="true">
                   <rect x="26" y="30" width="282" height="20" fill="#7C3AED" opacity="0.08" />
                   <line x1="26" y1="30" x2="308" y2="30" stroke="#7C3AED" strokeWidth="0.9" strokeDasharray="3 3" opacity="0.7" />
                   <line x1="26" y1="50" x2="308" y2="50" stroke="#7C3AED" strokeWidth="1" strokeDasharray="3 3" opacity="0.85" />
                   <line x1="26" y1="16" x2="308" y2="16" stroke="var(--profit)" strokeWidth="1" strokeDasharray="4 3" />
-                  <text x="311" y="19" fill="var(--profit)" fontSize="8" fontWeight="600">R1 ₹1,452</text>
+                  <text x="311" y="19" fill="var(--profit)" fontSize="8" fontWeight="600">R1 ₹1,452.00</text>
                   <line x1="26" y1="62" x2="308" y2="62" stroke="var(--warn)" strokeWidth="1" strokeDasharray="4 3" />
-                  <text x="311" y="65" fill="var(--warn)" fontSize="8" fontWeight="600">S1 ₹1,412</text>
+                  <text x="311" y="65" fill="var(--warn)" fontSize="8" fontWeight="600">S1 ₹1,412.00</text>
                   <line x1="26" y1="78" x2="308" y2="78" stroke="var(--loss)" strokeWidth="1.3" />
-                  <text x="311" y="81" fill="var(--loss)" fontSize="8" fontWeight="600">SL ₹1,398</text>
+                  <text x="311" y="81" fill="var(--loss)" fontSize="8" fontWeight="600">SL ₹1,398.00</text>
                   <path d="M26 52 L308 32" stroke="#F59E0B" strokeWidth="1.1" strokeDasharray="5 3" opacity="0.75" />
                   <path d="M96 34 L120 52 L168 26 L216 48 L288 18" stroke="#0D9488" strokeWidth="1.5" strokeDasharray="4 3" opacity="0.85" />
                   {[
@@ -315,7 +324,7 @@ export default function LandingPage({ authenticated, onOpenAuth, onGoWorkbench }
             <div className="feat-dir-head">
               <h3>Everything included in Meridian</h3>
               <span className="muted" style={{ fontSize: 'var(--text-xs)' }}>
-                95+ capabilities · Kite WebSocket · 7-Gate Audit · Nifty 50 5m Desk · 08:00 FX &amp; 08:15 WhatsApp Cues · 49 indicators · 62 guides (?) · 30-lesson Academy
+                100+ capabilities · Auto 09:00 Kite WS · 7-Gate Audit · 10-Strategy 5m Desk &amp; MIS Net P&amp;L · 08:20 IPO Video Scan · 08:15 WhatsApp Cues · 2-Decimal Precision
               </span>
             </div>
             <div className="feat-dir-grid">
