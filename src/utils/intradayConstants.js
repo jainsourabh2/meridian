@@ -72,6 +72,8 @@ export function computeIntradayTradeCosts(row, { capitalPerTrade = DEFAULT_INTRA
   const s = INTRADAY_CHARGES_SCHEDULE;
   const buyBrok = Math.min(buyValue * s.brokeragePct, s.brokerageMaxPerOrder);
   const sellBrok = Math.min(sellValue * s.brokeragePct, s.brokerageMaxPerOrder);
+  const buyBrokerage = round2ZeroSafe(buyBrok);
+  const sellBrokerage = round2ZeroSafe(sellBrok);
   const brokerage = round2ZeroSafe(buyBrok + sellBrok);
   const stt = round2ZeroSafe(sellValue * s.sttSellPct);
   const exchangeTxn = round2ZeroSafe(turnover * s.exchangeTxnPct);
@@ -105,6 +107,8 @@ export function computeIntradayTradeCosts(row, { capitalPerTrade = DEFAULT_INTRA
     buyValue: round2ZeroSafe(buyValue),
     sellValue: round2ZeroSafe(sellValue),
     turnover: round2ZeroSafe(turnover),
+    buyBrokerage,
+    sellBrokerage,
     brokerage,
     stt,
     exchangeTxn,
@@ -128,6 +132,13 @@ export function computeTradeBookNetSummary(items, { capitalPerTrade = DEFAULT_IN
   const list = Array.isArray(items) ? items : [];
   let pricedCount = 0;
   let totalCapital = 0;
+  let totalTurnover = 0;
+  let totalBrokerage = 0;
+  let totalStt = 0;
+  let totalExchangeTxn = 0;
+  let totalSebi = 0;
+  let totalGst = 0;
+  let totalStampDuty = 0;
   let totalGrossPnlInr = 0;
   let totalChargesInr = 0;
   let totalNetPnlInr = 0;
@@ -142,6 +153,13 @@ export function computeTradeBookNetSummary(items, { capitalPerTrade = DEFAULT_IN
     if (!c) continue;
     pricedCount += 1;
     totalCapital += c.entryValue;
+    totalTurnover += c.turnover;
+    totalBrokerage += c.brokerage;
+    totalStt += c.stt;
+    totalExchangeTxn += c.exchangeTxn;
+    totalSebi += c.sebi;
+    totalGst += c.gst;
+    totalStampDuty += c.stampDuty;
     totalGrossPnlInr += c.grossPnlInr;
     totalChargesInr += c.totalCharges;
     totalNetPnlInr += c.netPnlInr;
@@ -158,6 +176,13 @@ export function computeTradeBookNetSummary(items, { capitalPerTrade = DEFAULT_IN
   return {
     pricedCount,
     totalCapital: round2ZeroSafe(totalCapital),
+    totalTurnover: round2ZeroSafe(totalTurnover),
+    totalBrokerage: round2ZeroSafe(totalBrokerage),
+    totalStt: round2ZeroSafe(totalStt),
+    totalExchangeTxn: round2ZeroSafe(totalExchangeTxn),
+    totalSebi: round2ZeroSafe(totalSebi),
+    totalGst: round2ZeroSafe(totalGst),
+    totalStampDuty: round2ZeroSafe(totalStampDuty),
     totalGrossPnlInr: round2ZeroSafe(totalGrossPnlInr),
     totalChargesInr: round2ZeroSafe(totalChargesInr),
     totalNetPnlInr: round2ZeroSafe(totalNetPnlInr),

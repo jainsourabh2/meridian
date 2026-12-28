@@ -4993,6 +4993,10 @@ describe('Consolidated Security Audit frontend regressions (M5, M6, M9, L1)', ()
     assert.equal(sum.totalGrossPnlInr, 1050);
     assert.equal(sum.totalChargesInr, Number((buyCost.totalCharges + sellCost.totalCharges).toFixed(2)));
     assert.equal(sum.totalNetPnlInr, Number((buyCost.netPnlInr + sellCost.netPnlInr).toFixed(2)));
+    assert.equal(sum.totalBrokerage, Number((buyCost.brokerage + sellCost.brokerage).toFixed(2)));
+    assert.equal(sum.totalStt, Number((buyCost.stt + sellCost.stt).toFixed(2)));
+    assert.equal(sum.totalGst, Number((buyCost.gst + sellCost.gst).toFixed(2)));
+    assert.equal(sum.totalStampDuty, Number((buyCost.stampDuty + sellCost.stampDuty).toFixed(2)));
     assert.equal(sum.netWinRatePct, 50);
   });
 });

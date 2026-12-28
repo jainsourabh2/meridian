@@ -1,4 +1,5 @@
-import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeftRight,
   CheckCircle2,
@@ -79,7 +80,41 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
   const [capitalPerTrade, setCapitalPerTrade] = useState(loadSavedTradeCapital);
   const [confirmClear, setConfirmClear] = useState(false);
   const [tickDirById, setTickDirById] = useState(() => ({}));
+  const [chargeTip, setChargeTip] = useState(null); // { kind: 'row' | 'summary', rowId?, left, top, placeBelow, width }
+  const chargeTipId = useId();
   const prevPxByIdRef = useRef(new Map());
+
+  const showChargeTip = useCallback((el, meta) => {
+    if (!el || typeof window === 'undefined') return;
+    const rect = el.getBoundingClientRect();
+    const width = Math.min(316, Math.max(230, window.innerWidth - 20));
+    let left = rect.left + rect.width / 2 - width / 2;
+    left = Math.max(10, Math.min(window.innerWidth - width - 10, left));
+    const placeBelow = rect.top < 275;
+    const top = placeBelow ? rect.bottom + 8 : rect.top - 8;
+    setChargeTip({ ...meta, left, top, placeBelow, width });
+  }, []);
+
+  const hideChargeTip = useCallback(() => setChargeTip(null), []);
+
+  useEffect(() => {
+    if (!chargeTip) return undefined;
+    const dismiss = () => setChargeTip(null);
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setChargeTip(null);
+      }
+    };
+    window.addEventListener('scroll', dismiss, true);
+    window.addEventListener('resize', dismiss);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('scroll', dismiss, true);
+      window.removeEventListener('resize', dismiss);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [chargeTip]);
 
   const handleCapitalChange = (nextVal) => {
     const num = Number(nextVal);
@@ -186,6 +221,53 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
     () => computeTradeBookNetSummary(filtered, { capitalPerTrade }),
     [filtered, capitalPerTrade]
   );
+  const activeChargeTipData = useMemo(() => {
+    if (!chargeTip) return null;
+    if (chargeTip.kind === 'summary') {
+      if (!netSummary.pricedCount) return null;
+      const effPct = netSummary.totalCapital > 0
+        ? (netSummary.totalChargesInr / netSummary.totalCapital) * 100
+        : 0;
+      return {
+        heading: `Session Brokerage & Tax (${netSummary.pricedCount} trades)`,
+        subline: `Turnover ${fmtInrExact(netSummary.totalTurnover)} · Zerodha NSE MIS`,
+        rows: [
+          { label: 'Brokerage (0.03% / ₹20 cap)', value: netSummary.totalBrokerage },
+          { label: 'STT (0.025% sell side)', value: netSummary.totalStt },
+          { label: 'NSE Txn + IPFT (0.00307%)', value: netSummary.totalExchangeTxn },
+          { label: 'SEBI Turnover Fee (0.0001%)', value: netSummary.totalSebi },
+          { label: 'GST (18% on brok + txn + SEBI)', value: netSummary.totalGst },
+          { label: 'Stamp Duty (0.003% buy side)', value: netSummary.totalStampDuty },
+        ],
+        totalCharges: netSummary.totalChargesInr,
+        chargesPct: effPct,
+        grossPnlInr: netSummary.totalGrossPnlInr,
+        netPnlInr: netSummary.totalNetPnlInr,
+        netPnlPct: netSummary.netPnlPctSum,
+      };
+    }
+    const row = filtered.find((r) => r.id === chargeTip.rowId);
+    if (!row) return null;
+    const cost = computeIntradayTradeCosts(row, { capitalPerTrade });
+    if (!cost) return null;
+    return {
+      heading: `${row.symbol} (${row.signal}) · Zerodha NSE MIS`,
+      subline: `${cost.qty} sh · Buy ${fmtInrExact(cost.buyValue)} · Sell ${fmtInrExact(cost.sellValue)}`,
+      rows: [
+        { label: `Brokerage (${fmtInrExact(cost.buyBrokerage)} + ${fmtInrExact(cost.sellBrokerage)})`, value: cost.brokerage },
+        { label: 'STT (0.025% sell side)', value: cost.stt },
+        { label: 'NSE Txn + IPFT (0.00307%)', value: cost.exchangeTxn },
+        { label: 'SEBI Turnover Fee (0.0001%)', value: cost.sebi },
+        { label: 'GST (18% on brok + txn + SEBI)', value: cost.gst },
+        { label: 'Stamp Duty (0.003% buy side)', value: cost.stampDuty },
+      ],
+      totalCharges: cost.totalCharges,
+      chargesPct: cost.chargesPct,
+      grossPnlInr: cost.grossPnlInr,
+      netPnlInr: cost.netPnlInr,
+      netPnlPct: cost.netPnlPct,
+    };
+  }, [chargeTip, filtered, capitalPerTrade, netSummary]);
   const strategyCount = strategies.length || 10;
   const strategyShortById = useMemo(() => {
     const map = new Map();
@@ -359,7 +441,16 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
         </div>
         <div
           className="intraday-tb-kpi intraday-tb-kpi-charges"
-          title="Zerodha NSE Equity Intraday (MIS): Brokerage (0.03% or ₹20/order) + STT (0.025% sell) + NSE Txn & IPFT (0.00307%) + SEBI (0.0001%) + GST (18%) + Stamp Duty (0.003% buy)"
+          tabIndex={netSummary.pricedCount > 0 ? 0 : undefined}
+          aria-describedby={chargeTip?.kind === 'summary' && activeChargeTipData ? chargeTipId : undefined}
+          onMouseEnter={(e) => {
+            if (netSummary.pricedCount > 0) showChargeTip(e.currentTarget, { kind: 'summary' });
+          }}
+          onMouseLeave={hideChargeTip}
+          onFocus={(e) => {
+            if (netSummary.pricedCount > 0) showChargeTip(e.currentTarget, { kind: 'summary' });
+          }}
+          onBlur={hideChargeTip}
         >
           <span>Total Brokerage &amp; Tax</span>
           <strong className="num intraday-charges-val">
@@ -579,7 +670,27 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
                         </div>
                       )}
                     </td>
-                    <td className="num intraday-charges-cell" title={cost?.breakdownText || ''}>
+                    <td
+                      className="num intraday-charges-cell"
+                      title=""
+                      tabIndex={cost ? 0 : undefined}
+                      aria-describedby={chargeTip?.kind === 'row' && chargeTip.rowId === row.id && activeChargeTipData ? chargeTipId : undefined}
+                      onMouseEnter={(e) => {
+                        if (cost) showChargeTip(e.currentTarget, { kind: 'row', rowId: row.id });
+                      }}
+                      onMouseLeave={hideChargeTip}
+                      onFocus={(e) => {
+                        if (cost) showChargeTip(e.currentTarget, { kind: 'row', rowId: row.id });
+                      }}
+                      onBlur={hideChargeTip}
+                      onClick={(e) => {
+                        if ((e.pointerType || e.nativeEvent?.pointerType) === 'touch' && cost) {
+                          e.stopPropagation();
+                          if (chargeTip?.kind === 'row' && chargeTip.rowId === row.id) hideChargeTip();
+                          else showChargeTip(e.currentTarget, { kind: 'row', rowId: row.id });
+                        }
+                      }}
+                    >
                       {cost ? (
                         <>
                           <div className="intraday-charges-val">{fmtInrExact(cost.totalCharges)}</div>
@@ -617,6 +728,44 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
           </tbody>
         </table>
       </div>
+
+      {chargeTip && activeChargeTipData && typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            id={chargeTipId}
+            role="tooltip"
+            className="intraday-charge-popover"
+            style={{
+              left: chargeTip.left,
+              top: chargeTip.top,
+              width: chargeTip.width,
+              transform: chargeTip.placeBelow ? 'translateY(0)' : 'translateY(-100%)',
+            }}
+          >
+            <div className="intraday-charge-pop-head">{activeChargeTipData.heading}</div>
+            <div className="intraday-charge-pop-sub num">{activeChargeTipData.subline}</div>
+            <div className="intraday-charge-pop-list">
+              {activeChargeTipData.rows.map((item) => (
+                <div key={item.label} className="intraday-charge-pop-row">
+                  <span>{item.label}</span>
+                  <span className="num">{fmtInrExact(item.value)}</span>
+                </div>
+              ))}
+            </div>
+            <div className="intraday-charge-pop-total">
+              <span>Total Brokerage &amp; Tax ({activeChargeTipData.chargesPct.toFixed(2)}%)</span>
+              <strong className="num intraday-charges-val">{fmtInrExact(activeChargeTipData.totalCharges)}</strong>
+            </div>
+            <div className="intraday-charge-pop-net num">
+              <span>Gross {fmtInrExact(activeChargeTipData.grossPnlInr, true)} − {fmtInrExact(activeChargeTipData.totalCharges)}</span>
+              <strong className={activeChargeTipData.netPnlInr >= 0 ? 'pos' : 'neg'}>
+                Final {fmtInrExact(activeChargeTipData.netPnlInr, true)}
+                {activeChargeTipData.netPnlPct != null ? ` (${fmtSignedPct(activeChargeTipData.netPnlPct)})` : ''}
+              </strong>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 });
