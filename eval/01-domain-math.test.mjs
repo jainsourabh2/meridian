@@ -3261,14 +3261,19 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
       'Gap-Up >1.5% above Daily EMA5 must be skipped by anti-knife trend guard'
     );
 
-    // g) 15m ORB Failure Trap (ORB_RUNNER_RP) is promoted into both alpha_consensus (7-pillar) and trend_sniper (6-pillar)
-    const { ORB_RUNNER_RP, RISK_PROFILES } = await import('../src/data/intradayStrategyCatalog.js');
+    // g) 15m ORB Failure Trap (ORB_RUNNER_RP) & PDH/PDL Failure Trap (GAP_RUNNER_RP) are both promoted into
+    //    alpha_consensus (9-pillar) and trend_sniper (8-pillar), and GAP_RUNNER_RP breakeven lock works causally.
+    const { GAP_RUNNER_RP, MACD_SL_RP, ORB_RUNNER_RP, RISK_PROFILES, VWAP_TRAIL_RP } = await import('../src/data/intradayStrategyCatalog.js');
     assert.equal(RISK_PROFILES.orb_15m, ORB_RUNNER_RP);
+    assert.equal(RISK_PROFILES.vwap_ema, VWAP_TRAIL_RP);
+    assert.equal(RISK_PROFILES.ema_macd_cross, MACD_SL_RP);
+    assert.ok(GAP_RUNNER_RP.beActPct > 0 && GAP_RUNNER_RP.beActPct <= 1.2);
+
+    // Pure ORB Bear Trap fixture (Day 1 low = 990, strictly below Day 2 ORB Low = 998 so PDL Trap does not overlap)
     const orbTrapBars = [];
     for (let b = 0; b < 25; b += 1) {
-      orbTrapBars.push({ ts: d1t + b * 300, o: 1000, h: 1001.2, l: 998.8, c: 1000, v: 50000 });
+      orbTrapBars.push({ ts: d1t + b * 300, o: 1000, h: 1004, l: b === 10 ? 990 : 998.8, c: 1000, v: 50000 });
     }
-    // Day 2 15m ORB [998, 1004] (bars 0..2), bar 3 breaks below ORB Low (997), bar 4 bull-reclaims back > 998 (1000.8)
     orbTrapBars.push({ ts: d2t + 0 * 300, o: 1001, h: 1004, l: 999, c: 1002, v: 60000 });
     orbTrapBars.push({ ts: d2t + 1 * 300, o: 1002, h: 1003, l: 998, c: 999, v: 60000 });
     orbTrapBars.push({ ts: d2t + 2 * 300, o: 999, h: 1001, l: 998, c: 998.5, v: 60000 });
@@ -3280,6 +3285,31 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
     assert.equal(orbAlphaEv.signals.length, 1, 'alpha_consensus must capture promoted 15m ORB Bear Trap');
     assert.match(orbSniperEv.signals[0].reason, /ORB Bear Trap/i);
     assert.match(orbAlphaEv.signals[0].reason, /ORB Bear Trap/i);
+
+    // PDH/PDL Bear Trap fixture (Day 1 low = 998.8, bar 3 closes below PDL 998.8, bar 4 reclaims > 998.8)
+    const pdlTrapBars = [];
+    for (let b = 0; b < 25; b += 1) {
+      pdlTrapBars.push({ ts: d1t + b * 300, o: 1000, h: 1001.2, l: 998.8, c: 1000, v: 50000 });
+    }
+    pdlTrapBars.push({ ts: d2t + 0 * 300, o: 1001, h: 1004, l: 999, c: 1002, v: 60000 });
+    pdlTrapBars.push({ ts: d2t + 1 * 300, o: 1002, h: 1003, l: 998, c: 999, v: 60000 });
+    pdlTrapBars.push({ ts: d2t + 2 * 300, o: 999, h: 1001, l: 998, c: 998.5, v: 60000 });
+    pdlTrapBars.push({ ts: d2t + 3 * 300, o: 998.5, h: 999.0, l: 995.5, c: 996.2, v: 70000 });
+    pdlTrapBars.push({ ts: d2t + 4 * 300, o: 996.4, h: 1001.0, l: 996.2, c: 1000.6, v: 120000 });
+    const pdlSniperEv = evaluateIntradayStrategy(pdlTrapBars, 'trend_sniper');
+    assert.equal(pdlSniperEv.signals.length, 1, 'trend_sniper must capture promoted PDL Bear Trap');
+    assert.match(pdlSniperEv.signals[0].reason, /PDL Bear Trap/i);
+
+    // Causal breakeven-plus-charges lock on GAP_RUNNER_RP:
+    // SELL @ 1010.2 moves +1.1% in favor (low 998 -> arms BE lock @ 1009.19 on bar 4 close), then bar 5 reverses above 1010 -> exits TRAIL with positive profit!
+    const gapBeLockFixture = gapSameBarFixture.slice(0, -1).concat([
+      { ts: gd2 + 4 * 300, o: 1009.5, h: 1009.8, l: 998.0, c: 999.5, v: 80000 }, // +1.2% MFE (>0.95% beActPct, <2.0% target) -> arms BE lock
+      { ts: gd2 + 5 * 300, o: 1001.0, h: 1012.0, l: 1000.5, c: 1011.5, v: 80000 }, // reverses back to entry -> stopped at breakeven+charges!
+    ]);
+    const gapBeEv = evaluateIntradayStrategy(gapBeLockFixture, 'gap_fill_reversion');
+    assert.equal(gapBeEv.signals.length, 1);
+    assert.equal(gapBeEv.signals[0].status, 'TRAIL', 'Breakeven-plus-charges lock must exit as TRAIL when favorable +1.1% winner retraces to entry');
+    assert.ok(gapBeEv.signals[0].pnlPct > 0, 'Breakeven-plus-charges exit must preserve small positive net margin');
   });
 });
 

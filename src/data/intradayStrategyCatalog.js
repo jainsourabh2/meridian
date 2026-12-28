@@ -8,12 +8,12 @@ export const INTRADAY_STRATEGIES = [
     id: 'alpha_consensus',
     name: 'Institutional Alpha Consensus',
     shortName: 'Alpha Consensus',
-    category: '7-Pillar Alpha',
+    category: '9-Pillar Alpha',
     badge: 'Top Net Return',
     overlays: ['vwap', 'ema9', 'ema200', 'supertrend', 'cpr', 'orb', 'pdc'],
-    summary: 'Walk-forward & MIS-charge optimized 7-pillar flagship selecting the highest-edge setup per stock/day across Gap-Fill, 15m ORB Failure Trap, Tight CPR, Fresh TTM Squeeze, 15m-HTF SuperTrend, VWAP Reclaim, and MACD with volatility cost-clearance & per-pillar runner exits.',
-    buyRule: '1/day A+ (ATR >= 0.16%): Breadth-aligned Gap-Down reclaim (09:20–10:15, near Daily EMA5), OR 15m ORB Bear Trap, OR Tight CPR breakout (09:45–13:00), OR Fresh TTM Squeeze (ADX <= 25), OR AM SuperTrend flip, OR VWAP Reclaim (> Daily EMA5), OR AM MACD cross.',
-    sellRule: '1/day A+ (ATR >= 0.16%): Breadth-aligned Gap-Up VWAP fade (09:20–10:15, near Daily EMA5), OR 15m ORB Bull Trap, OR Tight CPR breakdown (09:45–13:00), OR Fresh TTM Squeeze (ADX <= 25), OR AM SuperTrend flip, OR VWAP Rejection (< Daily EMA5), OR AM MACD cross.',
+    summary: 'Walk-forward & MIS-charge optimized 9-pillar flagship selecting the highest-edge setup per stock/day across Gap-Fill, PDH/PDL Failure Trap, 15m ORB Trap, Tight CPR, Fresh TTM Squeeze, AM SuperTrend, VWAP Reclaim, AM MACD, and Neutral-Range BB Reversion with breakeven-protected runner exits.',
+    buyRule: '1/day A+ (ATR >= 0.16%): Breadth-aligned Gap-Down reclaim (09:20–10:15), OR PDL Bear Trap reclaim (09:30–13:00), OR 15m ORB Bear Trap, OR Tight CPR breakout, OR Fresh TTM Squeeze, OR AM SuperTrend flip, OR VWAP Reclaim, OR AM MACD cross, OR Range BB bounce.',
+    sellRule: '1/day A+ (ATR >= 0.16%): Breadth-aligned Gap-Up VWAP fade (09:20–10:15), OR PDH Bull Trap rejection (09:30–13:00), OR 15m ORB Bull Trap, OR Tight CPR breakdown, OR Fresh TTM Squeeze, OR AM SuperTrend flip, OR VWAP Rejection, OR AM MACD cross, OR Range BB fade.',
   },
   {
     id: 'trend_sniper',
@@ -22,9 +22,9 @@ export const INTRADAY_STRATEGIES = [
     category: 'Low-DD Alpha',
     badge: 'Low-DD Net+',
     overlays: ['vwap', 'ema9', 'ema200', 'supertrend', 'cpr', 'orb', 'bb'],
-    summary: 'Low-drawdown 6-pillar intraday trend & trap composite (zero overnight gap-shock exposure) combining 15m ORB Failure Trap, Narrow CPR Breakout, Fresh TTM Squeeze, AM 15m-HTF SuperTrend, VWAP Reclaim, and AM MACD — all RVOL, breadth, Daily EMA5 & volatility cost-clearance filtered.',
-    buyRule: '09:30–14:15 IST (1/day, ATR >= 0.16%): 15m ORB Bear Trap, Tight CPR breakout, Fresh TTM Squeeze expansion, AM 15m-HTF SuperTrend bull flip, VWAP Reclaim (> Daily EMA5), or AM MACD cross — breadth, RVOL & ADR filtered.',
-    sellRule: '09:30–14:15 IST (1/day, ATR >= 0.16%): 15m ORB Bull Trap, Tight CPR breakdown, Fresh TTM Squeeze breakdown, AM 15m-HTF SuperTrend bear flip, VWAP Rejection (< Daily EMA5), or AM MACD cross — breadth, RVOL & ADR filtered.',
+    summary: 'Low-drawdown 8-pillar intraday trend, trap & range composite (zero overnight gap-fade exposure) combining PDH/PDL Failure Trap, 15m ORB Trap, Narrow CPR Breakout, Fresh TTM Squeeze, AM SuperTrend, VWAP Reclaim, AM MACD, and Neutral-Range BB Reversion.',
+    buyRule: '09:30–14:20 IST (1/day, ATR >= 0.16%): PDL Bear Trap, 15m ORB Bear Trap, Tight CPR breakout, Fresh TTM Squeeze, AM SuperTrend bull flip, VWAP Reclaim (> Daily EMA5), AM MACD cross, or Neutral-Range BB bounce.',
+    sellRule: '09:30–14:20 IST (1/day, ATR >= 0.16%): PDH Bull Trap, 15m ORB Bull Trap, Tight CPR breakdown, Fresh TTM Squeeze, AM SuperTrend bear flip, VWAP Rejection (< Daily EMA5), AM MACD cross, or Neutral-Range BB fade.',
   },
   {
     id: 'gap_fill_reversion',
@@ -33,9 +33,9 @@ export const INTRADAY_STRATEGIES = [
     category: 'Gap Reversion',
     badge: 'High Edge',
     overlays: ['pdc', 'vwap'],
-    summary: 'Breadth & trend-protected opening imbalance fade (09:20–10:15 IST) capturing 0.35%–2.8% overnight gaps with Daily EMA5 anti-knife guard (±1.5%), majority breadth alignment (>=50%/<=50%), ATR >= 0.16% cost floor, mega-index-gap protection (|Nifty gap| <= 1.25%), and runner exits.',
-    buyRule: '09:20–10:15 IST (ATR >= 0.16%): Gap-Down (-0.35% to -2.8% vs PDC, |Nifty gap| <= 1.25%) reclaiming VWAP or bullish bar below PDC, within 1.5% of Daily EMA5, breadth >= 50%, Nifty 15m mom >= -0.10%; 1/day runner exit.',
-    sellRule: '09:20–10:15 IST (ATR >= 0.16%): Gap-Up (+0.35% to +2.8% vs PDC, |Nifty gap| <= 1.25%) rejected < VWAP with bearish bar above PDC, within 1.5% of Daily EMA5, breadth <= 50%, Nifty 15m mom <= +0.10%; 1/day runner exit.',
+    summary: 'Breadth & trend-protected opening imbalance fade (09:20–10:15 IST) capturing 0.35%–2.8% overnight gaps with Daily EMA5 anti-knife guard (±1.5%), majority breadth alignment (>=50%/<=50%), ATR >= 0.16% cost floor, mega-index-gap protection, and breakeven-locked (+0.95% → +0.10%) 2.0% runner exits.',
+    buyRule: '09:20–10:15 IST (ATR >= 0.16%): Gap-Down (-0.35% to -2.8% vs PDC, |Nifty gap| <= 1.25%) reclaiming VWAP or bullish bar below PDC, within 1.5% of Daily EMA5, breadth >= 50%, Nifty 15m mom >= -0.10%; breakeven-protected runner exit.',
+    sellRule: '09:20–10:15 IST (ATR >= 0.16%): Gap-Up (+0.35% to +2.8% vs PDC, |Nifty gap| <= 1.25%) rejected < VWAP with bearish bar above PDC, within 1.5% of Daily EMA5, breadth <= 50%, Nifty 15m mom <= +0.10%; breakeven-protected runner exit.',
   },
   {
     id: 'ttm_squeeze_break',
@@ -126,10 +126,12 @@ export function resolveIntradayStrategy(id) {
   return (typeof id === 'string' && STRATEGY_MAP.get(id)) || STRATEGY_MAP.get(DEFAULT_INTRADAY_STRATEGY_ID) || INTRADAY_STRATEGIES[0];
 }
 
-export const GAP_RUNNER_RP = { maxPerDay: 1, allowReversal: false, slAtr: 4.8, minSlPct: 0.90, tgtAtr: 14.0, minTgtPct: 2.60, trailActAtr: null, trailDistAtr: null };
+export const GAP_RUNNER_RP = { maxPerDay: 1, allowReversal: false, slAtr: 4.8, minSlPct: 0.90, tgtAtr: 10.0, minTgtPct: 2.00, beActPct: 0.95, trailActAtr: null, trailDistAtr: null };
 export const ORB_RUNNER_RP = { maxPerDay: 1, allowReversal: false, slAtr: 4.2, minSlPct: 0.80, tgtAtr: 8.5, minTgtPct: 1.60, trailActAtr: 3.5, trailDistAtr: 1.8 };
 export const TREND_RUNNER_RP = { maxPerDay: 1, allowReversal: false, slAtr: 4.8, minSlPct: 0.85, tgtAtr: 12.5, minTgtPct: 2.20, trailActAtr: 5.5, trailDistAtr: 2.8 };
 export const CLEAN_RUNNER_RP = { maxPerDay: 1, allowReversal: false, slAtr: 4.5, minSlPct: 0.80, tgtAtr: 10.0, minTgtPct: 1.80, trailActAtr: 4.4, trailDistAtr: 2.4 };
+export const VWAP_TRAIL_RP = { maxPerDay: 1, allowReversal: false, slAtr: 4.5, minSlPct: 0.80, tgtAtr: 10.0, minTgtPct: 1.80, trailActAtr: 3.2, trailDistAtr: 1.8, trailActMinPct: 0.45, trailDistMinPct: 0.25 };
+export const MACD_SL_RP = { maxPerDay: 1, allowReversal: false, slAtr: 3.6, minSlPct: 0.68, tgtAtr: 10.0, minTgtPct: 1.80, trailActAtr: 4.4, trailDistAtr: 2.4 };
 export const RANGE_REV_RP = { maxPerDay: 1, allowReversal: false, slAtr: 4.5, minSlPct: 0.85, tgtAtr: 7.5, minTgtPct: 1.30, trailActAtr: 4.0, trailDistAtr: 2.2 };
 
 export const RISK_PROFILES = {
@@ -138,9 +140,9 @@ export const RISK_PROFILES = {
   gap_fill_reversion: GAP_RUNNER_RP,
   ttm_squeeze_break: CLEAN_RUNNER_RP,
   supertrend_rsi: TREND_RUNNER_RP,
-  vwap_ema: CLEAN_RUNNER_RP,
+  vwap_ema: VWAP_TRAIL_RP,
   opening_drive_30m: TREND_RUNNER_RP,
   orb_15m: ORB_RUNNER_RP,
-  ema_macd_cross: CLEAN_RUNNER_RP,
+  ema_macd_cross: MACD_SL_RP,
   bb_rsi_reversion: RANGE_REV_RP,
 };
