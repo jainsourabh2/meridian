@@ -137,7 +137,7 @@ export default function ProfileTab({
           <div className="prof-hero">
             <div className="prof-identity">
               {safeHttpsUrl(user?.picture) ? (
-                <img src={safeHttpsUrl(user.picture)} alt="" className="prof-avatar" referrerPolicy="no-referrer" />
+                <img src={safeHttpsUrl(user.picture)} alt="" className="prof-avatar" loading="lazy" decoding="async" referrerPolicy="no-referrer" />
               ) : (
                 <span className="prof-avatar-fallback">{initials}</span>
               )}

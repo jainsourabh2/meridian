@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import '../styles/features-global-cues.css';
 import { ArrowRight, Clock, Globe } from 'lucide-react';
 import { apiGet } from '../utils/api';
 import { optNum } from '../utils/safePrimitives';
@@ -15,16 +16,20 @@ const KEY_STRIP_SYMS = [
   ['^VIX', 'VIX'],
 ];
 
-export default function GlobalCuesStrip({ onGoTab }) {
-  const [data, setData] = useState(null);
+export default function GlobalCuesStrip({ initialData = null, onGoTab }) {
+  const [data, setData] = useState(() => (initialData?.ok && initialData.verdict ? initialData : null));
 
   useEffect(() => {
+    if (initialData?.ok && initialData.verdict) {
+      setData(initialData);
+      return undefined;
+    }
     let alive = true;
     apiGet('/api/market/global-cues').then((r) => {
       if (alive && r?.ok && r.verdict) setData(r);
     }).catch(() => {});
     return () => { alive = false; };
-  }, []);
+  }, [initialData]);
 
   if (!data) return null;
 

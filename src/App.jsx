@@ -7,7 +7,7 @@ import TabRouter from './components/TabRouter';
 import WorkspaceOverlays from './components/WorkspaceOverlays';
 import { PreWorkbenchView, SharedRouteView, UnauthenticatedView } from './components/AuthGateView';
 import { safePositiveFx } from './utils/safePrimitives';
-import { prefetchTab } from './utils/tabPreloader';
+import { prefetchTab, scheduleIdlePrefetch } from './utils/tabPreloader';
 import { useAuthLifecycle, useOnboardingAutoOpen } from './hooks/useAuthLifecycle';
 import { useDerivedPortfolioScope, usePortfolioPreferences } from './hooks/usePortfolioView';
 import { useThemeAndSettings } from './hooks/useThemeAndSettings';
@@ -161,6 +161,8 @@ function WorkspaceApp() {
     losers,
     corporateActions,
     iposData,
+    globalCues,
+    setGlobalCues,
     patternsMap,
     triggeredAlertsCount,
     setTriggeredAlertsCount,
@@ -189,8 +191,11 @@ function WorkspaceApp() {
     prevBrokerStatuses,
     showZerodhaModal,
     showToast,
+    deferLoad: forceLanding,
     sessionEpochRef,
   });
+
+  const workbenchAuthenticated = Boolean(auth.authenticated && !forceLanding);
 
   const {
     kiteSessionActive,
@@ -199,7 +204,7 @@ function WorkspaceApp() {
     streamStatus: liveStreamStatus,
     liveTicks,
     refreshKiteStatus,
-  } = useKiteStream({ authenticated: auth.authenticated, marketStatus, sessionEpochRef, onToast: showToast });
+  } = useKiteStream({ authenticated: workbenchAuthenticated, marketStatus, sessionEpochRef, onToast: showToast });
 
   const {
     livePortfolio,
@@ -361,7 +366,7 @@ function WorkspaceApp() {
     handleRefreshFx,
     handleRefreshIndicators,
   } = useIndicatorAndFxRefresh({
-    authenticated: auth.authenticated,
+    authenticated: workbenchAuthenticated,
     sessionEpochRef,
     loadWorkspaceData,
     showToast,
@@ -438,6 +443,11 @@ function WorkspaceApp() {
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
+  }, [workbenchActive]);
+
+  useEffect(() => {
+    if (!workbenchActive) return undefined;
+    return scheduleIdlePrefetch();
   }, [workbenchActive]);
 
   const handleCompleteOnboarding = useCallback(
@@ -771,6 +781,8 @@ function WorkspaceApp() {
           iposData={iposData}
           iposRefreshing={iposRefreshing}
           handleRefreshIpos={handleRefreshIpos}
+          globalCues={globalCues}
+          onGlobalCuesUpdated={setGlobalCues}
           isAdmin={auth.isAdmin}
           user={user}
           brokers={brokers}

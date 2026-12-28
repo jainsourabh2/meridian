@@ -88,6 +88,10 @@ export function invalidateIntradayCache() {
   intradayEvalCache = createEmptyEvalCache();
 }
 
+export function warmIntradayEvaluationCache() {
+  return getCachedIntradayEvaluation(new Date());
+}
+
 onIntradayWsFlush(() => {
   invalidateIntradayCache();
 });

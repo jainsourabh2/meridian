@@ -5,6 +5,7 @@ import { computeMarketSplit, resolveFxRate } from '../config.mjs';
 import { checkRateLimit, readBody, sanitizeSym } from '../security.mjs';
 import { decryptBackup, encryptBackup } from '../utils/backupCrypto.mjs';
 import { handleCrud, isNonEmptyInput, isPlainObject, parseOptionalIsoDate, parseOptionalMarket, parseRouteMarketSym, sendJson, validateOptionalEnum, validateOptionalNum } from '../utils/http.mjs';
+import { sendVersionedJson } from '../utils/responseCache.mjs';
 import { VALID_SCREENER_UNIVERSES } from '../utils/customScreener.mjs';
 import { computeRiskAndBackcast, evaluateTrailingStops, evaluateUserAlerts } from '../utils/riskEngine.mjs';
 import { computeStockFundOverlap } from '../utils/overlapXray.mjs';
@@ -22,6 +23,7 @@ const VALID_CONVICTIONS = new Set(['high', 'med', 'low']);
 const CRUD_RESOURCES = [
   {
     path: '/api/analytics/alerts', key: 'alerts', rateKey: 'al', rateLimit: 40,
+    etagVersion: store.getDbVersionToken,
     list: store.listAlerts, remove: store.deleteAlert,
     parse: (b) => {
       const sym = sanitizeSym(b.sym);
@@ -51,6 +53,7 @@ const CRUD_RESOURCES = [
   },
   {
     path: '/api/analytics/earnings', key: 'notes', rateKey: 'en', rateLimit: 40,
+    etagVersion: store.getDbVersionToken,
     list: store.listEarningsNotes, remove: store.deleteEarningsNote,
     parse: (b) => {
       const symMkt = parseRouteMarketSym(b.sym, b.market);
@@ -65,6 +68,7 @@ const CRUD_RESOURCES = [
   },
   {
     path: '/api/analytics/assets', key: 'assets', rateKey: 'as', rateLimit: 40,
+    etagVersion: store.getDbVersionToken,
     list: store.listOtherAssets, remove: store.deleteOtherAsset,
     parse: (b) => {
       if (typeof b.name !== 'string' || !b.name.trim()) return { error: 'Asset name required' };
@@ -98,6 +102,7 @@ const CRUD_RESOURCES = [
   },
   {
     path: '/api/analytics/tax-lots', key: 'lots', rateKey: 'tl', rateLimit: 60,
+    etagVersion: store.getDbVersionToken,
     list: store.listTaxLots, remove: store.deleteTaxLot,
     parse: (b) => {
       const symMkt = parseRouteMarketSym(b.sym, b.market, { invalidSymError: 'Valid symbol and quantity between 0.000001 and 1e9 required' });
@@ -210,7 +215,10 @@ export async function handleAnalyticsRoutes(req, res, url, { sub }) {
   if (req.method === 'GET' && p === '/api/analytics/snapshots') {
     const daysRaw = optNum(url.searchParams.get('days'));
     const days = daysRaw != null && daysRaw > 0 ? Math.min(3650, Math.floor(daysRaw)) : 365;
-    return sendJson(res, { ok: true, snapshots: store.getPortfolioSnapshots(sub, days) });
+    return sendVersionedJson(req, res, {
+      cacheKey: `snapshots|${sub}|${days}`,
+      compute: () => ({ ok: true, snapshots: store.getPortfolioSnapshots(sub, days) }),
+    });
   }
   if (req.method === 'POST' && p === '/api/analytics/snapshots') {
     if (!checkRateLimit(`snap:${sub}`, 20)) return sendJson(res, { ok: false, error: 'Rate limit exceeded' }, 429);
@@ -252,7 +260,10 @@ export async function handleAnalyticsRoutes(req, res, url, { sub }) {
   }
   if (req.method === 'GET' && p === '/api/analytics/risk') {
     if (!checkRateLimit(`risk:${sub}`, 15)) return sendJson(res, { ok: false, error: 'Rate limit exceeded' }, 429);
-    return sendJson(res, { ok: true, ...computeRiskAndBackcast(sub), snapshots: store.getPortfolioSnapshots(sub, 1825) });
+    return sendVersionedJson(req, res, {
+      cacheKey: `risk|${sub}`,
+      compute: () => ({ ok: true, ...computeRiskAndBackcast(sub), snapshots: store.getPortfolioSnapshots(sub, 1825) }),
+    });
   }
 
   // --- Alert Actions ---
@@ -287,7 +298,10 @@ export async function handleAnalyticsRoutes(req, res, url, { sub }) {
     const invalidMkt = Boolean(rawMktParam && !mktParam);
     if (req.method === 'GET') {
       if (invalidSym || invalidMkt) return sendJson(res, { ok: true, entries: [] });
-      return sendJson(res, { ok: true, entries: store.listJournal(sub, symParam, 300, mktParam) });
+      return sendVersionedJson(req, res, {
+        cacheKey: `journal|${sub}|${symParam}|${mktParam}`,
+        compute: () => ({ ok: true, entries: store.listJournal(sub, symParam, 300, mktParam) }),
+      });
     }
     if (req.method === 'POST') {
       if (!checkRateLimit(`jn:${sub}`, 40)) return sendJson(res, { ok: false, error: 'Rate limit exceeded' }, 429);
@@ -323,7 +337,13 @@ export async function handleAnalyticsRoutes(req, res, url, { sub }) {
     const rawKindQ = String(url.searchParams.get('kind') || '').trim();
     const kindParam = normKind(rawKindQ);
     const invalidKindQ = Boolean(rawKindQ && !kindParam);
-    if (req.method === 'GET') return sendJson(res, { ok: true, views: invalidKindQ ? [] : store.listSavedViews(sub, kindParam) });
+    if (req.method === 'GET') {
+      if (invalidKindQ) return sendJson(res, { ok: true, views: [] });
+      return sendVersionedJson(req, res, {
+        cacheKey: `savedviews|${sub}|${kindParam}`,
+        compute: () => ({ ok: true, views: store.listSavedViews(sub, kindParam) }),
+      });
+    }
     if (req.method === 'POST') {
       if (!checkRateLimit(`sv:${sub}`, 40)) return sendJson(res, { ok: false, error: 'Rate limit exceeded' }, 429);
       const body = await readBody(req, 32 * 1024).catch(() => null);
@@ -382,7 +402,10 @@ export async function handleAnalyticsRoutes(req, res, url, { sub }) {
 
   // --- Rebalance Targets ---
   if (req.method === 'GET' && p === '/api/analytics/targets') {
-    return sendJson(res, { ok: true, targets: store.getRebalanceTargets(sub) });
+    return sendVersionedJson(req, res, {
+      cacheKey: `targets|${sub}`,
+      compute: () => ({ ok: true, targets: store.getRebalanceTargets(sub) }),
+    });
   }
   if (req.method === 'PUT' && p === '/api/analytics/targets') {
     if (!checkRateLimit(`tg:${sub}`, 30)) return sendJson(res, { ok: false, error: 'Rate limit exceeded' }, 429);
@@ -434,7 +457,10 @@ export async function handleAnalyticsRoutes(req, res, url, { sub }) {
   if (p === '/api/analytics/trailing-stops') {
     if (req.method === 'GET') {
       if (!checkRateLimit(`tsget:${sub}`, 60)) return sendJson(res, { ok: false, error: 'Rate limit exceeded' }, 429);
-      return sendJson(res, { ok: true, ...evaluateTrailingStops(sub) });
+      return sendVersionedJson(req, res, {
+        cacheKey: `trailing|${sub}`,
+        compute: () => ({ ok: true, ...evaluateTrailingStops(sub) }),
+      });
     }
     if (req.method === 'POST') {
       if (!checkRateLimit(`ts:${sub}`, 40)) return sendJson(res, { ok: false, error: 'Rate limit exceeded' }, 429);
@@ -522,7 +548,10 @@ export async function handleAnalyticsRoutes(req, res, url, { sub }) {
   // --- Stock + ETF / Mutual Fund Overlap X-Ray ---
   if (req.method === 'GET' && p === '/api/analytics/overlap') {
     if (!checkRateLimit(`ovl:${sub}`, 30)) return sendJson(res, { ok: false, error: 'Rate limit exceeded' }, 429);
-    return sendJson(res, { ok: true, ...computeStockFundOverlap(sub) });
+    return sendVersionedJson(req, res, {
+      cacheKey: `overlap|${sub}`,
+      compute: () => ({ ok: true, ...computeStockFundOverlap(sub) }),
+    });
   }
 
   // --- Encrypted Backup & Restore (AES-256-GCM) ---

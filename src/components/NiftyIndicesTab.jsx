@@ -3,7 +3,7 @@ import { BarChart3, Loader2, RefreshCw } from 'lucide-react';
 import NiftyBenchmarkStrip from './NiftyBenchmarkStrip';
 import NiftyIndiaControls from './NiftyIndiaControls';
 import NiftyIndiaTable from './NiftyIndiaTable';
-import { applyScoringProfileToStocks, cmpNullableMetric } from '../utils/scoringProfiles';
+import { applyScoringProfileToStocks, cmpNullableMetric, resolveScoringProfile } from '../utils/scoringProfiles';
 import { getVisibleIndicators } from '../utils/indicatorCatalog';
 import { apiGet, apiPost } from '../utils/api';
 import { fmtDateTime, parseMetricNum } from '../utils/format';
@@ -47,6 +47,7 @@ export default function NiftyIndicesTab({
   const [activeIndex, setActiveIndex] = useState('NIFTY50');
   const [viewMode, setViewMode] = useState('overview'); // 'overview' | 'fundamentals' | 'technicals'
   const [data, setData] = useState(null);
+  const [dataMeta, setDataMeta] = useState({ index: '', full: false, epoch: -1 });
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [refreshingLocal, setRefreshingLocal] = useState(false);
@@ -66,15 +67,29 @@ export default function NiftyIndicesTab({
   const activeIndexRef = useRef(activeIndex);
   activeIndexRef.current = activeIndex;
 
-  const loadIndex = useCallback(async (idx, fresh = false) => {
+  const needsFullFields = useMemo(
+    () => viewMode !== 'overview' || !resolveScoringProfile(scoringProfile).isDefault,
+    [viewMode, scoringProfile]
+  );
+  const needsFullRef = useRef(needsFullFields);
+  needsFullRef.current = needsFullFields;
+  const dataMetaRef = useRef(dataMeta);
+  dataMetaRef.current = dataMeta;
+
+  const loadIndex = useCallback(async (idx, fresh = false, forceFull = false) => {
+    const wantFull = forceFull || needsFullRef.current;
     const id = ++reqIdRef.current;
     setLoading(true);
     setLoadError('');
     try {
-      const r = await apiGet(`/api/indices?index=${encodeURIComponent(idx)}`, fresh ? { fresh: true } : undefined);
+      const qs = wantFull
+        ? `/api/indices?index=${encodeURIComponent(idx)}`
+        : `/api/indices?index=${encodeURIComponent(idx)}&fields=overview`;
+      const r = await apiGet(qs, fresh ? { fresh: true } : undefined);
       if (!mountedRef.current || reqIdRef.current !== id) return;
       if (r?.ok) {
         setData(r);
+        setDataMeta({ index: idx, full: wantFull, epoch: pricesEpoch });
         setAddedSyms((prev) => (prev.size ? new Set() : prev));
       }
       else if (!r?.aborted) {
@@ -85,7 +100,7 @@ export default function NiftyIndicesTab({
     } finally {
       if (mountedRef.current && reqIdRef.current === id) setLoading(false);
     }
-  }, [mountedRef, onToast]);
+  }, [mountedRef, onToast, pricesEpoch]);
 
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
@@ -93,9 +108,15 @@ export default function NiftyIndicesTab({
   }, [activeIndex]);
 
   useEffect(() => {
-    if (section === 'india') loadIndex(activeIndex);
+    if (section !== 'india') return () => { reqIdRef.current += 1; };
+    const cur = dataMetaRef.current;
+    // Skip refetch if we already hold full fields for the active index at this pricesEpoch
+    if (cur.index === activeIndex && cur.epoch === pricesEpoch && (cur.full || !needsFullFields)) {
+      return undefined;
+    }
+    loadIndex(activeIndex, false, needsFullFields);
     return () => { reqIdRef.current += 1; };
-  }, [section, activeIndex, pricesEpoch, loadIndex]);
+  }, [section, activeIndex, pricesEpoch, needsFullFields, loadIndex]);
 
   const handleRefreshPrices = async () => {
     if (refreshingLocal || rebuilding) return;

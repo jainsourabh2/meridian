@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import '../styles/features-learn-bot.css';
 import { ArrowRight, BookOpen, CheckCircle2, Clock, GraduationCap, Image as ImageIcon, RotateCcw, Search } from 'lucide-react';
 import { GLOSSARY_COUNT, LESSON_INDEX as LESSONS, LEVELS, TOPIC_GROUPS } from './learn/learnCatalogIndex';
 

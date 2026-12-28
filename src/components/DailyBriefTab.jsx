@@ -11,6 +11,7 @@ export default function DailyBriefTab({
   patternsMap = {},
   corporateActions,
   iposData,
+  globalCues = null,
   usCurrency = 'USD',
   fxRate = 86,
   onSelectStock,
@@ -94,7 +95,7 @@ export default function DailyBriefTab({
       </div>
 
       <div className="sheet-body" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-        <GlobalCuesStrip onGoTab={onGoTab} />
+        <GlobalCuesStrip initialData={globalCues} onGoTab={onGoTab} />
         <div className="admin-kpis num">
           <div className="admin-kpi"><span>Portfolio value</span><strong className="privacy-sensitive">{fmtLakh(summary.current)}</strong><small>Invested <span className="privacy-sensitive">{fmtLakh(summary.invested)}</span></small></div>
           <div className="admin-kpi"><span>Day change</span><strong className={`${optNum(summary.dayChg) == null ? 'muted' : optNum(summary.dayChg) >= 0 ? 'pos' : 'neg'} privacy-sensitive`}>{fmtInr(summary.dayChg, true)}</strong><small>{fmtPct(summary.dayPct, true, 2)}</small></div>

@@ -720,3 +720,14 @@ body {
     grid-column: span 2;
   }
 }
+
+/* Skip off-screen layout & paint work on long card grids (popovers portal to body so clipping never occurs) */
+.fund-card,
+.tech-card,
+.ipo-card,
+.loser-card,
+.ca-card,
+.learn-lesson-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 260px;
+}

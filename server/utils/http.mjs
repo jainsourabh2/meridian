@@ -118,7 +118,7 @@ export function trySendNotModified(req, res, seed, { cacheControl = 'private, no
   const etag = makeWeakEtag(seed);
   res.setHeader('Cache-Control', cacheControl);
   res.setHeader('ETag', etag);
-  res.setHeader('Vary', 'Accept-Encoding');
+  res.setHeader('Vary', cacheControl.startsWith('private') ? 'Accept-Encoding, Cookie' : 'Accept-Encoding');
   if (isIfNoneMatchHit(req, etag)) {
     res.statusCode = 304;
     res.end();
@@ -555,9 +555,13 @@ export function parsePythonJsonTail(stdout, reviver = undefined) {
  */
 export async function handleCrud(req, res, url, sub, spec) {
   if (url.pathname !== spec.path) return false;
-  const { key, rateKey, rateLimit = 40, maxBytes = 64 * 1024, list, create, remove, idParam = 'id', parse } = spec;
+  const { key, rateKey, rateLimit = 40, maxBytes = 64 * 1024, list, create, remove, idParam = 'id', parse, etagVersion = null } = spec;
 
   if (req.method === 'GET') {
+    if (typeof etagVersion === 'function') {
+      const ver = etagVersion();
+      if (trySendNotModified(req, res, `crud|${spec.path}|${sub}|${ver}`)) return true;
+    }
     return sendJson(res, { ok: true, [key]: list(sub) });
   }
   if (req.method === 'POST') {

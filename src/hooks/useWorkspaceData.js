@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { EMPTY_STATE } from '../utils/portfolioScope';
 import { clearApiCache, notifyUnauthorized, resetApiSession } from '../utils/api';
+import { consumeBootAuthPromise } from '../utils/bootPrefetch';
 import { clearUserBrowserStorage } from './useAuthLifecycle';
 import { useMountedRef } from './useMountedRef';
 
@@ -38,12 +39,14 @@ export function useWorkspaceData({
   prevBrokerStatuses,
   showZerodhaModal,
   showToast,
+  deferLoad = false,
   sessionEpochRef: externalSessionEpochRef = null,
 }) {
   const [portfolio, setPortfolio] = useState(null);
   const [losers, setLosers] = useState([]);
   const [corporateActions, setCorporateActions] = useState(EMPTY_FEED);
   const [iposData, setIposData] = useState(EMPTY_FEED);
+  const [globalCues, setGlobalCues] = useState(null);
   const [patternsMap, setPatternsMap] = useState({});
   const [triggeredAlertsCount, setTriggeredAlertsCount] = useState(0);
   const [pricesUpdatedAt, setPricesUpdatedAt] = useState(null);
@@ -57,6 +60,8 @@ export function useWorkspaceData({
   const loadAbortRef = useRef(null);
   const brokerAbortRef = useRef(null);
   const brokerReqRef = useRef(0);
+  const deferLoadRef = useRef(deferLoad);
+  deferLoadRef.current = deferLoad;
   const mountedRef = useMountedRef();
 
   const loadWorkspaceData = useCallback(async () => {
@@ -107,9 +112,11 @@ export function useWorkspaceData({
       fetchCheck('/api/prices/status').then((r) => (r.ok ? r.json() : null)).catch(() => null),
       fetchCheck('/api/patterns').then((r) => (r.ok ? r.json() : null)).catch(() => null),
       fetchCheck('/api/analytics/alerts').then((r) => (r.ok ? r.json() : null)).catch(() => null),
-    ]).then(([w, ca, ipos, pst, pats, alRes]) => {
+      fetchCheck('/api/market/global-cues').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    ]).then(([w, ca, ipos, pst, pats, alRes, gcRes]) => {
       if (isStale()) return;
       if (pats && typeof pats === 'object') setPatternsMap(pats);
+      if (gcRes?.ok && gcRes.verdict) setGlobalCues(gcRes);
       if (alRes?.ok && Array.isArray(alRes.alerts)) {
         setTriggeredAlertsCount(alRes.alerts.filter((a) => a.active && a.triggeredAt).length);
       }
@@ -149,9 +156,10 @@ export function useWorkspaceData({
     setError(null);
     setAuth((prev) => (prev.loading ? prev : { ...prev, loading: true }));
     try {
-      const r = await fetch('/api/auth/me');
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const data = await r.json();
+      const bootP = consumeBootAuthPromise();
+      const data = bootP
+        ? await bootP
+        : await fetch('/api/auth/me').then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))));
       if (!mountedRef.current || reqId !== bootstrapSeqRef.current || epoch !== sessionEpochRef.current) return;
       if (data?.authenticated && data?.user?.sub) {
         clearUserBrowserStorage({ keepSub: data.user.sub });
@@ -165,7 +173,7 @@ export function useWorkspaceData({
         initStatuses[k] = v?.status || null;
       }
       prevBrokerStatuses.current = initStatuses;
-      if (data?.authenticated) {
+      if (data?.authenticated && !deferLoadRef.current) {
         loadWorkspaceData().catch((err) => {
           if (mountedRef.current && reqId === bootstrapSeqRef.current && epoch === sessionEpochRef.current) {
             setError(err.message);
@@ -201,6 +209,16 @@ export function useWorkspaceData({
       bootstrapSeqRef.current += 1;
     };
   }, [bootstrapAuth]);
+
+  // If initial boot was deferred on /welcome, hydrate workspace as soon as user enters workbench
+  useEffect(() => {
+    if (!deferLoad && !auth.loading && auth.authenticated && !portfolio && !error && loadReqRef.current === 0) {
+      const epoch = sessionEpochRef.current;
+      loadWorkspaceData().catch((err) => {
+        if (mountedRef.current && epoch === sessionEpochRef.current) setError(err.message);
+      });
+    }
+  }, [deferLoad, auth.loading, auth.authenticated, portfolio, error, loadWorkspaceData, mountedRef, sessionEpochRef]);
 
   const cancelBrokersStatusFetch = useCallback(() => {
     brokerReqRef.current += 1;
@@ -275,10 +293,10 @@ export function useWorkspaceData({
   }, [auth.authenticated, anyBrokerSyncing, fetchBrokersStatus]);
 
   useEffect(() => {
-    if (auth.authenticated && (showZerodhaModal || !anyBrokerConnected)) {
+    if (auth.authenticated && !deferLoad && (showZerodhaModal || !anyBrokerConnected)) {
       fetchBrokersStatus().catch(() => {});
     }
-  }, [auth.authenticated, showZerodhaModal, anyBrokerConnected, fetchBrokersStatus]);
+  }, [auth.authenticated, deferLoad, showZerodhaModal, anyBrokerConnected, fetchBrokersStatus]);
 
   const handleSignedIn = useCallback(
     async (signedInUser, isAdminFlag = false) => {
@@ -330,6 +348,7 @@ export function useWorkspaceData({
     setPortfolio(null);
     setLosers([]);
     setPatternsMap({});
+    setGlobalCues(null);
     setTriggeredAlertsCount(0);
     setCorporateActions(EMPTY_FEED);
     setIposData(EMPTY_FEED);
@@ -340,6 +359,8 @@ export function useWorkspaceData({
     losers,
     corporateActions,
     iposData,
+    globalCues,
+    setGlobalCues,
     patternsMap,
     triggeredAlertsCount,
     setTriggeredAlertsCount,

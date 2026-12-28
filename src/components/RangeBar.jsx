@@ -2,7 +2,7 @@ import React from 'react';
 
 const numOrNull = (v) => (v != null && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v)) ? Number(v) : null);
 
-export default function RangeBar({ sl, s1, ltp, r1 }) {
+function RangeBar({ sl, s1, ltp, r1 }) {
   const vSl = numOrNull(sl);
   const vS1 = numOrNull(s1);
   const vLtp = numOrNull(ltp);
@@ -35,3 +35,5 @@ export default function RangeBar({ sl, s1, ltp, r1 }) {
     </svg>
   );
 }
+
+export default React.memo(RangeBar);

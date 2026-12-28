@@ -4,6 +4,8 @@ import { clearRiskCache } from './riskEngine.mjs';
 import { clearOverlapCache } from './overlapXray.mjs';
 import { clearXrayCache } from './niftyXray.mjs';
 import { clearSnapshotDebounce } from '../routes/portfolio.mjs';
+import { clearResponseCache } from './responseCache.mjs';
+import { clearApiCompressedCache } from '../middleware.mjs';
 import { refreshKiteTickerSubscriptions } from './kiteTicker.mjs';
 
 /**
@@ -17,6 +19,8 @@ export function invalidateUserCaches(sub) {
     clearOverlapCache();
     clearXrayCache();
     clearSnapshotDebounce();
+    clearResponseCache();
+    clearApiCompressedCache();
     if (typeof store.clearUserProfileCache === 'function') store.clearUserProfileCache();
     try { refreshKiteTickerSubscriptions(); } catch {}
     return;
@@ -26,6 +30,8 @@ export function invalidateUserCaches(sub) {
   clearOverlapCache(sub);
   clearXrayCache(sub);
   clearSnapshotDebounce(sub);
+  clearResponseCache(sub);
+  clearApiCompressedCache();
   if (typeof store.clearUserProfileCache === 'function') store.clearUserProfileCache(sub);
   try { refreshKiteTickerSubscriptions(); } catch {}
 }

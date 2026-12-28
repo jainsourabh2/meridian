@@ -75,6 +75,8 @@ function TabRouter({
   iposData,
   iposRefreshing,
   handleRefreshIpos,
+  globalCues = null,
+  onGlobalCuesUpdated = null,
   isAdmin,
   user,
   brokers,
@@ -150,6 +152,7 @@ function TabRouter({
             onAddAction={handleAddAction}
             onOpenBrokers={() => setShowZerodhaModal?.(true)}
             onOpenDataSources={onOpenDataSources}
+            globalCues={globalCues}
             onToast={showToast}
           />
         )}
@@ -245,6 +248,7 @@ function TabRouter({
             patternsMap={patternsMap}
             corporateActions={corporateActions}
             iposData={iposData}
+            globalCues={globalCues}
             usCurrency={usCurrency}
             fxRate={fxRate}
             onSelectStock={openLoser}
@@ -382,7 +386,12 @@ function TabRouter({
         )}
 
         {tab === 'globalcues' && (
-          <GlobalCuesTab onSelectStock={openLoser} onToast={showToast} />
+          <GlobalCuesTab
+            initialData={globalCues}
+            onDataUpdated={onGlobalCuesUpdated}
+            onSelectStock={openLoser}
+            onToast={showToast}
+          />
         )}
 
         {tab === 'intraday' && (

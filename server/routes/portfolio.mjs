@@ -9,6 +9,7 @@ import {
   sanitizeSym,
 } from '../security.mjs';
 import { isPlainObject, sendJson, trySendNotModified } from '../utils/http.mjs';
+import { sendVersionedJson } from '../utils/responseCache.mjs';
 
 const snapshotDebounce = new Map();
 const MAX_SNAP_DEBOUNCE = 64;
@@ -80,10 +81,20 @@ export async function handlePortfolioRoutes(req, res, url, { sub }) {
   const p = url.pathname;
 
   if (req.method === 'GET' && p === '/api/portfolio') {
+    const todayIst = store.getIstDay();
+    const prevSnap = snapshotDebounce.get(sub);
+    const snapAlreadyRecordedToday = Boolean(prevSnap && prevSnap.day === todayIst && prevSnap.dbVer === store.getDbVersionToken());
+    if (snapAlreadyRecordedToday) {
+      return sendVersionedJson(req, res, {
+        cacheKey: `portfolio|${sub}`,
+        etagSeed: `portfolio|${sub}|${todayIst}`,
+        compute: () => store.getPortfolio(sub),
+      });
+    }
     const port = store.getPortfolio(sub);
     if (port?.holdings?.length) {
       try {
-        const snapSig = `${store.getIstDay()}|${port.asOf || ''}|${port.summary?.invested || 0}|${port.summary?.current || 0}|${port.summary?.pnl || 0}|${port.summary?.dayChg || 0}`;
+        const snapSig = `${todayIst}|${port.asOf || ''}|${port.summary?.invested || 0}|${port.summary?.current || 0}|${port.summary?.pnl || 0}|${port.summary?.dayChg || 0}`;
         const prev = snapshotDebounce.get(sub);
         if (!prev || prev.sig !== snapSig) {
           const { inCur, usCur } = computeMarketSplit(port.holdings);
@@ -99,15 +110,25 @@ export async function handlePortfolioRoutes(req, res, url, { sub }) {
           if (snapshotDebounce.size >= MAX_SNAP_DEBOUNCE) {
             snapshotDebounce.delete(snapshotDebounce.keys().next().value);
           }
-          snapshotDebounce.set(sub, { sig: snapSig, ts: Date.now() });
+          snapshotDebounce.set(sub, { sig: snapSig, day: todayIst, dbVer: store.getDbVersionToken(), ts: Date.now() });
+        } else {
+          prev.day = todayIst;
+          prev.dbVer = store.getDbVersionToken();
         }
       } catch {}
     }
-    return sendJson(res, port);
+    return sendVersionedJson(req, res, {
+      cacheKey: `portfolio|${sub}`,
+      etagSeed: `portfolio|${sub}|${todayIst}`,
+      compute: () => port,
+    });
   }
 
   if (req.method === 'GET' && p === '/api/losers') {
-    return sendJson(res, store.getLosers(sub));
+    return sendVersionedJson(req, res, {
+      cacheKey: `losers|${sub}`,
+      compute: () => store.getLosers(sub),
+    });
   }
 
   if (req.method === 'GET' && p === '/api/chart') {
@@ -121,43 +142,51 @@ export async function handlePortfolioRoutes(req, res, url, { sub }) {
       : (/\.(?:IN|NS|BO)$/i.test(sym) ? 'IN' : (rawMarket === 'US' || rawMarket === 'IN' ? rawMarket : ''));
     const bareSym = sym.replace(/\.(?:US|IN|NS|BO)$/i, '');
 
-    if (market !== 'US' && market !== 'IN') {
-      const direct = store.getChart(sub, sym);
-      if (direct.length) return sendJson(res, direct);
-      const inChart = store.getIndexChart(bareSym);
-      if (inChart.length) return sendJson(res, inChart);
-      return sendJson(res, store.getUsIndexChart(bareSym, resolveFxRate(store.getPortfolioMeta(sub))));
-    }
+    return sendVersionedJson(req, res, {
+      cacheKey: `chart|${sub}|${sym}|${market}`,
+      compute: () => {
+        if (market !== 'US' && market !== 'IN') {
+          const direct = store.getChart(sub, sym);
+          if (direct.length) return direct;
+          const inChart = store.getIndexChart(bareSym);
+          if (inChart.length) return inChart;
+          return store.getUsIndexChart(bareSym, resolveFxRate(store.getPortfolioMeta(sub)));
+        }
 
-    const holdings = store.getHoldingLightRows(sub);
-    const wlItems = store.getWatchlistLightRows(sub);
-    const userChart = store.resolveUserChartForMarket(sub, bareSym, market, {
-      holdings,
-      wlItems,
+        const holdings = store.getHoldingLightRows(sub);
+        const wlItems = store.getWatchlistLightRows(sub);
+        const userChart = store.resolveUserChartForMarket(sub, bareSym, market, {
+          holdings,
+          wlItems,
+        });
+        if (userChart.length) return userChart;
+        if (market === 'US') {
+          return store.getUsIndexChart(bareSym, resolveFxRate(store.getPortfolioMeta(sub)));
+        }
+        return store.getIndexChart(bareSym);
+      },
     });
-    if (userChart.length) return sendJson(res, userChart);
-    if (market === 'US') {
-      return sendJson(res, store.getUsIndexChart(bareSym, resolveFxRate(store.getPortfolioMeta(sub))));
-    }
-    return sendJson(res, store.getIndexChart(bareSym));
   }
 
   if (req.method === 'GET' && p === '/api/patterns') {
     const force = url.searchParams.get('refresh') === '1';
+    const dbVer = store.getDbVersionToken();
     const cached = patternsCache.get(sub);
-    if (!force && cached && Date.now() - cached.ts < 60_000) {
-      const etagSeed = cached.etagSeed || `pat|${sub}|${cached.ts}`;
+    if (!force && cached && cached.dbVer === dbVer) {
+      const etagSeed = cached.etagSeed || `pat|${sub}|${dbVer}`;
       if (trySendNotModified(req, res, etagSeed)) return true;
-      return sendJson(res, cached.data);
+      res.statusCode = 200;
+      res.end(cached.jsonStr || JSON.stringify(cached.data));
+      return true;
     }
     if (!checkRateLimit(`pat:${sub}`, 10)) {
       return sendJson(res, { ok: false, error: 'Too many pattern refresh requests. Please wait a minute.' }, 429);
     }
     const data = buildUserPatternsMap(sub);
     const jsonStr = JSON.stringify(data);
-    const etagSeed = `pat|${sub}|${jsonStr}`;
+    const etagSeed = `pat|${sub}|${dbVer}`;
     prunePatternsCache();
-    patternsCache.set(sub, { ts: Date.now(), data, etagSeed });
+    patternsCache.set(sub, { ts: Date.now(), dbVer, data, jsonStr, etagSeed });
     if (trySendNotModified(req, res, etagSeed)) return true;
     res.statusCode = 200;
     res.end(jsonStr);
@@ -165,7 +194,10 @@ export async function handlePortfolioRoutes(req, res, url, { sub }) {
   }
 
   if (req.method === 'GET' && p === '/api/state') {
-    return sendJson(res, store.getState(sub));
+    return sendVersionedJson(req, res, {
+      cacheKey: `state|${sub}`,
+      compute: () => store.getState(sub),
+    });
   }
 
   if (req.method === 'PUT' && p === '/api/state') {

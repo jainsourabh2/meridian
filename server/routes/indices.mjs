@@ -3,6 +3,7 @@ import { optNum } from '../../src/utils/safePrimitives.js';
 import { isUsHolding, resolveFxRate } from '../config.mjs';
 import { checkRateLimit, readBody, sanitizeSym } from '../security.mjs';
 import { isPlainObject, sendJson, sendRawJson, trySendNotModified } from '../utils/http.mjs';
+import { sendVersionedJson } from '../utils/responseCache.mjs';
 import {
   buildUniverseSummary,
   niftyRefresher,
@@ -141,23 +142,27 @@ export async function handleIndicesRoutes(req, res, url, { session, sub }) {
     }
     const refreshing = niftyRefresher.isRefreshing();
     const etagSeed = `in|${sub}|${fieldsParam}|${statusSig}|${benchmarkStamp('IN')}|${refreshing ? 1 : 0}|h:${hSigParts.join(',')}|w:${wSigParts.join(',')}`;
-    if (trySendNotModified(req, res, etagSeed)) return true;
-
-    const rawItems = store.getIndexStocks(index);
-    const benchmarks = store.getIndexBenchmarks('IN');
-    const { items, sectors, summary } = buildUniverseSummary(rawItems, holdingBySym, wlSet, {
-      cacheKey: `in|${statusSig}`,
-      overviewOnly,
-    });
-    return sendJson(res, {
-      ok: true,
-      index,
-      benchmarks,
-      status,
-      refreshing,
-      sectors,
-      summary,
-      items,
+    return sendVersionedJson(req, res, {
+      cacheKey: etagSeed,
+      etagSeed,
+      compute: () => {
+        const rawItems = store.getIndexStocks(index);
+        const benchmarks = store.getIndexBenchmarks('IN');
+        const { items, sectors, summary } = buildUniverseSummary(rawItems, holdingBySym, wlSet, {
+          cacheKey: `in|${statusSig}`,
+          overviewOnly,
+        });
+        return {
+          ok: true,
+          index,
+          benchmarks,
+          status,
+          refreshing,
+          sectors,
+          summary,
+          items,
+        };
+      },
     });
   }
 
@@ -238,24 +243,28 @@ export async function handleIndicesRoutes(req, res, url, { session, sub }) {
     }
     const refreshing = usRefresher.isRefreshing();
     const etagSeed = `us|${sub}|${fieldsParam}|${statusSig}|${benchmarkStamp('US')}|${refreshing ? 1 : 0}|h:${hSigParts.join(',')}|w:${wSigParts.join(',')}`;
-    if (trySendNotModified(req, res, etagSeed)) return true;
-
-    const rawItems = store.getUsIndexStocks(index, fxRate);
-    const benchmarks = store.getIndexBenchmarks('US');
-    const { items, sectors, summary } = buildUniverseSummary(rawItems, holdingBySym, wlSet, {
-      cacheKey: `us|${statusSig}`,
-      overviewOnly,
-    });
-    return sendJson(res, {
-      ok: true,
-      index,
-      fxRate,
-      benchmarks,
-      status,
-      refreshing,
-      sectors,
-      summary,
-      items,
+    return sendVersionedJson(req, res, {
+      cacheKey: etagSeed,
+      etagSeed,
+      compute: () => {
+        const rawItems = store.getUsIndexStocks(index, fxRate);
+        const benchmarks = store.getIndexBenchmarks('US');
+        const { items, sectors, summary } = buildUniverseSummary(rawItems, holdingBySym, wlSet, {
+          cacheKey: `us|${statusSig}`,
+          overviewOnly,
+        });
+        return {
+          ok: true,
+          index,
+          fxRate,
+          benchmarks,
+          status,
+          refreshing,
+          sectors,
+          summary,
+          items,
+        };
+      },
     });
   }
 
@@ -274,7 +283,10 @@ export async function handleIndicesRoutes(req, res, url, { session, sub }) {
   // --- Portfolio vs Nifty Benchmark X-Ray ---
   if (req.method === 'GET' && p === '/api/indices/xray') {
     if (!checkRateLimit(`xray:${sub}`, 30)) return sendJson(res, { ok: false, error: 'Rate limit exceeded' }, 429);
-    return sendJson(res, { ok: true, ...computePortfolioXray(sub) });
+    return sendVersionedJson(req, res, {
+      cacheKey: `xray|${sub}`,
+      compute: () => ({ ok: true, ...computePortfolioXray(sub) }),
+    });
   }
 
   // --- Nifty 500 Pattern & Breakout Scanner ---
@@ -298,23 +310,32 @@ export async function handleIndicesRoutes(req, res, url, { session, sub }) {
     const bias = url.searchParams.get('bias') || 'ALL';
     const st = store.getIndexStatus();
     const scanEtag = `scan|${st.total}|${st.updatedAt || ''}|${st.pricesUpdatedAt || ''}|${canonicalStamp()}|${index}|${minScore || ''}|${minRoe || ''}|${maxPe || ''}|${setup}|${pattern}|${bias}`;
-    if (trySendNotModified(req, res, scanEtag)) return true;
-    return sendJson(res, {
-      ok: true,
-      ...scanNiftyPatternsAndBreakouts({ index, minScore, minRoe, maxPe, setup, pattern, bias }),
+    return sendVersionedJson(req, res, {
+      cacheKey: scanEtag,
+      etagSeed: scanEtag,
+      compute: () => ({
+        ok: true,
+        ...scanNiftyPatternsAndBreakouts({ index, minScore, minRoe, maxPe, setup, pattern, bias }),
+      }),
     });
   }
 
   // --- Same-Sector Nifty 500 Upgrade Ideas ---
   if (req.method === 'GET' && p === '/api/indices/upgrades') {
     if (!checkRateLimit(`upg:${sub}`, 30)) return sendJson(res, { ok: false, error: 'Rate limit exceeded' }, 429);
-    return sendJson(res, { ok: true, ...computeUpgradeIdeas(sub) });
+    return sendVersionedJson(req, res, {
+      cacheKey: `upgrades|${sub}`,
+      compute: () => ({ ok: true, ...computeUpgradeIdeas(sub) }),
+    });
   }
 
   // --- Sector Rotation Graph (RRG) ---
   if (req.method === 'GET' && p === '/api/indices/rotation') {
     if (!checkRateLimit(`rrg:${sub}`, 30)) return sendJson(res, { ok: false, error: 'Rate limit exceeded' }, 429);
-    return sendJson(res, { ok: true, ...computeSectorRotation(sub) });
+    return sendVersionedJson(req, res, {
+      cacheKey: `rotation|${sub}`,
+      compute: () => ({ ok: true, ...computeSectorRotation(sub) }),
+    });
   }
 
   // --- Multi-Factor Screener & 1Y Backtester ---

@@ -44,17 +44,41 @@ function getCompressedStatic(filePath, stat, enc) {
 }
 
 const SKIP_API_COMPRESS_PREFIXES = ['/api/auth/', '/api/share', '/api/wealth/shares', '/api/backup/', '/api/admin/export-csv', '/api/brokers/sample-csv', '/api/kite/stream'];
+const apiCompressedCache = new Map();
+const MAX_API_COMPRESSED_CACHE = 64;
+
+export function clearApiCompressedCache() {
+  apiCompressedCache.clear();
+}
+
+function appendVaryAcceptEncoding(res) {
+  const cur = String(res.getHeader('Vary') || '');
+  if (!cur) {
+    res.setHeader('Vary', 'Accept-Encoding');
+  } else if (!/\baccept-encoding\b/i.test(cur)) {
+    res.setHeader('Vary', `${cur}, Accept-Encoding`);
+  }
+}
+
+function setCachedCompressedApi(key, buf) {
+  if (!key || !buf || buf.length > 1024 * 1024) return;
+  if (apiCompressedCache.size >= MAX_API_COMPRESSED_CACHE) {
+    apiCompressedCache.delete(apiCompressedCache.keys().next().value);
+  }
+  apiCompressedCache.set(key, buf);
+}
 
 /**
- * Transparently gzips JSON API responses >= 1 KiB when the client advertises gzip.
+ * Transparently compresses JSON API responses >= 1 KiB with Brotli (br, quality 4) or gzip.
+ * Caches compressed buffers keyed by ETag+encoding for zero-CPU repeat hits on cacheable endpoints.
  * Skips sensitive auth/share/backup/CSV endpoints (BREACH defense-in-depth), HEAD/204/304,
  * and streamed responses that already wrote chunks.
  */
 export function attachApiCompression(req, res, pathname = '') {
   if (req.method === 'HEAD' || req.method === 'OPTIONS') return;
   if (SKIP_API_COMPRESS_PREFIXES.some((p) => pathname === p || pathname.startsWith(p))) return;
-  const ae = String(req.headers['accept-encoding'] || '').toLowerCase();
-  if (!/\bgzip\b/.test(ae)) return;
+  const enc = pickEncoding(req);
+  if (!enc) return;
   let wroteChunk = false;
   const origWrite = res.write.bind(res);
   res.write = function trackedWrite(...args) {
@@ -70,34 +94,59 @@ export function attachApiCompression(req, res, pathname = '') {
     const noBodyStatus = res.statusCode === 204 || res.statusCode === 304;
     if (!wroteChunk && !noBodyStatus && chunk != null && !res.headersSent && !res.getHeader('Content-Encoding')) {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), encoding || 'utf8');
-      if (buf.length >= 65_536) {
-        // Offload large (>64 KiB) payloads to libuv threadpool so 500-stock index responses never block Node's event loop
-        zlib.gzip(buf, { level: 3 }, (err, gz) => {
-          if (res.writableEnded || res.destroyed) return;
-          if (!err && gz) {
-            res.setHeader('Content-Encoding', 'gzip');
-            res.setHeader('Vary', 'Accept-Encoding');
-            res.setHeader('Content-Length', String(gz.length));
-            origEnd(gz, cb);
-          } else {
-            res.setHeader('Content-Length', String(buf.length));
-            origEnd(buf, cb);
-          }
-        });
-        return res;
-      }
-      if (buf.length >= 1024) {
-        try {
-          const gz = zlib.gzipSync(buf, { level: 1 });
-          res.setHeader('Content-Encoding', 'gzip');
-          res.setHeader('Vary', 'Accept-Encoding');
-          res.setHeader('Content-Length', String(gz.length));
-          return origEnd(gz, cb);
-        } catch {}
-      } else {
+      if (buf.length < 1024) {
         res.setHeader('Content-Length', String(buf.length));
         return origEnd(buf, cb);
       }
+      const etag = res.statusCode === 200 ? String(res.getHeader('ETag') || '') : '';
+      const cacheKey = etag ? `${etag}|${enc}|${buf.length}` : '';
+      if (cacheKey) {
+        const hit = apiCompressedCache.get(cacheKey);
+        if (hit) {
+          apiCompressedCache.delete(cacheKey);
+          apiCompressedCache.set(cacheKey, hit);
+          res.setHeader('Content-Encoding', enc);
+          appendVaryAcceptEncoding(res);
+          res.setHeader('Content-Length', String(hit.length));
+          return origEnd(hit, cb);
+        }
+      }
+      const finishCompressed = (err, out) => {
+        if (res.writableEnded || res.destroyed) return;
+        if (!err && out) {
+          if (cacheKey) setCachedCompressedApi(cacheKey, out);
+          res.setHeader('Content-Encoding', enc);
+          appendVaryAcceptEncoding(res);
+          res.setHeader('Content-Length', String(out.length));
+          origEnd(out, cb);
+        } else {
+          res.setHeader('Content-Length', String(buf.length));
+          origEnd(buf, cb);
+        }
+      };
+      if (buf.length >= 49_152) {
+        // Offload large (>48 KiB) payloads to libuv threadpool so 500-stock index responses never block Node's event loop
+        if (enc === 'br') {
+          zlib.brotliCompress(
+            buf,
+            { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } },
+            finishCompressed
+          );
+        } else {
+          zlib.gzip(buf, { level: 3 }, finishCompressed);
+        }
+        return res;
+      }
+      try {
+        const out = enc === 'br'
+          ? zlib.brotliCompressSync(buf, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } })
+          : zlib.gzipSync(buf, { level: 1 });
+        if (cacheKey) setCachedCompressedApi(cacheKey, out);
+        res.setHeader('Content-Encoding', enc);
+        appendVaryAcceptEncoding(res);
+        res.setHeader('Content-Length', String(out.length));
+        return origEnd(out, cb);
+      } catch {}
     }
     return origEnd(chunk, encoding, cb);
   };

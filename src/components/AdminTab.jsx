@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import '../styles/features-learn-bot.css';
 import { ArrowDown, ArrowUp, Download, Loader2, RefreshCw, Search, ShieldCheck, Trash2, Users } from 'lucide-react';
 import { apiGet, apiPost } from '../utils/api';
 import { fmtDateTime, fmtLakh, safeHttpsUrl } from '../utils/format';

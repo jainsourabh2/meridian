@@ -11,6 +11,7 @@ import { handleGlobalCuesRoutes } from './globalCues.mjs';
 import { handleIntradayRoutes } from './intraday.mjs';
 import { handleWatchlistRoutes } from './watchlist.mjs';
 import { isPlainObject, parsePythonJsonTail, trySendNotModified } from '../utils/http.mjs';
+import { sendVersionedJson } from '../utils/responseCache.mjs';
 import { getIndicatorSyncStatus, runIndicatorIntegrityAudit, runIndicatorSync } from '../utils/indicatorSync.mjs';
 import { getIpoVideoScanStatus, scanIpoVideos } from '../utils/ipoVideoScanner.mjs';
 import { fetchKiteOhlcQuotes, isKiteSessionActive } from '../utils/kiteConnect.mjs';
@@ -124,13 +125,18 @@ export async function handleMarketRoutes(req, res, url, ctx) {
       return true;
     }
     const isAdmin = isAdminSession(session);
-    const rawHealth = store.getIndicatorHealthMeta();
-    const rawCanonical = store.getCanonicalStats();
-    const { health, canonical } = isAdmin
-      ? { health: rawHealth, canonical: rawCanonical }
-      : redactIndicatorHealthForNonAdmin(rawHealth, rawCanonical);
-    res.end(JSON.stringify({ ok: true, health, canonical }));
-    return true;
+    return sendVersionedJson(req, res, {
+      cacheKey: `indhealth|${isAdmin ? 'admin' : 'pub'}`,
+      etagSeed: `indhealth|${sub}|${isAdmin ? 'admin' : 'pub'}`,
+      compute: () => {
+        const rawHealth = store.getIndicatorHealthMeta();
+        const rawCanonical = store.getCanonicalStats();
+        const { health, canonical } = isAdmin
+          ? { health: rawHealth, canonical: rawCanonical }
+          : redactIndicatorHealthForNonAdmin(rawHealth, rawCanonical);
+        return { ok: true, health, canonical };
+      },
+    });
   }
 
       if (req.method === 'POST' && url.pathname === '/api/market/indicators/audit') {
@@ -212,15 +218,17 @@ export async function handleMarketRoutes(req, res, url, ctx) {
       }
 
       if (req.method === 'GET' && url.pathname === '/api/prices/status') {
-        const profile = store.readUserProfile(sub);
-        const portMeta = store.getPortfolioMeta(sub);
-        res.end(
-          JSON.stringify({
-            status: profile?.pricesStatus || { state: 'idle', updatedAt: portMeta.pricesUpdatedAt || null },
-            pricesUpdatedAt: portMeta.pricesUpdatedAt || null,
-          })
-        );
-        return true;
+        return sendVersionedJson(req, res, {
+          cacheKey: `prices_status|${sub}`,
+          compute: () => {
+            const profile = store.readUserProfile(sub);
+            const portMeta = store.getPortfolioMeta(sub);
+            return {
+              status: profile?.pricesStatus || { state: 'idle', updatedAt: portMeta.pricesUpdatedAt || null },
+              pricesUpdatedAt: portMeta.pricesUpdatedAt || null,
+            };
+          },
+        });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/prices/refresh') {
@@ -569,11 +577,11 @@ export async function handleMarketRoutes(req, res, url, ctx) {
           res.end(JSON.stringify({ ok: false, error: 'Too many IPO requests. Please wait a minute.' }));
           return true;
         }
-        const ipos = store.getIpos();
-        const ipoJson = JSON.stringify(ipos);
-        if (trySendNotModified(req, res, `ipos|${ipoJson}`)) return true;
-        res.end(ipoJson);
-        return true;
+        return sendVersionedJson(req, res, {
+          cacheKey: 'ipos_all',
+          etagSeed: `ipos|${store.getIstDay()}`,
+          compute: () => store.getIpos(),
+        });
       }
       if (req.method === 'GET' && url.pathname === '/api/ipos/videos/status') {
         if (!checkRateLimit(`ipovid:get:${sub}`, 60)) {
@@ -664,11 +672,11 @@ export async function handleMarketRoutes(req, res, url, ctx) {
       }
 
       if (req.method === 'GET' && url.pathname === '/api/corporate-actions') {
-        const ca = store.getCorporateActions();
-        const caJson = JSON.stringify(ca);
-        if (trySendNotModified(req, res, `ca|${caJson}`)) return true;
-        res.end(caJson);
-        return true;
+        return sendVersionedJson(req, res, {
+          cacheKey: 'ca_all',
+          etagSeed: `ca|${store.getIstDay()}`,
+          compute: () => store.getCorporateActions(),
+        });
       }
       if (req.method === 'POST' && url.pathname === '/api/corporate-actions/refresh') {
         if (!isAdminSession(session)) {

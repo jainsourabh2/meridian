@@ -60,6 +60,7 @@ function buildRedactedSnapshot(sub) {
 const CRUD_RESOURCES = [
   {
     path: '/api/wealth/trades', key: 'trades', rateKey: 'wt', rateLimit: 60,
+    etagVersion: store.getDbVersionToken,
     list: store.listClosedTrades, create: store.createClosedTrade, remove: store.deleteClosedTrade,
     parse: (b) => {
       const symMkt = parseRouteMarketSym(b?.sym, b?.market, { invalidSymError: 'Valid symbol and quantity between 0.000001 and 1e9 required' });
@@ -87,6 +88,7 @@ const CRUD_RESOURCES = [
   },
   {
     path: '/api/wealth/cashflows', key: 'cashflows', rateKey: 'wc', rateLimit: 60,
+    etagVersion: store.getDbVersionToken,
     list: store.listCashflows, create: store.createCashflow, remove: store.deleteCashflow,
     parse: (b) => {
       const n = optNum(b?.amount);
@@ -106,6 +108,7 @@ const CRUD_RESOURCES = [
   },
   {
     path: '/api/wealth/goals', key: 'goals', rateKey: 'wg', rateLimit: 40,
+    etagVersion: store.getDbVersionToken,
     list: store.listGoals, create: store.createGoal, remove: store.deleteGoal,
     parse: (b) => {
       const tgt = optNum(b?.targetAmount);
@@ -122,6 +125,7 @@ const CRUD_RESOURCES = [
   },
   {
     path: '/api/wealth/sips', key: 'sips', rateKey: 'ws', rateLimit: 40,
+    etagVersion: store.getDbVersionToken,
     list: store.listSips, create: store.createSip, remove: store.deleteSip,
     parse: (b) => {
       const amt = optNum(b?.amount);
@@ -142,6 +146,7 @@ const CRUD_RESOURCES = [
   },
   {
     path: '/api/wealth/family', key: 'members', rateKey: 'wf', rateLimit: 30,
+    etagVersion: store.getDbVersionToken,
     list: store.listFamilyMembers, create: store.createFamilyMember, remove: store.deleteFamilyMember,
     parse: (b) => {
       if (typeof b?.name !== 'string' || !b.name.trim()) return { error: 'Member name required' };
@@ -154,6 +159,7 @@ const CRUD_RESOURCES = [
   },
   {
     path: '/api/wealth/news', key: 'items', rateKey: 'wn', rateLimit: 40,
+    etagVersion: store.getDbVersionToken,
     list: store.listNews, create: store.createNewsItem, remove: store.deleteNewsItem,
     parse: (b) => {
       const sym = sanitizeSym(b?.sym);
@@ -174,6 +180,7 @@ const CRUD_RESOURCES = [
   },
   {
     path: '/api/wealth/deals', key: 'deals', rateKey: 'wd', rateLimit: 40,
+    etagVersion: store.getDbVersionToken,
     list: store.listInsiderDeals, create: store.createInsiderDeal, remove: store.deleteInsiderDeal,
     parse: (b) => {
       const sym = sanitizeSym(b?.sym);
