@@ -147,6 +147,7 @@ let watchdogTimer = null;
 let lastFrameAt = 0;
 let reconnectAttempt = 0;
 let reconnectExhausted = false;
+let reconnectExhaustedAt = 0;
 let consecutivePreOpenCloses = 0;
 let sessionProbeInFlight = false;
 
@@ -454,6 +455,7 @@ function scheduleReconnect() {
   if (reconnectTimer || (clients.size === 0 && !intradayBgHold) || !isKiteSessionActive()) return;
   if (reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) {
     reconnectExhausted = true;
+    reconnectExhaustedAt = Date.now();
     lastError = 'Kite WebSocket unreachable after multiple retries. Toggle WS: Live to reconnect.';
     broadcastStatus();
     stopFlushLoop();
@@ -522,7 +524,23 @@ function ensureKiteTickerConnected() {
   connectTimer = setTimeout(() => {
     connectTimer = null;
     if (ws === socket && socket.readyState === 0) {
+      clearWsTimers();
+      ws = null;
+      wsAuthToken = '';
+      wsState = 'disconnected';
+      subscribedTokens = [];
+      lastError = 'Kite WebSocket connection timed out; reconnecting.';
       try { socket.close(4000, 'connect_timeout'); } catch {}
+      if (!isKiteSessionActive()) {
+        stopKiteTicker('Kite Connect daily session expired.');
+        return;
+      }
+      broadcastStatus();
+      if (clients.size > 0 || intradayBgHold) {
+        scheduleReconnect();
+      } else {
+        stopFlushLoop();
+      }
     }
   }, CONNECT_TIMEOUT_MS);
   if (typeof connectTimer.unref === 'function') connectTimer.unref();
@@ -614,9 +632,14 @@ function ensureKiteTickerConnected() {
         batchItems.push(item);
       }
       if (batchItems.length) {
-        // Aggregate live Nifty 50 ticks into exact NSE 5-minute OHLCV candles in real time
-        // and attach authoritative `item.bar` onto each emitted Nifty 50 tick payload.
-        ingestKiteTickBatch(batchItems, { allowedNiftySyms: latestNiftySyms, nowMs, persist: true });
+        // Aggregate live NSE Nifty 50 ticks into exact NSE 5-minute OHLCV candles in real time
+        // (strictly filtering by NSE Nifty 50 tokens so BSE holdings never collide on bare symbol).
+        ingestKiteTickBatch(batchItems, {
+          allowedNiftySyms: latestNiftySyms,
+          allowedNiftyTokens: latestNiftyTokens,
+          nowMs,
+          persist: true,
+        });
         for (let i = 0; i < batchItems.length; i += 1) {
           const item = batchItems[i];
           const tokKey = String(item.token);
@@ -746,6 +769,11 @@ export function refreshKiteTickerSubscriptions() {
  */
 export function setKiteIntradayBackgroundHold(active) {
   const next = Boolean(active) && isKiteSessionActive();
+  if (next && reconnectExhausted && Date.now() - reconnectExhaustedAt >= 5 * 60_000) {
+    reconnectExhausted = false;
+    reconnectExhaustedAt = 0;
+    reconnectAttempt = 0;
+  }
   if (next === intradayBgHold) {
     if (next && !reconnectExhausted && (!ws || ws.readyState > 1) && !reconnectTimer) {
       ensureKiteTickerConnected();
@@ -763,6 +791,14 @@ export function setKiteIntradayBackgroundHold(active) {
       }, IDLE_CLOSE_MS);
       if (typeof idleTimer.unref === 'function') idleTimer.unref();
     }
+  } else if (clients.size === 0 && !ws) {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    flushIntradayWsBarsNow();
+    resetIntradayWsEngine();
+    stopFlushLoop();
   }
   return intradayBgHold;
 }
@@ -906,6 +942,7 @@ export function attachKiteSseClient(req, res, sub, opts = {}) {
   const bseTokens = typeof store.getInstrumentTokenMap === 'function' ? store.getInstrumentTokenMap('BSE') : new Map();
   const { niftySyms, niftyTokens } = getNiftyScope(nseTokens, bseTokens);
   latestNiftyTokens = niftyTokens;
+  latestNiftySyms = niftySyms;
   const initialScope = resolveUserAllowedScope(sub, niftySyms, niftyTokens, nseTokens, bseTokens, null, { isAdmin });
   const validateSession = typeof opts?.validateSession === 'function' ? opts.validateSession : null;
   const client = {

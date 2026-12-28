@@ -9,7 +9,11 @@ import { deriveLosersFromPortfolio } from './useWorkspaceData';
  * reads consistent live prices.
  */
 export function useLivePortfolioOverlay({ portfolio, losers, liveStreamEnabled, liveStreamStatus, liveTicks }) {
-  const wsConnected = Boolean(liveStreamEnabled && (!liveStreamStatus || liveStreamStatus.state === 'connected'));
+  const hasLiveTicks = Boolean(liveTicks && Object.keys(liveTicks).length > 0);
+  const wsConnected = Boolean(
+    liveStreamEnabled &&
+    (!liveStreamStatus || liveStreamStatus.state === 'connected' || (liveStreamStatus.state === 'connecting' && hasLiveTicks))
+  );
   const livePortfolio = useMemo(
     () => (wsConnected ? applyLiveTicksToPortfolio(portfolio, liveTicks) : portfolio),
     [portfolio, wsConnected, liveTicks]

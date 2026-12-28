@@ -194,16 +194,16 @@ const IntradayChart = memo(function IntradayChart({
       if (!visDays.length || visDays[visDays.length - 1] !== b.istDate) visDays.push(b.istDate);
     }
     const visSignals = daySliced.signals
-      .filter((s) => s.relIdx >= start && s.relIdx < end)
+      .filter((s) => (s.relIdx >= start && s.relIdx < end) || (s.exitRelIdx != null && s.exitRelIdx >= start && s.exitRelIdx < end))
       .map((s) => ({
         ...s,
-        relIdx: s.relIdx - start,
+        relIdx: s.relIdx >= start && s.relIdx < end ? s.relIdx - start : null,
         exitRelIdx: s.exitRelIdx != null && s.exitRelIdx >= start && s.exitRelIdx < end ? s.exitRelIdx - start : null,
       }));
     const signalByRelIdx = new Map();
     const exitByRelIdx = new Map();
     for (const s of visSignals) {
-      signalByRelIdx.set(s.relIdx, s);
+      if (s.relIdx != null) signalByRelIdx.set(s.relIdx, s);
       if (s.exitRelIdx != null && s.status && s.status !== 'OPEN') {
         exitByRelIdx.set(s.exitRelIdx, s);
       }
@@ -392,18 +392,22 @@ const IntradayChart = memo(function IntradayChart({
               { d: 5, label: '5D' },
               { d: 10, label: '10D' },
               { d: INTRADAY_MAX_DAYS, label: `${INTRADAY_MAX_DAYS}D` },
-            ].map((w) => (
-              <button
-                key={w.d}
-                type="button"
-                aria-pressed={effectiveDayWindow === w.d || (w.d === INTRADAY_MAX_DAYS && dayWindow >= INTRADAY_MAX_DAYS)}
-                className={`intraday-win-btn ${(effectiveDayWindow === w.d || (w.d === INTRADAY_MAX_DAYS && dayWindow >= INTRADAY_MAX_DAYS)) ? 'active' : ''}`}
-                disabled={allDays.length < w.d && w.d > 1 && w.d !== allDays.length}
-                onClick={() => setDayWindow(w.d)}
-              >
-                {w.label}
-              </button>
-            ))}
+            ].map((w) => {
+              const isDisabled = allDays.length < w.d && w.d > 1 && w.d !== allDays.length;
+              const isActive = !isDisabled && (effectiveDayWindow === w.d || (w.d === INTRADAY_MAX_DAYS && dayWindow >= INTRADAY_MAX_DAYS));
+              return (
+                <button
+                  key={w.d}
+                  type="button"
+                  aria-pressed={isActive}
+                  className={`intraday-win-btn ${isActive ? 'active' : ''}`}
+                  disabled={isDisabled}
+                  onClick={() => setDayWindow(w.d)}
+                >
+                  {w.label}
+                </button>
+              );
+            })}
           </div>
           <div className="intraday-zoom-pills" role="group" aria-label="Chart zoom and pan controls">
             <button
@@ -637,13 +641,13 @@ const IntradayChart = memo(function IntradayChart({
                 <rect
                   x={W - pad.right + 2}
                   y={lastY - 9}
-                  width={62}
+                  width={70}
                   height={18}
                   rx={4}
                   fill={lastC >= lastO ? '#047857' : '#b91c1c'}
                 />
-                <text x={W - pad.right + 33} y={lastY + 3.5} textAnchor="middle" fill="#ffffff" fontSize="10" fontWeight="700" className="num">
-                  {lastC.toFixed(1)}
+                <text x={W - pad.right + 37} y={lastY + 3.5} textAnchor="middle" fill="#ffffff" fontSize="9.5" fontWeight="700" className="num">
+                  {lastC.toFixed(2)}
                 </text>
               </g>
             );
@@ -684,20 +688,20 @@ const IntradayChart = memo(function IntradayChart({
               <rect
                 x={W - pad.right + 2}
                 y={hoverTooltip.cy - 9}
-                width={62}
+                width={70}
                 height={18}
                 rx={4}
                 className="chart-axis-pill"
               />
               <text
-                x={W - pad.right + 33}
+                x={W - pad.right + 37}
                 y={hoverTooltip.cy + 3.5}
                 textAnchor="middle"
-                fontSize="10"
+                fontSize="9.5"
                 fontWeight="700"
                 className="chart-axis-pill-text num"
               >
-                {hoverTooltip.close.toFixed(1)}
+                {hoverTooltip.close.toFixed(2)}
               </text>
               {/* Hovered datetime badge on bottom X-axis */}
               {(() => {

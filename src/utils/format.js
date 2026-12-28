@@ -175,12 +175,10 @@ export function fmtLakh(val, showSign = false) {
 
 export function fmtPrice(val) {
   if (val === null || val === undefined || !Number.isFinite(val)) return '-';
-  const abs = Math.abs(val);
-  if (abs < 0.005) return '₹0.00';
-  const sign = val < 0 ? '−' : '';
-  if (abs >= 1000) return `${sign}₹${inrFmt.format(Math.round(abs))}`;
-  if (abs >= 100) return `${sign}₹${abs.toFixed(1)}`;
-  return `${sign}₹${abs.toFixed(2)}`;
+  const rounded = Math.round(val * 100) / 100;
+  if (rounded === 0) return `₹${inrDecFmt.format(0)}`;
+  const sign = rounded < 0 ? '−' : '';
+  return `${sign}₹${inrDecFmt.format(Math.abs(rounded))}`;
 }
 
 export function fmtPriceChg(val) {
@@ -360,9 +358,9 @@ export function buildMcpPrompt(queue) {
     const qtyNum = sanitizeMcpNum(item.qty);
     const qtyPart = qtyNum != null ? ` | qty ${qtyNum}` : '';
     const trigNum = sanitizeMcpNum(item.triggerPrice);
-    const pricePart = trigNum != null ? ` | trigger ₹${trigNum}` : '';
+    const pricePart = trigNum != null ? ` | trigger ₹${trigNum.toFixed(2)}` : '';
     const limNum = sanitizeMcpNum(item.limitPrice);
-    const limitPart = limNum != null ? ` | limit ₹${limNum}` : '';
+    const limitPart = limNum != null ? ` | limit ₹${limNum.toFixed(2)}` : '';
     const noteText = sanitizeMcpText(item.note ?? item.reason, 200);
     const notePart = noteText ? ` | note: ${noteText}` : '';
     lines.push(`${lines.length + 1}. ${action} | ${exchPart}${sym}${qtyPart}${pricePart}${limitPart}${notePart}`);

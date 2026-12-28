@@ -708,14 +708,14 @@ export function computeIntradayMarketBreadth(rows, indicatorsBySym = null) {
   for (let k = 0; k < sortedTs.length; k += 1) {
     const ts = sortedTs[k];
     const rec = agg.get(ts);
-    const aboveVwapPct = rec.n > 0 ? Number(((rec.abVwap / rec.n) * 100).toFixed(1)) : 50;
-    const niftyRetOpenPct = rec.openCnt > 0 ? Number((rec.sumRetOpen / rec.openCnt).toFixed(3)) : 0;
-    const niftyGapPct = rec.gapCnt > 0 ? Number((rec.sumGap / rec.gapCnt).toFixed(3)) : 0;
+    const aboveVwapPct = rec.n > 0 ? (Number(((rec.abVwap / rec.n) * 100).toFixed(1)) || 0) : 50;
+    const niftyRetOpenPct = rec.openCnt > 0 ? (Number((rec.sumRetOpen / rec.openCnt).toFixed(3)) || 0) : 0;
+    const niftyGapPct = rec.gapCnt > 0 ? (Number((rec.sumGap / rec.gapCnt).toFixed(3)) || 0) : 0;
     let nifty15mMomPct = 0;
     if (k >= 3) {
       const prev = out.get(sortedTs[k - 3]);
       if (prev && prev.day === rec.day) {
-        nifty15mMomPct = Number((niftyRetOpenPct - prev.niftyRetOpenPct).toFixed(3));
+        nifty15mMomPct = Number((niftyRetOpenPct - prev.niftyRetOpenPct).toFixed(3)) || 0;
       }
     }
     out.set(ts, {

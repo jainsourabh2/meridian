@@ -8,12 +8,10 @@ import PriceChartLegend from './PriceChartLegend';
 import PriceChartToolbar from './PriceChartToolbar';
 import { ChartCrosshairOverlay, ChartFibOverlay, ChartPatternOverlay } from './PriceChartOverlays';
 
-const inrIntFmt = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 });
-const usdIntFmt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
 const inrDecFmt = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const usdDecFmt = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const EMPTY_SERIES = [];
-const CHART_PAD = { top: 14, right: 68, bottom: 26, left: 56 };
+const CHART_PAD = { top: 14, right: 80, bottom: 26, left: 72 };
 
 export default function PriceChart({
   stock,
@@ -199,21 +197,22 @@ export default function PriceChart({
     const n = optNum(val);
     if (n == null) return '-';
     const v = showUsd ? n / safeFx : n;
-    const sign = v < 0 ? '−' : '';
+    const rounded = Math.round(v * 100) / 100;
     const pfx = showUsd ? '$' : '₹';
-    const abs = Math.abs(v);
-    if (abs >= 1000) return `${sign}${pfx}${showUsd ? usdIntFmt.format(Math.round(abs)) : inrIntFmt.format(Math.round(abs))}`;
-    if (abs >= 10) return `${sign}${pfx}${abs.toFixed(0)}`;
-    return `${sign}${pfx}${abs.toFixed(2)}`;
+    if (rounded === 0) return `${pfx}0.00`;
+    const sign = rounded < 0 ? '−' : '';
+    return `${sign}${pfx}${showUsd ? usdDecFmt.format(Math.abs(rounded)) : inrDecFmt.format(Math.abs(rounded))}`;
   };
 
   const fmtGuide = (val) => {
     const n = optNum(val);
     if (n == null) return '-';
     const v = showUsd ? n / safeFx : n;
-    const sign = v < 0 ? '−' : '';
-    const abs = Math.abs(v);
-    return `${sign}${showUsd ? '$' : ''}${abs >= 100 ? Math.round(abs) : abs.toFixed(1)}`;
+    const rounded = Math.round(v * 100) / 100;
+    const pfx = showUsd ? '$' : '';
+    if (rounded === 0) return `${pfx}0.00`;
+    const sign = rounded < 0 ? '−' : '';
+    return `${sign}${pfx}${showUsd ? usdDecFmt.format(Math.abs(rounded)) : inrDecFmt.format(Math.abs(rounded))}`;
   };
 
   const xLabelCount = large ? 6 : 4;

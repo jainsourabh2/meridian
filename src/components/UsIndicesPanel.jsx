@@ -56,7 +56,10 @@ export default function UsIndicesPanel({
     try {
       const r = await apiGet(`/api/indices/us?index=${encodeURIComponent(idx)}`, fresh ? { fresh: true } : undefined);
       if (reqIdRef.current !== id) return;
-      if (r?.ok) setData(r);
+      if (r?.ok) {
+        setData(r);
+        setAddedSyms((prev) => (prev.size ? new Set() : prev));
+      }
       else if (!r?.aborted) {
         const msg = r?.error || 'Could not load US index data';
         setLoadError(msg);
@@ -274,7 +277,7 @@ export default function UsIndicesPanel({
               <span className="num" style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
                 <span style={{ fontSize: '1.15rem', fontWeight: 700 }}>
                   {b?.lastValue != null && b.lastValue !== '' && typeof b.lastValue !== 'boolean' && Number.isFinite(Number(b.lastValue)) && Number(b.lastValue) > 0
-                    ? Number(b.lastValue).toLocaleString('en-US', { maximumFractionDigits: 2 })
+                    ? Number(b.lastValue).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
                     : '-'}
                 </span>
                 {b && (

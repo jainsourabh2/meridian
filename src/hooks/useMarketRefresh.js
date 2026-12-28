@@ -177,7 +177,7 @@ export function useMarketRefresh({
             const changedTs = Boolean(data.pricesUpdatedAt && data.pricesUpdatedAt !== pricesUpdatedAt);
             if (data.pricesUpdatedAt) setPricesUpdatedAt(data.pricesUpdatedAt);
             setPricesMeta({
-              inUpdatedAt: data.status?.inUpdatedAt || data.pricesUpdatedAt || null,
+              inUpdatedAt: data.status?.inUpdatedAt || null,
               usUpdatedAt: data.status?.usUpdatedAt || null,
               markets: Array.isArray(data.status?.markets) ? data.status.markets : [],
             });

@@ -382,7 +382,7 @@ def _sync_directional_indicators(t, px, prec, allow_52w_stretch):
     ll14 = safe_float(t.get("ll14"))
     if hh14 is not None and ll14 is not None and hh14 > 0 and ll14 > 0:
         cur_hh, cur_ll = max(hh14, px), min(ll14, px)
-        t["willR"] = round(-100.0 * (cur_hh - px) / (cur_hh - cur_ll), 1) if (cur_hh - cur_ll) > 1e-9 else -50.0
+        t["willR"] = (round(-100.0 * (cur_hh - px) / (cur_hh - cur_ll), 1) + 0.0) if (cur_hh - cur_ll) > 1e-9 else -50.0
 
     ref14 = safe_float(t.get("refC14"))
     if ref14 is not None and ref14 > 0:

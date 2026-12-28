@@ -224,7 +224,7 @@ export default function NetWorthTab({ portfolio, onSelectStock, onToast }) {
                 current: Number.isFinite(uNum) && uNum > 0 && Number.isFinite(navNum) && navNum > 0 && Number.isFinite(prod) ? String(prod.toFixed(2)) : f.current,
               };
             });
-            onToast?.(`Selected AMFI ${sc.code} (NAV ₹${sc.nav})`);
+            onToast?.(`Selected AMFI ${sc.code} (NAV ₹${Number.isFinite(navNum) ? navNum.toFixed(2) : sc.nav})`);
           }}
           onToast={onToast}
         />

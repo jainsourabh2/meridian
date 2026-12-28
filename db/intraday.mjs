@@ -182,7 +182,11 @@ export function upsertIntradayCandlesBatch(
       const existingPrevClose = safeOptNum(existingRow?.prev_close);
       const isStalePull = existingLastTs > 0 && incomingMaxTs < existingLastTs;
       const combined = Array.isArray(prevCandles) && prevCandles.length
-        ? (isStalePull ? [...incomingSource, ...prevCandles] : [...prevCandles, ...incomingSource])
+        ? (isStalePull
+            ? (triggerSource !== 'kite_ws_live'
+                ? [...prevCandles, ...incomingSource, ...prevCandles.filter((b) => Number(b?.ts) > incomingMaxTs)]
+                : [...incomingSource, ...prevCandles])
+            : [...prevCandles, ...incomingSource])
         : incomingSource;
       const { candles, days } = pruneCandlesToMaxDays(combined, INTRADAY_MAX_DAYS);
       if (!candles.length) continue;

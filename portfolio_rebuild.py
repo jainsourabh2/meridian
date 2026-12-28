@@ -385,13 +385,14 @@ def _build_holding_record(
                         fx_ratio = new_fx / old_fx
                         split_old_cls = old_close * fx_ratio if old_close > 0 else 0.0
                 split_ratio = detect_split_ratio(ltp, split_old_cls, close) if (split_old_cls > 0 and close > 0) else None
-                if fx_ratio != 1.0 or split_ratio is not None:
+                price_moved = old_ltp <= 0 or abs(ltp - old_ltp) / old_ltp >= 1e-4
+                if fx_ratio != 1.0 or split_ratio is not None or price_moved:
                     if fx_ratio != 1.0:
                         tech = scale_tech_prices(tech, fx_ratio, px_hint=ltp)
                     tech = sync_tech_with_live_ltp(
                         tech,
                         ltp,
-                        old_close=(split_old_cls if split_old_cls > 0 else None),
+                        old_close=(split_old_cls if (fx_ratio != 1.0 or split_ratio is not None) and split_old_cls > 0 else None),
                         new_prev_close=close,
                         allow_52w_stretch=False,
                     )
@@ -412,8 +413,15 @@ def _build_holding_record(
                         c_ser = scale_series_prices(c_ser, c_fx_r)
                     c_old_c = c_last_c * c_fx_r if c_last_c > 0 else 0.0
                     c_sp = detect_split_ratio(ltp, c_old_c, close) if (c_old_c > 0 and close > 0 and ltp > 0) else None
-                    if ltp > 0 and (c_fx_r != 1.0 or c_sp is not None):
-                        c_tech = sync_tech_with_live_ltp(c_tech, ltp, old_close=(c_old_c or None), new_prev_close=close, allow_52w_stretch=False)
+                    c_moved = c_old_c <= 0 or abs(ltp - c_old_c) / c_old_c >= 1e-4
+                    if ltp > 0 and (c_fx_r != 1.0 or c_sp is not None or c_moved):
+                        c_tech = sync_tech_with_live_ltp(
+                            c_tech,
+                            ltp,
+                            old_close=(c_old_c if (c_fx_r != 1.0 or c_sp is not None) and c_old_c > 0 else None),
+                            new_prev_close=close,
+                            allow_52w_stretch=False,
+                        )
                     if c_ser is not None and c_sp is not None:
                         c_ser = scale_series_prices(c_ser, c_sp)
                     tech = c_tech
@@ -424,10 +432,13 @@ def _build_holding_record(
                     skip_cached_series = True
             else:
                 c_sp = detect_split_ratio(ltp, c_last_c, close) if (c_last_c > 0 and close > 0 and ltp > 0) else None
+                c_moved = c_last_c <= 0 or abs(ltp - c_last_c) / c_last_c >= 1e-4
                 if c_sp is not None:
                     tech = sync_tech_with_live_ltp(cached["tech"], ltp, old_close=c_last_c, new_prev_close=close, allow_52w_stretch=False)
                     if c_ser is not None:
                         c_ser = scale_series_prices(c_ser, c_sp)
+                elif ltp > 0 and c_moved:
+                    tech = sync_tech_with_live_ltp(cached["tech"], ltp, old_close=None, new_prev_close=close, allow_52w_stretch=False)
                 else:
                     tech = cached["tech"]
                 used_cached_tech = True

@@ -3649,6 +3649,19 @@ with tempfile.TemporaryDirectory() as td_wf:
         assert json.loads(p3c.execute("SELECT tech_json FROM market_instruments WHERE market='IN' AND sym='KUND26'").fetchone()["tech_json"])["hi52"] == 110.0
         # Pass 27 Layer 3 regression: legacy undated preserve_flags update keeps typed.asOfDate
         assert json.loads(p3c.execute("SELECT typed_metrics_json FROM market_instruments WHERE market='IN' AND sym='KUND26'").fetchone()["typed_metrics_json"])["asOfDate"] == "2026-12-20"
+        # End-to-end audit Python regressions: metrics.parse_num negative currencies, csv_import bsesymbol priority, zero -0.0 in willR/sanitize_for_json, portfolio_rebuild live LTP tech resync
+        import metrics as m_e2e, csv_import as ci_e2e
+        assert m_e2e.parse_num("-₹420.25") == -420.25
+        assert m_e2e.parse_num("-$12.50") == -12.5
+        assert m_e2e.parse_num("(₹420.25)") == -420.25
+        assert ci_e2e.map_headers(["Company Name", "BSE Symbol", "Qty", "Avg Price"])["sym"] == 1
+        assert pydb.safe_json_dumps(-0.0) == "0.0"
+        p3c.execute("INSERT OR REPLACE INTO holdings (sub, sym, market, exch, currency, token, isin, name, sector, tier, qty, avg, ltp, close, inv, cur, pnl, pnl_pct, day_chg, day_pct, wt, fundamentals_json, tech_json) VALUES ('p24_u', 'SYNC28', 'IN', 'NSE', 'INR', 0, '', 'Sync28', 'IT', 'B', 10, 1000, 1000, 1000, 10000, 10000, 0, 0, 0, 0, 50, ?, ?)", (json.dumps({"pe": "20x"}), json.dumps({"bars": 250, "rsi": 55.0, "s1": 960.0, "sl": 930.0, "slPct": -7.0, "sma50": 980.0, "lastDate": "2026-12-24"})))
+        p3c.execute("INSERT INTO broker_holdings (sub, broker_id, market, sym, name, exch, token, isin, currency, qty, avg, ltp, close, pnl) VALUES ('p24_u', 'zerodha', 'IN', 'SYNC28', 'Sync28', 'NSE', 0, '', 'INR', 10, 1000, 900, 950, -1000)")
+        p3c.commit()
+        port_s28 = pr24.rebuild_user_portfolio(p3c, "p24_u", {})
+        s28_t = next(h for h in port_s28["holdings"] if h["sym"] == "SYNC28")["tech"]
+        assert s28_t.get("sl") is not None and s28_t["sl"] < 900.0, f"Broker sync LTP drop must resync tech.sl below live LTP: {s28_t}"
     finally:
         p3c.close()
 

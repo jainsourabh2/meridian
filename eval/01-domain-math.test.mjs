@@ -76,8 +76,10 @@ describe('format.js helpers', () => {
     assert.equal(fmtPct(-4.56, true, 2), '−4.56%');
     assert.equal(fmtQty(10), '10');
     assert.equal(fmtQty(0.4250), '0.425');
-    assert.equal(fmtPrice(1250), '₹1,250');
-    assert.equal(fmtPrice(-1250), '−₹1,250');
+    assert.equal(fmtPrice(1250), '₹1,250.00');
+    assert.equal(fmtPrice(-1250), '−₹1,250.00');
+    assert.equal(fmtPrice(456.75), '₹456.75');
+    assert.equal(fmtPrice(999.96), '₹999.96');
     assert.equal(fmtInr(Infinity), '-');
     assert.equal(fmtPct(-Infinity), '-');
     assert.equal(fmtUsd(NaN), '-');
@@ -4054,7 +4056,7 @@ describe('Consolidated Security Audit frontend regressions (M5, M6, M9, L1)', ()
     assert.equal(fmtUsd(-0.0001), '$0.00');
     assert.equal(fmtPct(-0.001, false, 1), '0.0%');
     assert.equal(fmtDisplayPrice(1720, true, true, 86), '$20.00');
-    assert.equal(fmtDisplayPrice(1720, false, true, 86), '₹1,720');
+    assert.equal(fmtDisplayPrice(1720, false, true, 86), '₹1,720.00');
     assert.equal(fmtDisplayPrice(99.5, false, true, 86), '₹99.50');
 
     // 2. parseMetricNum handles negative currency prefixes, accounting parens, and rejects ISO dates
@@ -4998,5 +5000,44 @@ describe('Consolidated Security Audit frontend regressions (M5, M6, M9, L1)', ()
     assert.equal(sum.totalGst, Number((buyCost.gst + sellCost.gst).toFixed(2)));
     assert.equal(sum.totalStampDuty, Number((buyCost.stampDuty + sellCost.stampDuty).toFixed(2)));
     assert.equal(sum.netWinRatePct, 50);
+
+    // 6. End-to-end audit regressions: brokerage leg-sum parity, describeTradeSettlement pre-15:20 & flat,
+    //    prior-day OPEN auto-settle & post-close wall-clock clamp, zero -0 in market breadth, 2dp buildMcpPrompt
+    const legEdge1 = computeIntradayTradeCosts({ signal: 'BUY', price: 100.16, exitPrice: 100.16 }, { capitalPerTrade: 10016 });
+    assert.equal(legEdge1.brokerage, Number((legEdge1.buyBrokerage + legEdge1.sellBrokerage).toFixed(2)), 'brokerage must equal exact buyBrokerage + sellBrokerage');
+    const legEdge2 = computeIntradayTradeCosts({ signal: 'BUY', price: 100.20, exitPrice: 100.20 }, { capitalPerTrade: 10020 });
+    assert.equal(legEdge2.brokerage, Number((legEdge2.buyBrokerage + legEdge2.sellBrokerage).toFixed(2)));
+
+    const { describeTradeSettlement } = await import('../src/utils/intradayConstants.js');
+    const flatEarlyClose = describeTradeSettlement({ status: 'CLOSED', exitPrice: 1000, exitTimeIst: '15:15', pnlPct: 0 });
+    assert.ok(flatEarlyClose.subLabel.includes('Session close'), `Pre-15:20 close should say Session close: ${flatEarlyClose.subLabel}`);
+    assert.ok(flatEarlyClose.detail.includes('Flat'), `0% close should label Flat not Profit: ${flatEarlyClose.detail}`);
+
+    const { applyLiveTicksToTradeBook } = await import('../src/utils/intradayLiveOverlay.js');
+    const tPrev = Math.floor(Date.parse('2026-12-27T10:00:00+05:30') / 1000);
+    const priorOpenSettled = applyLiveTicksToTradeBook(
+      { items: [{ id: 'p1', tradeDate: '2026-12-27', symbol: 'TCS', strategyId: 'alpha_consensus', signal: 'BUY', candleTs: tPrev, price: 3500, exitPrice: 3520, exitTimeIst: '15:15', status: 'OPEN' }] },
+      {},
+      { isNseOpen: false, nowMs: Date.parse('2026-12-28T07:30:00+05:30') }
+    );
+    assert.equal(priorOpenSettled.items[0].status, 'CLOSED', 'Prior-day OPEN row must auto-settle cleanly');
+    assert.equal(priorOpenSettled.items[0].exitTimeIst, '15:15');
+
+    const postCloseClamped = applyLiveTicksToTradeBook(
+      { items: [{ id: 'p2', tradeDate: '2026-12-28', symbol: 'TCS', strategyId: 'alpha_consensus', signal: 'BUY', candleTs: Math.floor(Date.parse('2026-12-28T10:00:00+05:30') / 1000), price: 3500, exitPrice: 3520, exitTs: Math.floor(Date.parse('2026-12-28T15:15:00+05:30') / 1000), exitTimeIst: '15:15', status: 'OPEN' }] },
+      {},
+      { isNseOpen: false, nowMs: Date.parse('2026-12-28T20:45:00+05:30') }
+    );
+    assert.equal(postCloseClamped.items[0].status, 'CLOSED');
+    assert.equal(postCloseClamped.items[0].exitTimeIst, '15:20', 'Post-close wall-clock settlement must clamp to 15:20 IST');
+
+    const { computeIntradayMarketBreadth, computeIntradayIndicators } = await import('../src/utils/intradayIndicators.js');
+    const tBr = Math.floor(Date.parse('2026-12-28T09:15:00+05:30') / 1000);
+    const brCandles = [{ ts: tBr, istDate: '2026-12-28', istTime: '09:15', o: 10000, h: 10000, l: 9999.99, c: 9999.99, v: 1000 }];
+    const brMap = computeIntradayMarketBreadth([{ sym: 'TEST', candles: brCandles }], new Map([['TEST', computeIntradayIndicators(brCandles)]]));
+    assert.ok(!Object.is(brMap.get(tBr).niftyRetOpenPct, -0), 'computeIntradayMarketBreadth must never emit -0');
+
+    const mcp2dp = buildMcpPrompt([{ sym: 'TCS', exch: 'NSE', action: 'Buy', qty: 5, triggerPrice: 3500, limitPrice: 3510.5, status: 'queued' }]);
+    assert.ok(mcp2dp.includes('trigger ₹3500.00') && mcp2dp.includes('limit ₹3510.50'), `Expected 2dp MCP prompt prices: ${mcp2dp}`);
   });
 });

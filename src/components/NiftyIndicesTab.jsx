@@ -73,7 +73,10 @@ export default function NiftyIndicesTab({
     try {
       const r = await apiGet(`/api/indices?index=${encodeURIComponent(idx)}`, fresh ? { fresh: true } : undefined);
       if (!mountedRef.current || reqIdRef.current !== id) return;
-      if (r?.ok) setData(r);
+      if (r?.ok) {
+        setData(r);
+        setAddedSyms((prev) => (prev.size ? new Set() : prev));
+      }
       else if (!r?.aborted) {
         const msg = r?.error || 'Could not load Nifty index data';
         setLoadError(msg);

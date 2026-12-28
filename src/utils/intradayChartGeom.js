@@ -9,7 +9,7 @@ import { optNum } from './safePrimitives.js';
 
 export const CHART_W = 920;
 export const CHART_H = 400;
-export const CHART_PAD = { top: 24, right: 68, bottom: 32, left: 16 };
+export const CHART_PAD = { top: 24, right: 76, bottom: 32, left: 16 };
 export const CHART_INNER_W = CHART_W - CHART_PAD.left - CHART_PAD.right;
 
 export const volFmt = new Intl.NumberFormat('en-IN', { notation: 'compact', maximumFractionDigits: 1 });

@@ -74,7 +74,7 @@ export function computeIntradayTradeCosts(row, { capitalPerTrade = DEFAULT_INTRA
   const sellBrok = Math.min(sellValue * s.brokeragePct, s.brokerageMaxPerOrder);
   const buyBrokerage = round2ZeroSafe(buyBrok);
   const sellBrokerage = round2ZeroSafe(sellBrok);
-  const brokerage = round2ZeroSafe(buyBrok + sellBrok);
+  const brokerage = round2ZeroSafe(buyBrokerage + sellBrokerage);
   const stt = round2ZeroSafe(sellValue * s.sttSellPct);
   const exchangeTxn = round2ZeroSafe(turnover * s.exchangeTxnPct);
   const sebi = round2ZeroSafe(turnover * s.sebiPct);
@@ -280,13 +280,15 @@ export function describeTradeSettlement(row) {
   }
   if (status === 'CLOSED') {
     const isPreCloseAuto = !row.exitTimeIst || row.exitTimeIst >= INTRADAY_AUTO_SETTLE_HHMM;
-    const outcomeWord = pnl == null ? 'Settled' : pnl >= 0 ? 'Profit' : 'Loss';
+    const outcomeWord = pnl == null ? 'Settled' : pnl > 0 ? 'Profit' : pnl < 0 ? 'Loss' : 'Flat';
+    const closePrefix = isPreCloseAuto ? '10m pre-close' : 'Session close';
+    const closeDetailPrefix = isPreCloseAuto ? 'Auto-settled 10m pre-close' : 'Auto-settled at session close';
     return {
       code: 'CLOSED',
       badge: isPreCloseAuto ? 'AUTO-SETTLED 15:20' : 'AUTO-SETTLED',
       shortBadge: isPreCloseAuto ? '15:20' : 'EOD',
-      subLabel: row.exitTimeIst ? `10m pre-close · ${row.exitTimeIst}` : '10m pre-close',
-      detail: row.exitReason || `Auto-settled 10m pre-close${exitTime ? ` (${exitTime})` : ''}${pxText ? ` @ ${pxText}` : ''}${pnlTag ? ` · ${outcomeWord} (${pnlTag})` : ''}`,
+      subLabel: row.exitTimeIst ? `${closePrefix} · ${row.exitTimeIst}` : closePrefix,
+      detail: row.exitReason || `${closeDetailPrefix}${exitTime ? ` (${exitTime})` : ''}${pxText ? ` @ ${pxText}` : ''}${pnlTag ? ` · ${outcomeWord} (${pnlTag})` : ''}`,
       tone: pnl == null ? 'closed' : pnl >= 0 ? 'closed-pos' : 'closed-neg',
       isSettled: true,
       targetMet: false,

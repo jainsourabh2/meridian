@@ -48,7 +48,7 @@ const IntradayAutoPullPill = memo(function IntradayAutoPullPill({
   onTradeBookLiveSyncRef.current = onTradeBookLiveSync;
 
   useEffect(() => {
-    if (!autoPull || !isNseOpen) return undefined;
+    if (!isNseOpen) return undefined;
     const initNow = Date.now();
     nextPullAtRef.current = initNow + effIntervalMs;
     nextTbSyncAtRef.current = initNow + INTRADAY_WS_TRADEBOOK_SYNC_MS;
@@ -80,6 +80,7 @@ const IntradayAutoPullPill = memo(function IntradayAutoPullPill({
           onTradeBookLiveSyncRef.current?.();
         }
       }
+      if (!autoPull) return;
       const remaining = Math.ceil((nextPullAtRef.current - now) / 1000);
       if (remaining <= 0) {
         nextPullAtRef.current = now + effIntervalMs;

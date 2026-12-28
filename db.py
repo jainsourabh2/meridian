@@ -45,7 +45,7 @@ def sanitize_for_json(obj):
     if obj is None or isinstance(obj, (bool, int, str)):
         return obj
     if isinstance(obj, float):
-        return obj if math.isfinite(obj) else None
+        return (0.0 if obj == 0 else obj) if math.isfinite(obj) else None
     if isinstance(obj, dict):
         return {str(k): sanitize_for_json(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):

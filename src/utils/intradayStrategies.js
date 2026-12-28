@@ -253,6 +253,13 @@ function isBullCandle(bar, minRatio = 0.52) {
   return bar.c > bar.o && (bar.h > bar.l ? (bar.c - bar.l) / (bar.h - bar.l) >= minRatio : true);
 }
 
+function fmtPx(v) {
+  const n = optNum(v);
+  if (n == null) return '—';
+  const r = Math.round(n * 100) / 100;
+  return `₹${Math.abs(r).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
 function isBearCandle(bar, minRatio = 0.52) {
   return bar.c < bar.o && (bar.h > bar.l ? (bar.h - bar.c) / (bar.h - bar.l) >= minRatio : true);
 }
@@ -266,14 +273,14 @@ function evalGapFill(ctx, prefix = '') {
     return {
       want: 'BUY',
       riskProfile: GAP_RUNNER_RP,
-      reason: `${prefix}Gap-Down ${gapPct.toFixed(2)}% reclaimed below PDC ₹${round2(pdc)} (VWAP ₹${round2(vw)}, breadth ${abVwapPct.toFixed(0)}%)`,
+      reason: `${prefix}Gap-Down ${gapPct.toFixed(2)}% reclaimed below PDC ${fmtPx(pdc)} (VWAP ${fmtPx(vw)}, breadth ${abVwapPct.toFixed(0)}%)`,
     };
   }
   if (gapPct >= 0.35 && gapPct <= 2.8 && b.c > pdc + 0.2 * atr && b.c < vw && isBearCandle(b, 0.52) && abVwapPct <= 54 && nifty15mMomPct <= 0.10) {
     return {
       want: 'SELL',
       riskProfile: GAP_RUNNER_RP,
-      reason: `${prefix}Gap-Up +${gapPct.toFixed(2)}% rejected < VWAP ₹${round2(vw)} above PDC ₹${round2(pdc)} (breadth ${abVwapPct.toFixed(0)}%)`,
+      reason: `${prefix}Gap-Up +${gapPct.toFixed(2)}% rejected < VWAP ${fmtPx(vw)} above PDC ${fmtPx(pdc)} (breadth ${abVwapPct.toFixed(0)}%)`,
     };
   }
   return null;
@@ -288,14 +295,14 @@ function evalTtmSqueeze(ctx, prefix = '') {
     return {
       want: 'BUY',
       riskProfile: TREND_RUNNER_RP,
-      reason: `${prefix}TTM Volatility Squeeze expansion > VWAP ₹${round2(vw)}, EMA200 & Daily EMA5 (RVOL ${slotRvol.toFixed(1)}x, breadth ${abVwapPct.toFixed(0)}%)`,
+      reason: `${prefix}TTM Volatility Squeeze expansion > VWAP ${fmtPx(vw)}, EMA200 & Daily EMA5 (RVOL ${slotRvol.toFixed(1)}x, breadth ${abVwapPct.toFixed(0)}%)`,
     };
   }
   if (b.c < vw && e9 < e21 && (e200 == null || b.c < e200) && (de5 == null || b.c <= de5 * 1.005) && abVwapPct <= 48 && rvolOk && adrUsed <= 0.85 && isBearCandle(b, 0.55)) {
     return {
       want: 'SELL',
       riskProfile: TREND_RUNNER_RP,
-      reason: `${prefix}TTM Volatility Squeeze breakdown < VWAP ₹${round2(vw)}, EMA200 & Daily EMA5 (RVOL ${slotRvol.toFixed(1)}x, breadth ${abVwapPct.toFixed(0)}%)`,
+      reason: `${prefix}TTM Volatility Squeeze breakdown < VWAP ${fmtPx(vw)}, EMA200 & Daily EMA5 (RVOL ${slotRvol.toFixed(1)}x, breadth ${abVwapPct.toFixed(0)}%)`,
     };
   }
   return null;
@@ -308,14 +315,14 @@ function evalCprBreakout(ctx, prefix = '') {
     return {
       want: 'BUY',
       riskProfile: TREND_RUNNER_RP,
-      reason: `${prefix}Tight CPR Breakout > TC ₹${round2(cprTc)} (width ${cprW.toFixed(2)}%, breadth ${abVwapPct.toFixed(0)}%) above VWAP, Daily EMA5 & SuperTrend`,
+      reason: `${prefix}Tight CPR Breakout > TC ${fmtPx(cprTc)} (width ${cprW.toFixed(2)}%, breadth ${abVwapPct.toFixed(0)}%) above VWAP, Daily EMA5 & SuperTrend`,
     };
   }
   if (b.c < cprBc && p.c >= cprBc && b.c < vw && (de5 == null || b.c < de5) && stD === -1 && abVwapPct <= 44 && adrUsed <= 0.85 && isBearCandle(b, 0.55)) {
     return {
       want: 'SELL',
       riskProfile: TREND_RUNNER_RP,
-      reason: `${prefix}Tight CPR Breakdown < BC ₹${round2(cprBc)} (width ${cprW.toFixed(2)}%, breadth ${abVwapPct.toFixed(0)}%) below VWAP, Daily EMA5 & SuperTrend`,
+      reason: `${prefix}Tight CPR Breakdown < BC ${fmtPx(cprBc)} (width ${cprW.toFixed(2)}%, breadth ${abVwapPct.toFixed(0)}%) below VWAP, Daily EMA5 & SuperTrend`,
     };
   }
   return null;
@@ -329,14 +336,14 @@ function evalVwapReclaim(ctx, prefix = '') {
     return {
       want: 'BUY',
       riskProfile: CLEAN_RUNNER_RP,
-      reason: `${prefix}Fresh VWAP Reclaim > ₹${round2(vw)} & EMA9/200 (RVOL ${slotRvol.toFixed(1)}x, breadth ${abVwapPct.toFixed(0)}%, RSI ${round2(rsi) ?? '—'})`,
+      reason: `${prefix}Fresh VWAP Reclaim > ${fmtPx(vw)} & EMA9/200 (RVOL ${slotRvol.toFixed(1)}x, breadth ${abVwapPct.toFixed(0)}%, RSI ${round2(rsi) ?? '—'})`,
     };
   }
   if (p.c > pVw && b.c < vw && b.c < e9 && isBearCandle(b, 0.52) && (vw - b.c) <= 1.2 * atr && rvolOk && abVwapPct <= 48 && (e200 == null || b.c < e200) && (rsi == null || (rsi <= 52 && rsi >= 32))) {
     return {
       want: 'SELL',
       riskProfile: CLEAN_RUNNER_RP,
-      reason: `${prefix}Fresh VWAP Rejection < ₹${round2(vw)} & EMA9/200 (RVOL ${slotRvol.toFixed(1)}x, breadth ${abVwapPct.toFixed(0)}%, RSI ${round2(rsi) ?? '—'})`,
+      reason: `${prefix}Fresh VWAP Rejection < ${fmtPx(vw)} & EMA9/200 (RVOL ${slotRvol.toFixed(1)}x, breadth ${abVwapPct.toFixed(0)}%, RSI ${round2(rsi) ?? '—'})`,
     };
   }
   return null;
@@ -349,14 +356,14 @@ function evalSuperTrendHtf(ctx, prefix = '') {
     return {
       want: 'BUY',
       riskProfile: TREND_RUNNER_RP,
-      reason: `${prefix}SuperTrend(10,3.5) bull flip > ₹${round2(stVal)}, VWAP, EMA200 & 15m HTF (breadth ${abVwapPct.toFixed(0)}%, RSI ${round2(rsi) ?? '—'})`,
+      reason: `${prefix}SuperTrend(10,3.5) bull flip > ${fmtPx(stVal)}, VWAP, EMA200 & 15m HTF (breadth ${abVwapPct.toFixed(0)}%, RSI ${round2(rsi) ?? '—'})`,
     };
   }
   if (stD === -1 && abVwapPct <= 48 && b.c < b.o && b.c < vw && (e200 == null || b.c < e200) && (de5 == null || b.c <= de5 * 1.005) && bar15Trend <= 0 && (rsi == null || (rsi <= 50 && rsi >= 26))) {
     return {
       want: 'SELL',
       riskProfile: TREND_RUNNER_RP,
-      reason: `${prefix}SuperTrend(10,3.5) bear flip < ₹${round2(stVal)}, VWAP, EMA200 & 15m HTF (breadth ${abVwapPct.toFixed(0)}%, RSI ${round2(rsi) ?? '—'})`,
+      reason: `${prefix}SuperTrend(10,3.5) bear flip < ${fmtPx(stVal)}, VWAP, EMA200 & 15m HTF (breadth ${abVwapPct.toFixed(0)}%, RSI ${round2(rsi) ?? '—'})`,
     };
   }
   return null;
@@ -372,14 +379,14 @@ function evalMacdTight(ctx, prefix = '') {
     return {
       want: 'BUY',
       riskProfile: CLEAN_RUNNER_RP,
-      reason: `${prefix}MACD Signal Cross > 0 near VWAP ₹${round2(vw)}, > EMA200 & Daily EMA5 (RVOL ${slotRvol.toFixed(1)}x, Hist +${mh.toFixed(2)})`,
+      reason: `${prefix}MACD Signal Cross > 0 near VWAP ${fmtPx(vw)}, > EMA200 & Daily EMA5 (RVOL ${slotRvol.toFixed(1)}x, Hist +${mh.toFixed(2)})`,
     };
   }
   if (pMh >= 0 && mh < 0 && abVwapPct <= 46 && b.c < vw && (vw - b.c) <= 1.4 * atr && (e200 == null || b.c < e200) && (de5 == null || b.c < de5) && rvolOk && adrUsed <= 0.85 && isBearCandle(b, 0.55) && (rsi == null || (rsi <= 52 && rsi >= 32))) {
     return {
       want: 'SELL',
       riskProfile: CLEAN_RUNNER_RP,
-      reason: `${prefix}MACD Signal Cross < 0 near VWAP ₹${round2(vw)}, < EMA200 & Daily EMA5 (RVOL ${slotRvol.toFixed(1)}x, Hist ${mh.toFixed(2)})`,
+      reason: `${prefix}MACD Signal Cross < 0 near VWAP ${fmtPx(vw)}, < EMA200 & Daily EMA5 (RVOL ${slotRvol.toFixed(1)}x, Hist ${mh.toFixed(2)})`,
     };
   }
   return null;
@@ -440,14 +447,14 @@ const STRATEGY_EVALUATORS = {
       return {
         want: 'BUY',
         riskProfile: TREND_RUNNER_RP,
-        reason: `15m ORB Bear Trap reclaim > ORB Low ₹${round2(oLo)} (Daily EMA5 support, breadth ${abVwapPct.toFixed(0)}%)`,
+        reason: `15m ORB Bear Trap reclaim > ORB Low ${fmtPx(oLo)} (Daily EMA5 support, breadth ${abVwapPct.toFixed(0)}%)`,
       };
     }
     if (bullTrap) {
       return {
         want: 'SELL',
         riskProfile: TREND_RUNNER_RP,
-        reason: `15m ORB Bull Trap rejection < ORB High ₹${round2(oHi)} (Daily EMA5 cap, breadth ${abVwapPct.toFixed(0)}%)`,
+        reason: `15m ORB Bull Trap rejection < ORB High ${fmtPx(oHi)} (Daily EMA5 cap, breadth ${abVwapPct.toFixed(0)}%)`,
       };
     }
     return null;
@@ -764,8 +771,12 @@ export function evaluateIntradayStrategy(
       (lastBar.istDate < nowParts.day || (lastBar.istDate === nowParts.day && nowParts.hhmm >= MIS_SQUARE_OFF_HHMM))
     );
     if (shouldClockAutoSettle) {
-      const settleTime = lastBar.istDate === nowParts.day ? nowParts.hhmm : lastBar.istTime;
-      closeOpenPos(lastBar.c, lastBar, lastIdx, 'CLOSED', 'AUTO_SETTLE_1520', settleTime);
+      const isSameDayClock = lastBar.istDate === nowParts.day;
+      const settleTime = isSameDayClock
+        ? (nowParts.hhmm > INTRADAY_CLOSE_TICK_HHMM ? MIS_SQUARE_OFF_HHMM : nowParts.hhmm)
+        : lastBar.istTime;
+      const closeTag = isSameDayClock || settleTime >= MIS_SQUARE_OFF_HHMM ? 'AUTO_SETTLE_1520' : '';
+      closeOpenPos(lastBar.c, lastBar, lastIdx, 'CLOSED', closeTag, settleTime);
     } else {
       const rawPct = pos.price > 0
         ? (pos.side === 'BUY'
@@ -916,10 +927,11 @@ export function buildTradeBookEntriesForDay(
   targetIstDate,
   precomputedIndicators = null,
   precomputedEval = null,
-  marketBreadthByTs = null
+  marketBreadthByTs = null,
+  opts = null
 ) {
   if (!symbol || !targetIstDate || !Array.isArray(candles) || !candles.length) return [];
-  const evalRes = precomputedEval || evaluateIntradayStrategy(candles, strategyId, precomputedIndicators, marketBreadthByTs);
+  const evalRes = precomputedEval || evaluateIntradayStrategy(candles, strategyId, precomputedIndicators, marketBreadthByTs, opts);
   const daySigs = evalRes.signals.filter((s) => s.istDate === targetIstDate);
   if (!daySigs.length) return [];
 

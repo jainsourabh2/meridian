@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { BookOpen, Calculator, Plus, Trash2 } from 'lucide-react';
 import { apiDelete, apiGet, apiPost } from '../utils/api';
-import { fmtInr, fmtUsd, isUsHolding } from '../utils/format';
+import { fmtInr, fmtInrExact, fmtUsd, isUsHolding } from '../utils/format';
 import { computePositionSize } from '../utils/planningMath';
 import { safePositiveFx } from '../utils/safePrimitives';
 import { useMountedRef } from '../hooks/useMountedRef';
@@ -209,7 +209,7 @@ export default function PositionSizerAndJournal({
                   limitPrice: toInr(entryNum),
                   triggerPrice: null,
                   estProceeds: 0,
-                  note: `Sized for ${riskPct}% risk (SL ${ccySym}${sl}, R:R ${rr}:1)`,
+                  note: `Sized for ${riskPct}% risk (SL ${showUsd ? fmtUsd(Number(sl)) : fmtInrExact(Number(sl))}, R:R ${rr}:1)`,
                 });
               }}
             >
@@ -258,7 +258,7 @@ export default function PositionSizerAndJournal({
               </span>
               <span className="muted num" style={{ fontSize: '0.66rem', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                 {String(en.createdAt || '').slice(0, 10)}
-                {entryPx != null && ` · ${showUsd ? fmtUsd(entryPx / safeFx) : `₹${entryPx}`}`}
+                {entryPx != null && ` · ${showUsd ? fmtUsd(entryPx / safeFx) : fmtInrExact(entryPx)}`}
                 <button type="button" className="btn btn-ghost" style={{ padding: 2 }} onClick={() => handleDelJournal(en.id)} disabled={saving} aria-label={`Delete journal entry ${en.title || ''}`} title="Delete journal entry"><Trash2 size={11} /></button>
               </span>
             </div>

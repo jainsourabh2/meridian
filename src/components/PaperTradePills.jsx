@@ -126,7 +126,7 @@ export function CheckpointPills({ checkpoints = {}, compact = true }) {
           <span
             key={def.key}
             className="num"
-            title={`${def.label} (${cp.actualDate}): close ${cp.price} · directional ${fmtPct(cp.pnlPct, true)} (${cp.verdict})`}
+            title={`${def.label} (${cp.actualDate}): close ${Number.isFinite(Number(cp.price)) ? Number(cp.price).toFixed(2) : cp.price} · directional ${fmtPct(cp.pnlPct, true)} (${cp.verdict})`}
             style={{
               padding: compact ? '1px 5px' : '3px 7px',
               borderRadius: 4,

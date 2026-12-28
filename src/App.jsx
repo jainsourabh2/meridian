@@ -213,12 +213,15 @@ function WorkspaceApp() {
   watchlistSetterRef.current = setWatchlist;
   watchlistMutationSeqRef.current = getWatchlistMutationSeq;
 
-  const liveWatchlist = useMemo(
-    () => (liveStreamEnabled && liveStreamStatus?.state === 'connected'
-      ? applyLiveTicksToWatchlist(watchlist, liveTicks, { pricesUpdatedAt })
-      : watchlist),
-    [watchlist, liveStreamEnabled, liveStreamStatus?.state, liveTicks, pricesUpdatedAt]
-  );
+  const liveWatchlist = useMemo(() => {
+    const hasTicks = Boolean(liveTicks && Object.keys(liveTicks).length > 0);
+    const active = Boolean(
+      liveStreamEnabled && (liveStreamStatus?.state === 'connected' || (liveStreamStatus?.state === 'connecting' && hasTicks))
+    );
+    return active
+      ? applyLiveTicksToWatchlist(watchlist, liveTicks, { pricesUpdatedAt: pricesMeta?.inUpdatedAt || '' })
+      : watchlist;
+  }, [watchlist, liveStreamEnabled, liveStreamStatus?.state, liveTicks, pricesMeta?.inUpdatedAt]);
 
   const {
     pendingCount,

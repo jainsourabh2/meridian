@@ -211,7 +211,7 @@ def _compute_oscillators(highs, lows, closes, vols, ltp, n):
     if n >= 14:
         hh, ll = max(highs[-14:]), min(lows[-14:])
         hh14, ll14 = round(hh, 4), round(ll, 4)
-        willr = round(-100 * (hh - ltp) / (hh - ll), 1) if (hh - ll) > 0 else -50.0
+        willr = (round(-100 * (hh - ltp) / (hh - ll), 1) + 0.0) if (hh - ll) > 0 else -50.0
 
     mfi = None
     if n >= 15 and sum(vols[-14:]) > 0:

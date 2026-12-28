@@ -93,7 +93,7 @@ def map_headers(row):
             if nh in aliases:
                 mapping[field] = idx
     # Prefer exact symbol column over company name if both appear
-    exact_sym = {"instrument", "symbol", "tradingsymbol", "ticker", "scripcode", "stocksymbol", "nsesymbol", "code"}
+    exact_sym = {"instrument", "symbol", "tradingsymbol", "ticker", "scripcode", "stocksymbol", "nsesymbol", "bsesymbol", "code"}
     for idx, cell in enumerate(row):
         if norm_header(cell) in exact_sym:
             mapping["sym"] = idx

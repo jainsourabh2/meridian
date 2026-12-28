@@ -83,10 +83,14 @@ function scheduleFlush() {
  * - Ignores stale/out-of-order ticks BEFORE mutating cumulative volume or prevClose.
  * - Folds `15:30:00–15:30:59` closing-bell ticks into the final `15:25` candle.
  */
-export function ingestKiteTickBatch(tickItems, { allowedNiftySyms = null, nowMs = Date.now(), persist = true } = {}) {
+export function ingestKiteTickBatch(
+  tickItems,
+  { allowedNiftySyms = null, allowedNiftyTokens = null, nowMs = Date.now(), persist = true } = {}
+) {
   if (!Array.isArray(tickItems) || !tickItems.length) return { updated: 0, rolledOver: false };
-  const filterProvided = allowedNiftySyms != null && typeof allowedNiftySyms.has === 'function';
-  if (filterProvided && allowedNiftySyms.size === 0) {
+  const symFilterProvided = allowedNiftySyms != null && typeof allowedNiftySyms.has === 'function';
+  const tokFilterProvided = allowedNiftyTokens != null && typeof allowedNiftyTokens.has === 'function';
+  if ((symFilterProvided && allowedNiftySyms.size === 0) || (tokFilterProvided && allowedNiftyTokens.size === 0)) {
     return { updated: 0, rolledOver: false };
   }
   let updated = 0;
@@ -95,8 +99,11 @@ export function ingestKiteTickBatch(tickItems, { allowedNiftySyms = null, nowMs 
   for (let i = 0; i < tickItems.length; i += 1) {
     const tick = tickItems[i];
     if (!tick || typeof tick !== 'object') continue;
+    // Strictly isolate NSE Nifty 50 ticks so BSE holdings for the same symbol never collide on volume/OHLC
+    if (tick.exch && String(tick.exch).trim().toUpperCase() !== 'NSE') continue;
+    if (tokFilterProvided && !allowedNiftyTokens.has(tick.token)) continue;
     const sym = String(tick.sym || '').trim().toUpperCase().replace(/\.(?:IN|NS|BO)$/i, '');
-    if (!sym || (filterProvided && !allowedNiftySyms.has(sym))) continue;
+    if (!sym || (symFilterProvided && !allowedNiftySyms.has(sym))) continue;
     const ltp = optNum(tick.ltp);
     if (ltp == null || ltp <= 0) continue;
 
@@ -243,12 +250,14 @@ export function reconcileIntradayWsFromRest(rows) {
       st.day = restLast.istDate || st.day;
       st.dirty = false;
     } else if (restLast.ts === st.bar.ts) {
+      const restV = optNum(restLast.v) || 0;
+      const isRealRestBar = !restLast.syntheticQuote && (restV > 0 || restLast.h !== restLast.l);
       st.bar = {
         ...st.bar,
-        o: optNum(restLast.o) > 0 ? restLast.o : st.bar.o,
+        o: isRealRestBar && optNum(restLast.o) > 0 ? restLast.o : st.bar.o,
         h: Math.max(optNum(restLast.h) || 0, optNum(st.bar.h) || 0) || st.bar.h,
         l: Math.min(optNum(restLast.l) || Infinity, optNum(st.bar.l) || Infinity),
-        v: Math.max(optNum(restLast.v) || 0, optNum(st.bar.v) || 0),
+        v: isRealRestBar && restV > 0 ? Math.round(restV) : (optNum(st.bar.v) || 0),
       };
       if (!Number.isFinite(st.bar.l) || st.bar.l <= 0) st.bar.l = restLast.l || st.bar.c;
     }

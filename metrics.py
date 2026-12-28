@@ -152,12 +152,19 @@ def parse_num(s):
         or re.search(r"\b(?:tba|pending|nil|none|nan|inf|infinity|loss)\b", st)
     ):
         return None
-    st = re.sub(r"^(?:[~≈*+]|rs\.?|inr|usd|₹|\$|inst\.?|insider|prom\.?|\s)+", "", st)
-    m = re.match(r"^(\()?\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*(?:[%x]\s*)?(\))?", st)
+    neg_paren = st.startswith("(") and st.endswith(")")
+    if neg_paren:
+        st = st[1:-1].strip()
+    st = re.sub(r"^(?:[~≈*]|inst\.?|insider|prom\.?|\s)+", "", st)
+    sign = -1.0 if st.startswith("-") else 1.0
+    if st[:1] in ("+", "-"):
+        st = st[1:].strip()
+    st = re.sub(r"^(?:rs\.?|inr|usd|₹|\$|\s)+", "", st)
+    m = re.match(r"^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*(?:[%x]\s*)?", st)
     if not m:
         return None
-    n = float(m.group(2))
-    if m.group(1) == "(" and m.group(3) == ")":
+    n = float(m.group(1))
+    if neg_paren or sign < 0:
         n = -abs(n)
     return n if math.isfinite(n) else None
 

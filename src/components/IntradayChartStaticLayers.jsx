@@ -51,7 +51,7 @@ const IntradayChartStaticLayers = memo(function IntradayChartStaticLayers({
         <g key={i}>
           <line x1={pad.left} x2={W - pad.right} y1={t.y} y2={t.y} className="intraday-grid-line" />
           <text x={W - pad.right + 6} y={t.y + 3.5} className="intraday-axis-text num">
-            {t.val >= 1000 ? t.val.toFixed(0) : t.val.toFixed(1)}
+            {t.val.toFixed(2)}
           </text>
         </g>
       ))}
@@ -202,24 +202,29 @@ const IntradayChartStaticLayers = memo(function IntradayChartStaticLayers({
 
       {/* BUY (▲) and SELL (▼) Strategy Signal Markers + Trade Connector + Settlement Exit Markers (TARGET / TRAIL / SL / 15:20 AUTO) */}
       {showSignals && signals.map((sig) => {
-        const b = candles[sig.relIdx];
+        const b = sig.relIdx != null ? candles[sig.relIdx] : null;
         const bLo = optNum(b?.l);
         const bHi = optNum(b?.h);
-        if (!b || bLo == null || bHi == null) return null;
-        const cx = geom.xOf(sig.relIdx);
-        const entryPx = optNum(sig.price) ?? optNum(b.c);
-        const entryY = entryPx != null ? Math.max(pad.top + 8, Math.min(pad.top + priceH - 8, geom.yOf(entryPx))) : null;
-        const isBuy = sig.signal === 'BUY';
-        const baseY = isBuy
-          ? Math.min(pad.top + priceH - 18, geom.yOf(bLo) + 12)
-          : Math.max(pad.top + 22, geom.yOf(bHi) - 12);
-        const fill = isBuy ? '#10b981' : '#ef4444';
-        const tri = isBuy
-          ? `${cx},${baseY - 6} ${cx - 5.5},${baseY + 4} ${cx + 5.5},${baseY + 4}`
-          : `${cx},${baseY + 6} ${cx - 5.5},${baseY - 4} ${cx + 5.5},${baseY - 4}`;
+        const hasEntry = Boolean(b && bLo != null && bHi != null);
         const exitPx = optNum(sig.exitPrice);
         const isSettled = sig.status && sig.status !== 'OPEN';
-        const hasExitMarker = Boolean(isSettled && sig.exitRelIdx != null && exitPx != null);
+        const hasExitMarker = Boolean(isSettled && sig.exitRelIdx != null && candles[sig.exitRelIdx] && exitPx != null);
+        if (!hasEntry && !hasExitMarker) return null;
+        const cx = hasEntry ? geom.xOf(sig.relIdx) : null;
+        const entryPx = hasEntry ? (optNum(sig.price) ?? optNum(b.c)) : null;
+        const entryY = entryPx != null ? Math.max(pad.top + 8, Math.min(pad.top + priceH - 8, geom.yOf(entryPx))) : null;
+        const isBuy = sig.signal === 'BUY';
+        const baseY = hasEntry
+          ? (isBuy
+              ? Math.min(pad.top + priceH - 18, geom.yOf(bLo) + 12)
+              : Math.max(pad.top + 22, geom.yOf(bHi) - 12))
+          : null;
+        const fill = isBuy ? '#10b981' : '#ef4444';
+        const tri = hasEntry
+          ? (isBuy
+              ? `${cx},${baseY - 6} ${cx - 5.5},${baseY + 4} ${cx + 5.5},${baseY + 4}`
+              : `${cx},${baseY + 6} ${cx - 5.5},${baseY - 4} ${cx + 5.5},${baseY - 4}`)
+          : '';
         const exX = hasExitMarker ? geom.xOf(sig.exitRelIdx) : null;
         const exY = hasExitMarker ? Math.max(pad.top + 10, Math.min(pad.top + priceH - 10, geom.yOf(exitPx))) : null;
         const pnlNum = optNum(sig.pnlPct);
@@ -245,7 +250,7 @@ const IntradayChartStaticLayers = memo(function IntradayChartStaticLayers({
           : 'C';
         return (
           <g key={`sig-${sig.ts}-${sig.signal}`} className="intraday-sig-marker">
-            {hasExitMarker && entryY != null && exX != null && exY != null && sig.exitRelIdx !== sig.relIdx && (
+            {hasEntry && hasExitMarker && entryY != null && exX != null && exY != null && sig.exitRelIdx !== sig.relIdx && (
               <line
                 x1={cx}
                 y1={entryY}
@@ -257,20 +262,22 @@ const IntradayChartStaticLayers = memo(function IntradayChartStaticLayers({
                 opacity="0.72"
               />
             )}
-            {sig.isReversal && (
+            {hasEntry && sig.isReversal && (
               <circle cx={cx} cy={baseY} r="9" fill="none" stroke="#f59e0b" strokeWidth="1.5" opacity="0.95" />
             )}
-            <polygon points={tri} fill={fill} stroke="#ffffff" strokeWidth="0.9" />
-            <text
-              x={cx}
-              y={isBuy ? baseY + 13 : baseY - 8}
-              textAnchor="middle"
-              fill={isBuy ? 'var(--profit)' : 'var(--loss)'}
-              fontSize="9"
-              fontWeight="800"
-            >
-              {isBuy ? 'B' : 'S'}
-            </text>
+            {hasEntry && <polygon points={tri} fill={fill} stroke="#ffffff" strokeWidth="0.9" />}
+            {hasEntry && (
+              <text
+                x={cx}
+                y={isBuy ? baseY + 13 : baseY - 8}
+                textAnchor="middle"
+                fill={isBuy ? 'var(--profit)' : 'var(--loss)'}
+                fontSize="9"
+                fontWeight="800"
+              >
+                {isBuy ? 'B' : 'S'}
+              </text>
+            )}
             {hasExitMarker && exX != null && exY != null && (() => {
               const isPlainAutoClose = sig.status === 'CLOSED' && !targetMet;
               return (

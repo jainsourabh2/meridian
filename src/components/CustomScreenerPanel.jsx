@@ -90,6 +90,7 @@ export default function CustomScreenerPanel({
       if (!mountedRef.current || reqId !== reqIdRef.current) return;
       if (r?.ok) {
         setResult(r);
+        setAddedSyms((prev) => (prev.size ? new Set() : prev));
         if (notify) {
           const deliv = Array.isArray(r.delivered) ? r.delivered : [];
           const status = r.notifyStatus || (

@@ -162,9 +162,31 @@ export function applyLiveTicksToTradeBook(
     const entryPx = posNum(cur.price, 0);
     if (entryPx <= 0) return cur;
 
+    // Auto-settle any prior-day OPEN row cleanly without applying next-day ticks
+    if (cur.tradeDate && nowParts.day && cur.tradeDate < nowParts.day) {
+      const fallbackPx = round2(posNum(cur.exitPrice, entryPx));
+      const pnlPct = calcTradePnlPct(cur.signal, entryPx, fallbackPx);
+      const outcome = pnlPct > 0 ? 'Profit' : pnlPct < 0 ? 'Loss' : 'Flat';
+      const settleTime = cur.exitTimeIst || INTRADAY_AUTO_SETTLE_HHMM;
+      const reasonPrefix = settleTime >= INTRADAY_AUTO_SETTLE_HHMM
+        ? 'Auto-settled 10m pre-close'
+        : 'Auto-settled at session close';
+      changed = true;
+      return {
+        ...cur,
+        status: 'CLOSED',
+        exitPrice: fallbackPx,
+        exitTimeIst: settleTime,
+        pnlPct,
+        exitReason: `${reasonPrefix} (${settleTime} IST) @ current price ${fmtInrPx(fallbackPx)} (${outcome})`,
+        liveUpdated: true,
+      };
+    }
+
     const tick = hasTicks && sym && Object.hasOwn(liveTicks, sym) ? liveTicks[sym] : null;
     const ltp = tick && !isTickStaleAgainstBase(tick, baseUpdatedAtMs) ? posNum(tick.ltp, null) : null;
     const isBuy = cur.signal === 'BUY';
+    const clampedNowHhmm = nowParts.hhmm > INTRADAY_CLOSE_TICK_HHMM ? INTRADAY_AUTO_SETTLE_HHMM : nowParts.hhmm;
 
     // Pure clock-based 15:20 IST auto-settlement fallback when no fresh tick has arrived yet
     if (ltp == null) {
@@ -172,13 +194,13 @@ export function applyLiveTicksToTradeBook(
         const fallbackPx = round2(posNum(cur.exitPrice, entryPx));
         const pnlPct = calcTradePnlPct(cur.signal, entryPx, fallbackPx);
         const outcome = pnlPct > 0 ? 'Profit' : pnlPct < 0 ? 'Loss' : 'Flat';
-        const settleTime = nowParts.hhmm;
+        const settleTime = clampedNowHhmm;
         changed = true;
         return {
           ...cur,
           status: 'CLOSED',
           exitPrice: fallbackPx,
-          exitTs: Math.floor(nowMs / 1000),
+          exitTs: nowParts.hhmm > INTRADAY_CLOSE_TICK_HHMM ? (cur.exitTs ?? Math.floor(nowMs / 1000)) : Math.floor(nowMs / 1000),
           exitTimeIst: settleTime,
           pnlPct,
           exitReason: `Auto-settled 10m pre-close (${settleTime} IST) @ current price ${fmtInrPx(fallbackPx)} (${outcome})`,
@@ -219,9 +241,9 @@ export function applyLiveTicksToTradeBook(
     );
     if (reachedAutoSettle) {
       const settlePx = round2(ltp);
-      const settleTime = liveTimeIst && liveTimeIst >= INTRADAY_AUTO_SETTLE_HHMM
+      const settleTime = liveTimeIst && liveTimeIst >= INTRADAY_AUTO_SETTLE_HHMM && liveTimeIst <= INTRADAY_CLOSE_TICK_HHMM
         ? liveTimeIst
-        : (nowParts.hhmm >= INTRADAY_AUTO_SETTLE_HHMM ? nowParts.hhmm : INTRADAY_AUTO_SETTLE_HHMM);
+        : (clampedNowHhmm >= INTRADAY_AUTO_SETTLE_HHMM ? clampedNowHhmm : INTRADAY_AUTO_SETTLE_HHMM);
       const pnlPct = calcTradePnlPct(cur.signal, entryPx, settlePx);
       const outcome = pnlPct > 0 ? 'Profit' : pnlPct < 0 ? 'Loss' : 'Flat';
       changed = true;

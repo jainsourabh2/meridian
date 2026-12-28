@@ -313,6 +313,19 @@ function getSelectedStockPayload(row, strategyId, cache, nowDate = new Date()) {
   return selectedStock;
 }
 
+export function needsPostCloseReconcile(meta, nowMs = Date.now()) {
+  const nowDate = new Date(nowMs);
+  const { day, hhmm } = getIstDateAndHhmm(nowDate);
+  const dow = new Date(`${day}T00:00:00Z`).getUTCDay();
+  if (!isTradingDayIso(day, dow).ok) return false;
+  if (hhmm < '15:31' || hhmm > '15:35') return false;
+  if (!meta?.lastPulledAt) return true;
+  const lastMs = Date.parse(meta.lastPulledAt);
+  if (!Number.isFinite(lastMs)) return true;
+  const lastIst = getIstDateAndHhmm(new Date(lastMs));
+  return lastIst.day < day || lastIst.hhmm < '15:31';
+}
+
 export function isNseIntradayLiveNow(nowDate = new Date()) {
   const { day, hhmm } = getIstDateAndHhmm(nowDate);
   const dow = new Date(`${day}T00:00:00Z`).getUTCDay();
@@ -493,8 +506,13 @@ export function foldLiveQuoteInto5mResult(parsed, liveLtp, nowMs = Date.now()) {
       l: cleanPx,
       c: cleanPx,
       v: 0,
+      syntheticQuote: true,
     });
   }
+
+  const nextRawCandles = Array.isArray(parsed.rawCandles) && parsed.rawCandles.length
+    ? [...parsed.rawCandles, { ts: nowSec, o: cleanPx, h: cleanPx, l: cleanPx, c: cleanPx, v: 0 }]
+    : undefined;
 
   const prevClose = optNum(parsed.prevClose) ?? 0;
   const dayChg = prevClose > 0 ? (Number((cleanPx - prevClose).toFixed(2)) || 0) : (parsed.dayChg || 0);
@@ -502,6 +520,7 @@ export function foldLiveQuoteInto5mResult(parsed, liveLtp, nowMs = Date.now()) {
   return {
     ...parsed,
     candles,
+    ...(nextRawCandles ? { rawCandles: nextRawCandles } : {}),
     ltp: cleanPx,
     dayChg,
     dayPct,
@@ -535,7 +554,8 @@ export async function pullNifty50IntradayCandles({ triggerSource = 'manual', for
     };
   }
 
-  if (force !== true && meta.lastPulledAt && meta.stockCount >= 40 && !backfillReady) {
+  const postCloseDue = needsPostCloseReconcile(meta, Date.now());
+  if (force !== true && !postCloseDue && meta.lastPulledAt && meta.stockCount >= 40 && !backfillReady) {
     const ageMs = Date.now() - Date.parse(meta.lastPulledAt);
     const minGap = isAuto ? MIN_AUTO_PULL_GAP_MS : MIN_MANUAL_PULL_GAP_MS;
     if (Number.isFinite(ageMs) && ageMs >= 0 && ageMs < minGap) {
@@ -718,7 +738,7 @@ export function isIntradayPullDue(nowMs = Date.now()) {
   const backfillDue =
     (meta.retainedDays?.length || 0) < Math.min(10, INTRADAY_MAX_DAYS) &&
     (nowMs - lastBackfillAttemptAt >= BACKFILL_COOLDOWN_MS);
-  if (!meta.lastPulledAt || meta.stockCount < 40 || backfillDue) return true;
+  if (!meta.lastPulledAt || meta.stockCount < 40 || backfillDue || needsPostCloseReconcile(meta, nowMs)) return true;
   const age = nowMs - Date.parse(meta.lastPulledAt);
   const gap = isKiteIntradayWsStreaming() ? INTRADAY_WS_RECONCILE_MS : (INTRADAY_PULL_INTERVAL_MS - 5_000);
   return !Number.isFinite(age) || age < 0 || age >= gap;
@@ -773,6 +793,17 @@ export function syncUserIntradayTradeBook(
   const entries = [];
   const formingCutoffs = new Map();
   let activeTradeDate = null;
+  let localIndMap = indicatorsBySym;
+  let localBreadthMap = null;
+  if (!evalByStrategy) {
+    if (!localIndMap) {
+      localIndMap = new Map();
+      for (const r of rows) {
+        if (r.candles?.length) localIndMap.set(r.sym, computeIntradayIndicators(r.candles));
+      }
+    }
+    localBreadthMap = computeIntradayMarketBreadth(rows, localIndMap);
+  }
 
   for (const row of rows) {
     if (!row.candles.length || !row.days.length) continue;
@@ -780,7 +811,7 @@ export function syncUserIntradayTradeBook(
     // Respect the next-morning 08:30 IST purge rule: never re-insert expired prior-day signals
     if (latestDay < cutoffExclusive) continue;
     if (!activeTradeDate || latestDay > activeTradeDate) activeTradeDate = latestDay;
-    const ind = indicatorsBySym?.get(row.sym) || computeIntradayIndicators(row.candles);
+    const ind = localIndMap?.get(row.sym) || computeIntradayIndicators(row.candles);
     for (const sid of strategyIds) {
       // Reconcile the entire latestDay scope (respecting user's Clear Book watermark) so repaints across 5m bar boundaries never linger
       formingCutoffs.set(`${row.sym}:${sid}:${latestDay}`, {
@@ -790,7 +821,16 @@ export function syncUserIntradayTradeBook(
         minFormingTs: 0,
       });
       const cachedEv = evalByStrategy?.get(sid)?.get(row.sym) || null;
-      const dayEntries = buildTradeBookEntriesForDay(row.sym, row.candles, sid, latestDay, ind, cachedEv);
+      const dayEntries = buildTradeBookEntriesForDay(
+        row.sym,
+        row.candles,
+        sid,
+        latestDay,
+        ind,
+        cachedEv,
+        localBreadthMap,
+        { nowDate }
+      );
       for (const ent of dayEntries) entries.push(ent);
     }
   }

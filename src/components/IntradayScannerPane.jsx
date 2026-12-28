@@ -81,6 +81,7 @@ export default function IntradayScannerPane({
               ? String(st.latestTodaySignal.status)
               : (st?.activePosition && st.activePosition !== 'FLAT' ? 'OPEN' : '');
             const todaySettle = st?.latestTodaySignal ? describeTradeSettlement(st.latestTodaySignal) : null;
+            const exitCode = todaySettle?.code || rawExit;
             const exitLabel = todaySettle
               ? todaySettle.shortBadge
               : (rawExit === 'OPEN' ? 'OPEN' : rawExit);
@@ -102,7 +103,7 @@ export default function IntradayScannerPane({
                       </span>
                     )}
                     {rawExit && (
-                      <span className={`intraday-mini-exit st-${rawExit.toLowerCase()}`} title={exitTitle}>
+                      <span className={`intraday-mini-exit st-${exitCode.toLowerCase()}`} title={exitTitle}>
                         {exitLabel}
                       </span>
                     )}

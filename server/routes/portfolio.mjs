@@ -83,9 +83,9 @@ export async function handlePortfolioRoutes(req, res, url, { sub }) {
     const port = store.getPortfolio(sub);
     if (port?.holdings?.length) {
       try {
-        const snapSig = `${port.asOf || ''}|${port.summary?.invested || 0}|${port.summary?.current || 0}|${port.summary?.pnl || 0}|${port.summary?.dayChg || 0}`;
+        const snapSig = `${store.getIstDay()}|${port.asOf || ''}|${port.summary?.invested || 0}|${port.summary?.current || 0}|${port.summary?.pnl || 0}|${port.summary?.dayChg || 0}`;
         const prev = snapshotDebounce.get(sub);
-        if (!prev || prev.sig !== snapSig || Date.now() - prev.ts > 60_000) {
+        if (!prev || prev.sig !== snapSig) {
           const { inCur, usCur } = computeMarketSplit(port.holdings);
           store.upsertPortfolioSnapshot(sub, {
             invested: port.summary?.invested || 0,

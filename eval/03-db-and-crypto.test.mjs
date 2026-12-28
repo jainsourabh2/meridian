@@ -5555,6 +5555,70 @@ describe('Consolidated Security Audit backend & DB regressions (H1, H3, H4, M1-M
           assert.deepEqual(invalidTbResp.items, [], 'Invalid symbol filter must still return empty items');
           assert.equal(hasDirtyIntradayWsBars(), false);
           assert.equal(flushIntradayWsBarsIfDirty(0).flushed, 0);
+
+          // End-to-end audit backend regressions: NSE+BSE dual-exchange volume isolation, rawCandles live fold, REST reconcile across WS rollover, needsPostCloseReconcile
+          const { needsPostCloseReconcile } = await import('../server/utils/intradayFetcher.mjs');
+          rwe28();
+          const nseTok = 738561;
+          const bseTok = 128083204;
+          const tColl = Date.parse('2026-12-28T10:05:10+05:30');
+          const collTicks = [
+            { token: nseTok, sym: 'SYNTHCOLL28', exch: 'NSE', ltp: 1700, volume: 10_000_000, ts: tColl },
+            { token: bseTok, sym: 'SYNTHCOLL28', exch: 'BSE', ltp: 1699, volume: 250_000, ts: tColl + 1000 },
+            { token: nseTok, sym: 'SYNTHCOLL28', exch: 'NSE', ltp: 1701, volume: 10_005_000, ts: tColl + 2000 },
+          ];
+          const c1 = ikb28(collTicks, { allowedNiftySyms: new Set(['SYNTHCOLL28']), allowedNiftyTokens: new Set([nseTok]), nowMs: tColl + 2000, persist: false });
+          assert.equal(c1.updated, 2, 'BSE tick for a Nifty 50 stock must be ignored by intraday WS engine');
+          assert.equal(collTicks[1].bar, undefined, 'Rejected BSE tick must not receive an NSE bar snapshot');
+          assert.equal(collTicks[2].bar?.v, 5000, 'BSE cumulative volume must not reset NSE lastCumVol or inflate NSE bar volume');
+          assert.equal(collTicks[2].bar?.l, 1700, 'BSE price must not contaminate NSE bar low');
+          rwe28();
+
+          // Authoritative REST pull must still replace a completed WS bar even after WS has rolled into the next 5m bucket
+          const restRollSym = 'SYNTHROLL28';
+          try {
+            const b1000 = Math.floor(Date.parse('2026-12-28T10:00:00+05:30') / 1000);
+            const b1005 = b1000 + 300;
+            store.upsertIntradayCandlesBatch([{
+              sym: restRollSym,
+              name: 'Synth Roll',
+              sector: 'IT',
+              ltp: 1010,
+              prevClose: 1000,
+              candles: [
+                { ts: b1000, istDate: '2026-12-28', istTime: '10:00', o: 1000, h: 1005, l: 999, c: 1004, v: 999999999 },
+                { ts: b1005, istDate: '2026-12-28', istTime: '10:05', o: 1004, h: 1010, l: 1003, c: 1010, v: 500 },
+              ],
+            }], { triggerSource: 'kite_ws_live', stampPullMeta: false });
+            store.upsertIntradayCandlesBatch([{
+              sym: restRollSym,
+              name: 'Synth Roll',
+              sector: 'IT',
+              ltp: 1004,
+              prevClose: 1000,
+              candles: [
+                { ts: b1000, istDate: '2026-12-28', istTime: '10:00', o: 1000, h: 1006, l: 998, c: 1004, v: 12345 },
+              ],
+            }], { triggerSource: 'scheduled_reconcile', stampPullMeta: false });
+            const mergedRoll = store.getIntradayCandleRow(restRollSym);
+            const healed1000 = mergedRoll?.candles?.find((c) => c.ts === b1000);
+            const kept1005 = mergedRoll?.candles?.find((c) => c.ts === b1005);
+            assert.equal(healed1000?.v, 12345, 'Authoritative REST pull must overwrite inflated WS volume on completed bar even when WS already rolled to 10:05');
+            assert.equal(kept1005?.c, 1010, 'Newer WS forming bar must remain intact when REST reconciles an earlier completed bar');
+          } finally {
+            db.prepare('DELETE FROM intraday_candles WHERE sym = ?').run(restRollSym);
+          }
+
+          const foldedWithRaw = foldLiveQuoteInto5mResult(
+            { ...fParsed, rawCandles: fParsed.candles.slice() },
+            1026.5,
+            Date.parse('2026-12-28T10:08:30+05:30')
+          );
+          assert.equal(foldedWithRaw.rawCandles.length, 3, 'foldLiveQuoteInto5mResult must append live tick to rawCandles');
+          assert.equal(foldedWithRaw.rawCandles[2].c, 1026.5);
+
+          assert.equal(needsPostCloseReconcile({ lastPulledAt: '2026-12-28T09:57:00.000Z' }, Date.parse('2026-12-28T15:32:00+05:30')), true, 'Should require post-close reconcile at 15:32 IST when last pull was 15:27 IST');
+          assert.equal(needsPostCloseReconcile({ lastPulledAt: '2026-12-28T10:02:00.000Z' }, Date.parse('2026-12-28T15:33:00+05:30')), false, 'Should skip post-close reconcile once pulled after 15:31 IST');
         } finally {
           store.deleteUserAccount(wlSub12);
         }

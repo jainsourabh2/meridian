@@ -95,6 +95,7 @@ export default function PaperTradingPanel({ holdings = [], fxRate = 86, refreshE
   const [closeForm, setCloseForm] = useState({ exitDate: '', exitPrice: '' });
 
   const qtyInputRef = useRef(null);
+  const autoFilledSymRef = useRef('');
   const mountedRef = useRef(true);
 
   const safeFx = safePositiveFx(fxRate, 86);
@@ -419,6 +420,7 @@ export default function PaperTradingPanel({ holdings = [], fxRate = 86, refreshE
       const slNat = toNat(rawSl);
       const s1Nat = toNat(rawS1);
       const r1Nat = toNat(rawR1);
+      autoFilledSymRef.current = isUs ? clean : rawUp;
       setOrdForm((f) => ({
         ...f,
         sym: isUs ? clean : rawUp,
@@ -444,6 +446,7 @@ export default function PaperTradingPanel({ holdings = [], fxRate = 86, refreshE
         || signalCandidates.find((c) => c.sym === clean));
     if (cand) {
       const candPx = optNum(cand.price);
+      autoFilledSymRef.current = cand.market === 'US' ? clean : rawUp;
       setOrdForm((f) => ({
         ...f,
         sym: cand.market === 'US' ? clean : rawUp,
@@ -466,10 +469,14 @@ export default function PaperTradingPanel({ holdings = [], fxRate = 86, refreshE
     const sym = val.toUpperCase();
     if (!applyResolvedStock(sym, null)) {
       const suffixedUs = /\.US$/i.test(sym.trim());
+      const wasAutoFilled = Boolean(autoFilledSymRef.current && autoFilledSymRef.current !== sym.trim());
+      if (wasAutoFilled) autoFilledSymRef.current = '';
       setOrdForm((f) => ({
         ...f,
         sym,
-        ...(suffixedUs && f.market !== 'US' ? { market: 'US', entryPrice: '', sl: '', target: '' } : {}),
+        ...(suffixedUs && f.market !== 'US'
+          ? { market: 'US', entryPrice: '', sl: '', target: '' }
+          : (wasAutoFilled ? { entryPrice: '', sl: '', target: '' } : {})),
         scoreAtEntry: '',
         fundScoreAtEntry: '',
         techScoreAtEntry: '',
@@ -624,7 +631,15 @@ export default function PaperTradingPanel({ holdings = [], fxRate = 86, refreshE
               {/* Signal Paper Order Entry Form */}
               <PaperOrderEntryForm
                 ordForm={ordForm}
-                setOrdForm={setOrdForm}
+                setOrdForm={(updater) => {
+                  setOrdForm((prev) => {
+                    const next = typeof updater === 'function' ? updater(prev) : updater;
+                    if (next && (next.entryPrice !== prev.entryPrice || next.sl !== prev.sl || next.target !== prev.target)) {
+                      autoFilledSymRef.current = '';
+                    }
+                    return next;
+                  });
+                }}
                 todayIso={todayIso}
                 busy={busy}
                 slTargetHint={slTargetHint}
