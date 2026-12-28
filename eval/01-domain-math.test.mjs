@@ -3330,6 +3330,60 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
     assert.equal(gapBeEv.signals.length, 1);
     assert.equal(gapBeEv.signals[0].status, 'TRAIL', 'Breakeven-plus-charges lock must exit as TRAIL when favorable +1.1% winner retraces to entry');
     assert.ok(gapBeEv.signals[0].pnlPct > 0, 'Breakeven-plus-charges exit must preserve small positive net margin');
+
+    // Round 4 guards: SuperTrend(10,3.5) rejects >85% ADR exhaustion & opposing Nifty 15m momentum; BB Range Reversion rejects >85% ADR range expansion
+    const stDay1 = Math.floor(Date.parse('2026-12-23T09:15:00+05:30') / 1000);
+    const stDay2 = Math.floor(Date.parse('2026-12-24T09:15:00+05:30') / 1000);
+    const stBarsRaw = [];
+    for (let b = 0; b < 30; b += 1) {
+      const base = 1000 - b * 0.2;
+      stBarsRaw.push({ ts: stDay1 + b * 300, o: base, h: base + 4, l: base - 4, c: base - 0.1, v: 50000 });
+    }
+    for (let b = 0; b < 8; b += 1) {
+      const base = 995 - b * 0.3;
+      stBarsRaw.push({ ts: stDay2 + b * 300, o: base, h: base + 2.5, l: base - 2.5, c: base - 0.2, v: 60000 });
+    }
+    // Bar 8 (09:55 IST): sharp bull breakout flipping SuperTrend from -1 to +1 above VWAP
+    stBarsRaw.push({ ts: stDay2 + 8 * 300, o: 993, h: 1009, l: 992.5, c: 1008.5, v: 180000 });
+    const { candles: stBars } = pruneCandlesToMaxDays(stBarsRaw, 15);
+    const stBaseInd = computeIntradayIndicators(stBars);
+    const stFlipIdx = stBars.length - 1;
+    const stFlipTs = stBars[stFlipIdx].ts;
+    assert.equal(stBars[stFlipIdx].istTime, '09:55', 'Normalized fixture bar must carry real IST timestamp 09:55');
+    const stAlignedBreadth = new Map([[stFlipTs, { aboveVwapPct: 65, niftyGapPct: 0, nifty15mMomPct: 0.08 }]]);
+    const stOpposingBreadth = new Map([[stFlipTs, { aboveVwapPct: 65, niftyGapPct: 0, nifty15mMomPct: -0.12 }]]);
+    const stBaseIndAligned = { ...stBaseInd, stDir: stBaseInd.stDir.map((v, idx) => (idx === stFlipIdx ? 1 : -1)), stLine: stBaseInd.stLine.map((v, idx) => (idx === stFlipIdx ? 1000 : v)), bar15Trend: stBaseInd.bar15Trend.map(() => 1), adrUsed: stBaseInd.adrUsed.map(() => 0.65), rsi14: stBaseInd.rsi14.map(() => 60), ema200: stBaseInd.ema200.map(() => 990), dailyEma5: stBaseInd.dailyEma5.map(() => 995) };
+    const stBaseIndExhausted = { ...stBaseIndAligned, adrUsed: stBaseInd.adrUsed.map(() => 0.95) };
+    const stAlignedEv = evaluateIntradayStrategy(stBars, 'supertrend_rsi', stBaseIndAligned, stAlignedBreadth);
+    const stOpposingEv = evaluateIntradayStrategy(stBars, 'supertrend_rsi', stBaseIndAligned, stOpposingBreadth);
+    const stExhaustedEv = evaluateIntradayStrategy(stBars, 'supertrend_rsi', stBaseIndExhausted, stAlignedBreadth);
+    assert.equal(stAlignedEv.signals.length, 1, 'SuperTrend must accept aligned non-exhausted bull flip');
+    assert.equal(stOpposingEv.signals.length, 0, 'SuperTrend must reject bull flip against negative Nifty 15m momentum (<-0.05%)');
+    assert.equal(stExhaustedEv.signals.length, 0, 'SuperTrend must reject late flip once ADR used exceeds 85%');
+
+    // BB + VWAP-SD Range Reversion rejects >85% ADR range-expansion days while accepting <=85% range days
+    const bbIdx = stFlipIdx;
+    const bbIndOk = {
+      ...stBaseInd,
+      vwap: stBaseInd.vwap.map(() => 1010),
+      vwapStd: stBaseInd.vwapStd.map(() => 3),
+      bbUp: stBaseInd.bbUp.map(() => 1018),
+      bbMid: stBaseInd.bbMid.map(() => 1010),
+      bbLo: stBaseInd.bbLo.map(() => 1002),
+      rsi14: stBaseInd.rsi14.map((_, idx) => (idx === bbIdx - 1 ? 30 : idx === bbIdx ? 34 : 50)),
+      adx14: stBaseInd.adx14.map(() => 20),
+      atr14: stBaseInd.atr14.map(() => 3),
+      cprWidthPct: stBaseInd.cprWidthPct.map(() => 0.4),
+      prevDayLow: stBaseInd.prevDayLow.map(() => 990),
+      prevDayHigh: stBaseInd.prevDayHigh.map(() => 1030),
+      adrUsed: stBaseInd.adrUsed.map(() => 0.60),
+    };
+    const bbBars = stBars.map((bar, idx) => (idx === bbIdx ? { ...bar, o: 1001, h: 1004.5, l: 1000.5, c: 1004.2 } : bar));
+    const bbNeutralBr = new Map([[bbBars[bbIdx].ts, { aboveVwapPct: 50, niftyGapPct: 0, nifty15mMomPct: 0 }]]);
+    const bbOkEv = evaluateIntradayStrategy(bbBars, 'bb_rsi_reversion', bbIndOk, bbNeutralBr);
+    const bbExpEv = evaluateIntradayStrategy(bbBars, 'bb_rsi_reversion', { ...bbIndOk, adrUsed: bbIndOk.adrUsed.map(() => 0.95) }, bbNeutralBr);
+    assert.equal(bbOkEv.signals.length, 1, 'BB Range Reversion must trigger on non-expanded range day (ADR <= 85%)');
+    assert.equal(bbExpEv.signals.length, 0, 'BB Range Reversion must skip range-expansion day (ADR > 85%)');
   });
 });
 

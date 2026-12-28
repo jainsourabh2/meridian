@@ -84,6 +84,7 @@ export {
 const MIN_REVERSAL_COOLDOWN_BARS = 8; // 40 min minimum hold if reversals are ever enabled
 const MIS_SQUARE_OFF_HHMM = INTRADAY_AUTO_SETTLE_HHMM; // Auto-settle any open trade 10 mins before NSE 15:30 IST close (15:20 IST)
 const MIN_ATR_PCT_COST_FLOOR = 0.16; // Minimum 5m ATR% needed to clear Zerodha MIS statutory charges (~0.082% round-trip)
+const MAX_ADR_USED_EXHAUSTION = 0.85; // Skip late breakout/reversion entries once >85% of 5-day ADR is already expanded
 
 function buildLevels(side, price, atr, overrideSl, overrideTarget, riskProfile) {
   const safePrice = Number.isFinite(price) && price > 0 ? price : 1;
@@ -262,14 +263,14 @@ function evalTtmSqueeze(ctx, prefix = '') {
   if (vw == null || e9 == null || e21 == null || !pBbSqueeze || bbSqueeze || atrPct < MIN_ATR_PCT_COST_FLOOR) return null;
   const rvolOk = effRvol >= 1.0 || !hasSlotRvolHist;
   if (!rvolOk || (adx != null && adx > 25) || Math.abs(b.c - vw) > 1.75 * atr) return null;
-  if (b.c > vw && e9 > e21 && (e200 == null || b.c > e200) && (de5 == null || b.c >= de5 * 0.995) && abVwapPct >= 52 && adrUsed <= 0.85 && isBullCandle(b, 0.55)) {
+  if (b.c > vw && e9 > e21 && (e200 == null || b.c > e200) && (de5 == null || b.c >= de5 * 0.995) && abVwapPct >= 52 && adrUsed <= MAX_ADR_USED_EXHAUSTION && isBullCandle(b, 0.55)) {
     return {
       want: 'BUY',
       riskProfile: CLEAN_RUNNER_RP,
       reason: `${prefix}Fresh TTM Squeeze expansion > VWAP ${fmtPx(vw)}, EMA200 & Daily EMA5 (RVOL ${effRvol.toFixed(1)}x, ADX ${round2(adx) ?? '—'})`,
     };
   }
-  if (b.c < vw && e9 < e21 && (e200 == null || b.c < e200) && (de5 == null || b.c <= de5 * 1.005) && abVwapPct <= 48 && adrUsed <= 0.85 && isBearCandle(b, 0.55)) {
+  if (b.c < vw && e9 < e21 && (e200 == null || b.c < e200) && (de5 == null || b.c <= de5 * 1.005) && abVwapPct <= 48 && adrUsed <= MAX_ADR_USED_EXHAUSTION && isBearCandle(b, 0.55)) {
     return {
       want: 'SELL',
       riskProfile: CLEAN_RUNNER_RP,
@@ -283,14 +284,14 @@ function evalCprBreakout(ctx, prefix = '') {
   const { b, p, sameDay, vw, de5, stD, cprTc, cprBc, cprW, atrPct, effRvol, hasSlotRvolHist, abVwapPct, adrUsed } = ctx;
   if (!sameDay || b.istTime < '09:45' || b.istTime > '13:00' || vw == null || cprTc == null || cprBc == null || cprW == null || cprW > 0.55) return null;
   if (atrPct < MIN_ATR_PCT_COST_FLOOR || (hasSlotRvolHist && effRvol < 1.1)) return null;
-  if (b.c > cprTc && p.c <= cprTc && b.c > vw && (de5 == null || b.c > de5) && stD === 1 && abVwapPct >= 56 && adrUsed <= 0.85 && isBullCandle(b, 0.55)) {
+  if (b.c > cprTc && p.c <= cprTc && b.c > vw && (de5 == null || b.c > de5) && stD === 1 && abVwapPct >= 56 && adrUsed <= MAX_ADR_USED_EXHAUSTION && isBullCandle(b, 0.55)) {
     return {
       want: 'BUY',
       riskProfile: TREND_RUNNER_RP,
       reason: `${prefix}Tight CPR Breakout > TC ${fmtPx(cprTc)} (width ${cprW.toFixed(2)}%, RVOL ${effRvol.toFixed(1)}x, breadth ${abVwapPct.toFixed(0)}%) above VWAP & Daily EMA5`,
     };
   }
-  if (b.c < cprBc && p.c >= cprBc && b.c < vw && (de5 == null || b.c < de5) && stD === -1 && abVwapPct <= 44 && adrUsed <= 0.85 && isBearCandle(b, 0.55)) {
+  if (b.c < cprBc && p.c >= cprBc && b.c < vw && (de5 == null || b.c < de5) && stD === -1 && abVwapPct <= 44 && adrUsed <= MAX_ADR_USED_EXHAUSTION && isBearCandle(b, 0.55)) {
     return {
       want: 'SELL',
       riskProfile: TREND_RUNNER_RP,
@@ -323,17 +324,17 @@ function evalVwapReclaim(ctx, prefix = '') {
 }
 
 function evalSuperTrendHtf(ctx, prefix = '') {
-  const { b, sameDay, vw, e200, de5, rsi, stD, pStD, stVal, atrPct, effRvol, hasSlotRvolHist, abVwapPct, bar15Trend } = ctx;
+  const { b, sameDay, vw, e200, de5, rsi, stD, pStD, stVal, atrPct, effRvol, hasSlotRvolHist, abVwapPct, adrUsed, bar15Trend, nifty15mMomPct } = ctx;
   if (!sameDay || b.istTime < '09:40' || b.istTime > '12:45' || (b.istTime >= '11:15' && b.istTime < '12:30') || stD === 0 || pStD === 0 || stD === pStD || vw == null || stVal == null) return null;
-  if (atrPct < MIN_ATR_PCT_COST_FLOOR || (hasSlotRvolHist && effRvol < 1.05)) return null;
-  if (stD === 1 && abVwapPct >= 52 && b.c > b.o && b.c > vw && (e200 == null || b.c > e200) && (de5 == null || b.c >= de5 * 0.995) && bar15Trend >= 0 && (rsi == null || (rsi >= 50 && rsi <= 74))) {
+  if (atrPct < MIN_ATR_PCT_COST_FLOOR || adrUsed > MAX_ADR_USED_EXHAUSTION || (hasSlotRvolHist && effRvol < 1.05)) return null;
+  if (stD === 1 && abVwapPct >= 52 && nifty15mMomPct >= -0.05 && b.c > b.o && b.c > vw && (e200 == null || b.c > e200) && (de5 == null || b.c >= de5 * 0.995) && bar15Trend >= 0 && (rsi == null || (rsi >= 50 && rsi <= 74))) {
     return {
       want: 'BUY',
       riskProfile: TREND_RUNNER_RP,
       reason: `${prefix}SuperTrend(10,3.5) bull flip > ${fmtPx(stVal)}, VWAP, EMA200 & 15m HTF (RVOL ${effRvol.toFixed(1)}x, breadth ${abVwapPct.toFixed(0)}%)`,
     };
   }
-  if (stD === -1 && abVwapPct <= 48 && b.c < b.o && b.c < vw && (e200 == null || b.c < e200) && (de5 == null || b.c <= de5 * 1.005) && bar15Trend <= 0 && (rsi == null || (rsi <= 50 && rsi >= 26))) {
+  if (stD === -1 && abVwapPct <= 48 && nifty15mMomPct <= 0.05 && b.c < b.o && b.c < vw && (e200 == null || b.c < e200) && (de5 == null || b.c <= de5 * 1.005) && bar15Trend <= 0 && (rsi == null || (rsi <= 50 && rsi >= 26))) {
     return {
       want: 'SELL',
       riskProfile: TREND_RUNNER_RP,
@@ -350,14 +351,14 @@ function evalMacdTight(ctx, prefix = '') {
   if (!sameDay || b.istTime < '09:30' || b.istTime > '12:45' || (b.istTime >= '11:30' && b.istTime < '12:30') || vw == null || mh == null || pMh == null) return null;
   if (atrPct < MIN_ATR_PCT_COST_FLOOR) return null;
   const rvolOk = effRvol >= 1.1 || !hasSlotRvolHist;
-  if (pMh <= 0 && mh > 0 && abVwapPct >= 54 && b.c > vw && (b.c - vw) <= 1.4 * atr && (e200 == null || b.c > e200) && (de5 == null || b.c > de5) && rvolOk && adrUsed <= 0.85 && isBullCandle(b, 0.55) && (rsi == null || (rsi >= 48 && rsi <= 68))) {
+  if (pMh <= 0 && mh > 0 && abVwapPct >= 54 && b.c > vw && (b.c - vw) <= 1.4 * atr && (e200 == null || b.c > e200) && (de5 == null || b.c > de5) && rvolOk && adrUsed <= MAX_ADR_USED_EXHAUSTION && isBullCandle(b, 0.55) && (rsi == null || (rsi >= 48 && rsi <= 68))) {
     return {
       want: 'BUY',
       riskProfile: MACD_SL_RP,
       reason: `${prefix}MACD Signal Cross > 0 near VWAP ${fmtPx(vw)}, > EMA200 & Daily EMA5 (RVOL ${effRvol.toFixed(1)}x, Hist +${mh.toFixed(2)})`,
     };
   }
-  if (pMh >= 0 && mh < 0 && abVwapPct <= 46 && b.c < vw && (vw - b.c) <= 1.4 * atr && (e200 == null || b.c < e200) && (de5 == null || b.c < de5) && rvolOk && adrUsed <= 0.85 && isBearCandle(b, 0.55) && (rsi == null || (rsi <= 52 && rsi >= 32))) {
+  if (pMh >= 0 && mh < 0 && abVwapPct <= 46 && b.c < vw && (vw - b.c) <= 1.4 * atr && (e200 == null || b.c < e200) && (de5 == null || b.c < de5) && rvolOk && adrUsed <= MAX_ADR_USED_EXHAUSTION && isBearCandle(b, 0.55) && (rsi == null || (rsi <= 52 && rsi >= 32))) {
     return {
       want: 'SELL',
       riskProfile: MACD_SL_RP,
@@ -368,14 +369,14 @@ function evalMacdTight(ctx, prefix = '') {
 }
 
 function evalBbRangeReversion(ctx, prefix = '') {
-  const { b, p, sameDay, barNo, vw, vwapSd, rsi, pRsi, adx, atr, atrPct, cprW, pdh, pdl, abVwapPct, ind, i } = ctx;
+  const { b, p, sameDay, barNo, vw, vwapSd, rsi, pRsi, adx, atr, atrPct, cprW, pdh, pdl, abVwapPct, adrUsed, ind, i } = ctx;
   const up = ind.bbUp[i];
   const mid = ind.bbMid[i];
   const lo = ind.bbLo[i];
   const pUp = ind.bbUp[i - 1];
   const pLo = ind.bbLo[i - 1];
   if (!sameDay || barNo < 4 || b.istTime < '09:40' || b.istTime > '14:20' || up == null || mid == null || lo == null || vw == null || rsi == null || pRsi == null) return null;
-  if (atrPct < 0.20) return null;
+  if (atrPct < 0.20 || adrUsed > MAX_ADR_USED_EXHAUSTION) return null;
   const bwPct = mid > 0 ? ((up - lo) / mid) * 100 : 0;
   const regimeOk = bwPct >= 0.50 && (adx == null || adx <= 30) && abVwapPct >= 35 && abVwapPct <= 65 && (cprW == null || cprW >= 0.25);
   if (regimeOk) {

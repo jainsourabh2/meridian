@@ -55,9 +55,9 @@ export const INTRADAY_STRATEGIES = [
     category: 'Multi-TF Trend',
     badge: 'AM + HTF',
     overlays: ['supertrend', 'vwap', 'ema200'],
-    summary: 'Prime-session (09:40–12:45 IST, ex-lunch) ATR-adaptive SuperTrend(10,3.5) flips gated by causal 15m HTF trend, EMA(200), Daily EMA5, Session VWAP, RVOL >= 1.05x, ATR >= 0.16%, and Nifty 50 breadth (52/48) to cut afternoon chop.',
-    buyRule: '09:40–12:45 IST (ex-lunch, ATR >= 0.16%): SuperTrend(10,3.5) bull flip > VWAP, EMA200 & Daily EMA5 with 15m HTF bullish, RVOL >= 1.05x, breadth >= 52%, green close, RSI 50–74 (1/day, wide runner trail).',
-    sellRule: '09:40–12:45 IST (ex-lunch, ATR >= 0.16%): SuperTrend(10,3.5) bear flip < VWAP, EMA200 & Daily EMA5 with 15m HTF bearish, RVOL >= 1.05x, breadth <= 48%, red close, RSI 26–50 (1/day, wide runner trail).',
+    summary: 'Prime-session (09:40–12:45 IST, ex-lunch) ATR-adaptive SuperTrend(10,3.5) flips gated by causal 15m HTF trend, EMA(200), Daily EMA5, Session VWAP, RVOL >= 1.05x, ATR >= 0.16%, ADR <= 85% exhaustion guard, Nifty 15m tape momentum, and Nifty 50 breadth (52/48).',
+    buyRule: '09:40–12:45 IST (ex-lunch, ATR >= 0.16%, ADR <= 85%): SuperTrend(10,3.5) bull flip > VWAP, EMA200 & Daily EMA5 with 15m HTF bullish, RVOL >= 1.05x, breadth >= 52%, Nifty 15m mom >= -0.05%, green close, RSI 50–74.',
+    sellRule: '09:40–12:45 IST (ex-lunch, ATR >= 0.16%, ADR <= 85%): SuperTrend(10,3.5) bear flip < VWAP, EMA200 & Daily EMA5 with 15m HTF bearish, RVOL >= 1.05x, breadth <= 48%, Nifty 15m mom <= +0.05%, red close, RSI 26–50.',
   },
   {
     id: 'vwap_ema',
@@ -110,9 +110,9 @@ export const INTRADAY_STRATEGIES = [
     category: 'Mean Reversion',
     badge: 'Low DD',
     overlays: ['bb', 'vwap'],
-    summary: 'Cost-cleared (ATR >= 0.20%) mean-reversion snapping back from neutral-tape Bollinger(20,2) + 1.25σ VWAP (RSI 32/68) OR extreme ±2.05σ VWAP exhaustion (RSI 35/65, ADX <= 32, 30%–70% breadth).',
-    buyRule: '09:40–14:20 IST (ATR >= 0.20%): Neutral tape Lower BB & −1.25σ VWAP RSI(14) > 32 bounce (ADX <= 30, BB >= 0.50%), OR extreme −2.05σ VWAP RSI > 35 snapback (ADX <= 32, 30%–70% breadth).',
-    sellRule: '09:40–14:20 IST (ATR >= 0.20%): Neutral tape Upper BB & +1.25σ VWAP RSI(14) < 68 fade (ADX <= 30, BB >= 0.50%), OR extreme +2.05σ VWAP RSI < 65 snapback (ADX <= 32, 30%–70% breadth).',
+    summary: 'Cost-cleared (ATR >= 0.20%, ADR <= 85%) non-expanded range mean-reversion snapping back from neutral-tape Bollinger(20,2) + 1.25σ VWAP (RSI 32/68) OR extreme ±2.05σ VWAP exhaustion (RSI 35/65, ADX <= 32, 30%–70% breadth).',
+    buyRule: '09:40–14:20 IST (ATR >= 0.20%, ADR <= 85%): Neutral tape Lower BB & −1.25σ VWAP RSI(14) > 32 bounce (ADX <= 30, BB >= 0.50%), OR extreme −2.05σ VWAP RSI > 35 snapback (ADX <= 32, 30%–70% breadth).',
+    sellRule: '09:40–14:20 IST (ATR >= 0.20%, ADR <= 85%): Neutral tape Upper BB & +1.25σ VWAP RSI(14) < 68 fade (ADX <= 30, BB >= 0.50%), OR extreme +2.05σ VWAP RSI < 65 snapback (ADX <= 32, 30%–70% breadth).',
   },
 ];
 
