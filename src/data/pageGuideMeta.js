@@ -93,7 +93,7 @@ const PAGE_GUIDE_META = Object.assign(Object.create(null), {
     },
   },
   globalcues: { id: 'globalcues', title: 'Global Cues & India Pre-Open Impact', group: 'Markets', stepCount: 5, benefitCount: 4 },
-  intraday: { id: 'intraday', title: 'Intraday 5-Min Desk · Nifty 50', group: 'Markets', stepCount: 5, benefitCount: 4 },
+  intraday: { id: 'intraday', title: 'Intraday 5-Min Desk · Nifty 50', group: 'Markets', stepCount: 6, benefitCount: 5 },
   indices: {
     id: 'indices',
     title: 'Indices & Market Scanners',

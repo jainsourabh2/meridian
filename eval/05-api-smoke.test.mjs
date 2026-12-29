@@ -74,6 +74,7 @@ describe(`Live HTTP API smoke tests (${BASE})`, { skip: !serverReachable && !REQ
       '/api/indices/us?index=NASDAQ100', '/api/indices/us/stock?sym=NVDA',
       '/api/market/indicators/status',
       '/api/market/intraday',
+      '/api/market/intraday/post-day-analysis',
       '/api/market/intraday/stock?sym=RELIANCE',
       '/api/market/intraday/tradebook',
       '/api/ipos/videos/status',

@@ -1,10 +1,13 @@
 import * as store from '../../db.mjs';
+import { DEFAULT_INTRADAY_TRADE_CAPITAL, INTRADAY_CAPITAL_PRESETS } from '../../src/utils/intradayConstants.js';
 import { DEFAULT_INTRADAY_STRATEGY_ID, INTRADAY_AUTO_SETTLE_HHMM, INTRADAY_MAX_DAYS, getIstDateAndHhmm, resolveIntradayStrategy } from '../../src/utils/intradayStrategies.js';
 import { isNsePreMarketOrOpen } from '../../src/utils/marketClock.js';
+import { optNum } from '../../src/utils/safePrimitives.js';
 import { checkRateLimit, isAdminSession, readBody, sanitizeSym } from '../security.mjs';
 import { isPlainObject, sendJson } from '../utils/http.mjs';
 import { sendVersionedJson } from '../utils/responseCache.mjs';
 import {
+  buildIntradayPostDayPayload,
   buildIntradayWorkspacePayload,
   isNseIntradayLiveNow,
   pullNifty50IntradayCandles,
@@ -151,6 +154,41 @@ export async function handleIntradayRoutes(req, res, url, { session, sub }) {
     const symbol = rawSym && !cleanSym ? rawSym : cleanSym.replace(/\.(?:IN|NS|BO)$/i, '');
     const resTb = syncAndListIntradayTradeBook(sub, { strategyId, activeStrategyId, signal, status, symbol });
     return sendJson(res, { ok: true, ...resTb });
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/market/intraday/post-day-analysis') {
+    if (!checkRateLimit(`intraday_pda:${sub}`, 90)) {
+      return sendJson(res, { ok: false, error: 'Rate limit exceeded' }, 429);
+    }
+    const rawDate = String(url.searchParams.get('date') || '').trim();
+    if (rawDate && !/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+      return sendJson(res, { ok: false, error: 'date must be YYYY-MM-DD' }, 400);
+    }
+    const rawScope = String(url.searchParams.get('scope') || 'AUTO').trim().toUpperCase();
+    if (!['AUTO', 'TRADEBOOK', 'STRATEGY'].includes(rawScope)) {
+      return sendJson(res, { ok: false, error: 'scope must be AUTO, TRADEBOOK, or STRATEGY' }, 400);
+    }
+    const strategyId = resolveIntradayStrategy(url.searchParams.get('strategy') || DEFAULT_INTRADAY_STRATEGY_ID).id;
+    const rawCapStr = url.searchParams.get('capital');
+    let capitalPerTrade = DEFAULT_INTRADAY_TRADE_CAPITAL;
+    if (rawCapStr !== null && rawCapStr !== '') {
+      const parsedCap = optNum(rawCapStr);
+      if (parsedCap == null || !INTRADAY_CAPITAL_PRESETS.includes(parsedCap)) {
+        return sendJson(res, { ok: false, error: 'Invalid capital preset' }, 400);
+      }
+      capitalPerTrade = parsedCap;
+    }
+    const verTok = intradayStateToken();
+    return sendVersionedJson(req, res, {
+      versionToken: verTok,
+      cacheKey: `intraday_pda|${sub}|${rawDate || 'latest'}|${rawScope}|${strategyId}|${capitalPerTrade}`,
+      compute: () => buildIntradayPostDayPayload(sub, {
+        date: rawDate,
+        scope: rawScope,
+        strategyId,
+        capitalPerTrade,
+      }),
+    });
   }
 
   if (req.method === 'POST' && url.pathname === '/api/market/intraday/tradebook/clear') {
