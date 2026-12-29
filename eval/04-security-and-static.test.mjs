@@ -2761,5 +2761,11 @@ describe('Static security & UI contract invariants', () => {
     assert.ok(pdaUiSrc.includes('useMountedRef') && pdaUiSrc.includes('reqSeqRef') && pdaUiSrc.includes('role="alert"'), 'IntradayPostDayAnalysis must guard async state updates and expose accessible alert errors');
     const intraRouteSrc = read('server/routes/intraday.mjs');
     assert.ok(intraRouteSrc.includes("'/api/market/intraday/post-day-analysis'") && intraRouteSrc.includes("intraday_pda:${sub}") && intraRouteSrc.includes('INTRADAY_CAPITAL_PRESETS.includes'), 'Intraday post-day-analysis route must rate-limit and validate date/scope/capital');
+
+    // 37. Post-Day Forensic Strategy Optimization invariants (Round 5): ORB ADR+VWAP, TTM ADX/HTF/ST, VWAP turnaround vw3, MACD counter-gap, BB side-aligned breadth
+    const stratSrc = read('src/utils/intradayStrategies.js');
+    assert.ok(stratSrc.includes('MAX_ORB_ADR_USED_EXHAUSTION = 0.95') && stratSrc.includes('b.c > oLo && b.c > vw'), 'evalOrbTrap must enforce ADR <= 95% and VWAP confirmation');
+    assert.ok(stratSrc.includes('adx == null || adx < 12 || adx > 28') && stratSrc.includes('stD === 1 && bar15Trend >= 0'), 'evalTtmSqueeze must enforce warmed-up ADX 12-28 and SuperTrend+15m HTF alignment');
+    assert.ok(stratSrc.includes('(vw3 == null || vw <= vw3)') && stratSrc.includes('gapPct >= -0.25') && stratSrc.includes('abVwapPct >= 42'), 'evalVwapReclaim, evalMacdTight, and evalBbRangeReversion must retain forensic turnaround, counter-gap, and side-breadth guards');
   });
 });
