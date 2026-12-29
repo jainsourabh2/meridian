@@ -2744,5 +2744,10 @@ describe('Static security & UI contract invariants', () => {
     assert.ok(httpSrc.includes('agent = false') && httpSrc.includes('agent: false') && httpSrc.includes('deadlineTimer.unref()'), 'server/utils/http.mjs must disable pooled keep-alive agent on pinned HTTPS requests and unref deadline timers');
     const scanSrc = read('server/utils/ipoVideoScanner.mjs');
     assert.ok(scanSrc.includes('untrusted_video_metadata_') && scanSrc.includes('MAX_DEEP_ITEMS') && scanSrc.includes('MIN_SCAN_GAP_MS') && scanSrc.includes('rssOk') && scanSrc.includes('browseOk'), 'ipoVideoScanner must enforce nonce prompt delimiters, MAX_DEEP_ITEMS, MIN_SCAN_GAP_MS, and dual-source outage checks');
+
+    // 34. US EOD drift & Nasdaq outage resilience invariants: full index timeout headroom + atomic index->holdings market gate
+    assert.ok(read('server/utils/indexRefresher.mjs').includes('360_000'), 'indexRefresher must provide >=360s timeout headroom for full 500+ stock index rebuilds');
+    const indSyncDrift = read('server/utils/indicatorSync.mjs');
+    assert.ok(indSyncDrift.includes('let inIdxOk = true;') && indSyncDrift.includes('let usIdxOk = true;') && indSyncDrift.includes('if (portfolioMkt)'), 'indicatorSync must skip advancing portfolio holdings for any market whose full index rebuild failed');
   });
 });

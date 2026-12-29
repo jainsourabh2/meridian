@@ -20,7 +20,7 @@ export function createIndexRefresher({ scriptName, logTag, rateKey, globalPriceR
       if (safeMode === 'prices' || activeRefreshMode === 'full') return activePromise;
       await activePromise.catch(() => null);
     }
-    const timeout = safeMode === 'full' ? 180_000 : 35_000;
+    const timeout = safeMode === 'full' ? 360_000 : 35_000;
     activeRefreshMode = safeMode;
     const p = execFileAsync(
       'python3',

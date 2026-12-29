@@ -7,7 +7,7 @@ import metrics
 from portfolio_enrichment import detect_split_ratio, sync_tech_with_live_ltp
 
 
-def persist_us_full_sync(conn, stocks_meta, screener, benchmarks, details):
+def persist_us_full_sync(conn, stocks_meta, screener, benchmarks, details, nasdaq_unavailable=False):
     """Score, serialize, and persist Nasdaq 100 & S&P 500 stocks, 1Y charts, and benchmarks."""
     now = isp.utc_now_iso()
     scored_items = []
@@ -67,16 +67,29 @@ def persist_us_full_sync(conn, stocks_meta, screener, benchmarks, details):
         }
         for sym, meta, ratios, ltp, prev_close, chg, pct, vol, mcap, tier, fund, tech, series, f_score, t_score, total_score, signal, reason, score_bd in scored_items:
             prev_f, prev_t, prev_ltp, prev_close_canon, prev_f_src, prev_t_src, prev_flags = prev_canon.get(sym, (None, None, None, None, "", "", []))
+            used_nasdaq = bool(isinstance(ratios, dict) and ratios.get("_nasdaqFallback"))
+            prev_had_nasdaq = (isinstance(prev_flags, list) and "NASDAQ_FALLBACK" in prev_flags) or prev_f_src == "nasdaq"
+            cand_fund = dict(fund) if isinstance(fund, dict) else {}
+            carried_nasdaq = False
+            # When api.nasdaq.com is unavailable/circuit-broken, preserve verified Nasdaq GAAP fallback ratios
+            # instead of letting Yahoo's omitted fields wipe out FISV / BRK.B to N/A or false-quarantine.
+            if nasdaq_unavailable and prev_had_nasdaq and not used_nasdaq and isinstance(prev_f, dict):
+                for fk in ("pe", "pb", "roe", "roce", "de", "divYield", "opm", "npm", "promoter", "revGrowth", "patGrowth", "mcap"):
+                    cur_v = str(cand_fund.get(fk) or "").strip().upper()
+                    old_v = prev_f.get(fk)
+                    if cur_v in ("", "N/A") and old_v is not None and str(old_v).strip().upper() not in ("", "N/A"):
+                        cand_fund[fk] = old_v
+                        carried_nasdaq = True
             safe_f, safe_t, q_flags = ci.validate_candidate_update(
-                prev_f, prev_t, fund, tech, tier=tier, prev_ltp=prev_ltp, next_ltp=ltp, market="US"
+                prev_f, prev_t, cand_fund, tech, tier=tier, prev_ltp=prev_ltp, next_ltp=ltp, market="US"
             )
             fund_quarantined = any(fl in ("QUARANTINED_NA_WIPEOUT", "QUARANTINED_SCALE_JUMP") for fl in q_flags)
-            used_nasdaq = bool(isinstance(ratios, dict) and ratios.get("_nasdaqFallback"))
-            prev_had_nasdaq = isinstance(prev_flags, list) and "NASDAQ_FALLBACK" in prev_flags
             if fund_quarantined:
                 f_src = prev_f_src
+            elif carried_nasdaq:
+                f_src = "nasdaq" if prev_f_src == "nasdaq" else "yahoo"
             else:
-                f_src = "nasdaq" if (used_nasdaq and ci._count_populated_core(fund) >= 5) else "yahoo"
+                f_src = "nasdaq" if (used_nasdaq and ci._count_populated_core(cand_fund) >= 5) else "yahoo"
             if "QUARANTINED_SHORT_SERIES" in q_flags and isinstance(prev_t, dict) and ltp > 0:
                 u_old_cls = prev_close_canon or prev_ltp
                 sr_u = detect_split_ratio(ltp, u_old_cls, prev_close)
@@ -91,12 +104,12 @@ def persist_us_full_sync(conn, stocks_meta, screener, benchmarks, details):
                 )
             t_src = prev_t_src if "QUARANTINED_SHORT_SERIES" in q_flags else "yahoo"
             extra_f = list(q_flags)
-            if (used_nasdaq and not fund_quarantined) or (fund_quarantined and (prev_had_nasdaq or prev_f_src == "nasdaq")):
+            if (used_nasdaq and not fund_quarantined) or (carried_nasdaq and not fund_quarantined) or (fund_quarantined and prev_had_nasdaq):
                 if "NASDAQ_FALLBACK" not in extra_f:
                     extra_f.append("NASDAQ_FALLBACK")
             clean_f, typed, _ = ci.extract_typed_metrics(safe_f, safe_t, tier=tier, fund_source=f_src, tech_source=t_src, extra_flags=extra_f, market="US")
             clean_f["_typed"] = typed
-            fund_mutated = any(
+            fund_mutated = carried_nasdaq or any(
                 clean_f.get(k) != fund.get(k)
                 for k in ("pe", "pb", "roe", "roce", "de", "divYield", "opm", "npm", "promoter", "revGrowth", "patGrowth")
             )

@@ -3694,6 +3694,38 @@ with tempfile.TemporaryDirectory() as td_wf:
         assert isc.sanitize_sym("A" * 23 + ".US", max_len=24) == "A" * 23
         assert isc.valid_usd_inr(92.3) == 92.3 and isc.valid_usd_inr(5.0) is None and isc.valid_usd_inr(500.0) is None
         assert isinstance(ci.should_write_enrichment_cache({"tech": {"bars": "bad"}}, {"tech": {"bars": float("nan")}}), bool)
+
+        # US EOD drift & Nasdaq outage regressions: _NasdaqCircuitBreaker trips after 2 failures, skips remote calls when open,
+        # and persist_us_full_sync(..., nasdaq_unavailable=True) preserves verified NASDAQ_FALLBACK ratios without quarantine
+        import sync_us_indices as sui_cb
+        cb = sui_cb._NasdaqCircuitBreaker(threshold=2)
+        assert not cb.is_open()
+        cb.record_failure()
+        assert not cb.is_open()
+        cb.record_success()
+        cb.record_failure()
+        assert not cb.is_open()
+        cb.record_failure()
+        assert cb.is_open()
+        assert sui_cb.fetch_us_screener(nasdaq_breaker=cb) == {}
+        assert sui_cb.fetch_us_benchmarks(nasdaq_breaker=cb) == {}
+        p3c.execute(
+            "INSERT OR REPLACE INTO market_instruments (market, sym, exch, name, sector, tier, ltp, close, day_chg, day_pct, fund_source, tech_source, fund_score, tech_score, score, signal, signal_reason, score_breakdown_json, fundamentals_json, tech_json, quality_flags_json, as_of_date, updated_at, prices_updated_at) VALUES ('US', 'FISV_CB', 'NYSE', 'Fiserv', 'Tech', 'A', 150, 150, 0, 0, 'nasdaq', 'yahoo', 30, 20, 50, 'Hold', '', '{}', ?, ?, ?, '2026-12-24', '2026-12-24T00:00:00Z', '2026-12-24T00:00:00Z')",
+            (json.dumps({"pe": "16.5x", "pb": "3.1x", "roe": "18.5%", "roce": "12.0%", "de": "0.90", "opm": "28.0%", "npm": "17.0%", "revGrowth": "+7.2%", "patGrowth": "+11.1%"}), json.dumps({"bars": 250, "lastDate": "2026-12-24"}), json.dumps(["NASDAQ_FALLBACK"])),
+        )
+        uss16.persist_us_full_sync(
+            p3c,
+            {"FISV_CB": {"sym": "FISV_CB", "name": "Fiserv", "exch": "NYSE", "sector": "Tech", "industry": "Payments", "in_nasdaq100": 0, "in_sp500": 1}},
+            {"FISV_CB": {"ltp": 152.0, "chg": 2.0, "pct": 1.33, "mcap": 85e9}},
+            {},
+            {"FISV_CB": ([{"date": f"2026-12-{d:02d}", "open": 150.0, "high": 153.0, "low": 149.0, "close": 152.0, "volume": 1000000} for d in range(1, 29)], {})},
+            nasdaq_unavailable=True,
+        )
+        fisv_cb = p3c.execute("SELECT fund_source, fundamentals_json, quality_flags_json FROM market_instruments WHERE market='US' AND sym='FISV_CB'").fetchone()
+        fisv_f = json.loads(fisv_cb["fundamentals_json"])
+        fisv_fl = json.loads(fisv_cb["quality_flags_json"])
+        assert fisv_cb["fund_source"] == "nasdaq" and fisv_f.get("pe") == "16.5x" and fisv_f.get("roe") == "18.5%", f"Nasdaq fallback preservation failed: {dict(fisv_cb)}"
+        assert "NASDAQ_FALLBACK" in fisv_fl and "QUARANTINED_NA_WIPEOUT" not in fisv_fl, f"Unexpected quarantine flags on Nasdaq outage: {fisv_fl}"
     finally:
         p3c.close()
 
