@@ -92,10 +92,14 @@ export default function LandingPage({ authenticated, onOpenAuth, onGoWorkbench }
               <strong>08:20 IST YouTube IPO Video Scanner</strong> (Vibhor Varshney verdicts,
               listing-day plans &amp; red flags), trade zoomable{' '}
               <strong>Nifty 50 5-minute candlesticks</strong> across 15 days and{' '}
-              <strong>10 walk-forward strategies</strong> with a live-tick Trade Book featuring
+              <strong>10 walk-forward &amp; forensic-optimized strategies</strong> with a clean{' '}
+              <strong>08:30 IST morning reset</strong>, a live-tick Trade Book featuring
               Target/SL/Trail &amp; <strong>15:20 IST auto-settlement</strong> plus{' '}
               <strong>Zerodha MIS Brokerage &amp; Tax hover breakdowns</strong> and Final Net
-              P&amp;L, and research 1,050+ India &amp; US stocks with 49 customizable indicators,
+              P&amp;L, and a full <strong>Post-Day Intraday Forensic Analysis</strong> debrief
+              explaining what worked, what failed, and why (with Session Grade, tape regime,
+              MFE/MAE, 10-strategy same-day scoreboard, 15D historical replay &amp; Markdown
+              export). Research 1,050+ India &amp; US stocks with 49 customizable indicators,
               DCF valuation, 5-Factor &amp; Brinson attribution, VaR stress replays, LTCG ₹1.25L
               &amp; ITR 112A / Schedule FA packs, Signal Paper Trading, Monte Carlo FIRE, and
               Options hedging. Press <strong>⌘K</strong> to jump anywhere, <strong>⌘J</strong> to
@@ -268,28 +272,34 @@ export default function LandingPage({ authenticated, onOpenAuth, onGoWorkbench }
 
             <article className="bento-card bento-7">
               <div className="bento-copy">
-                <h3>Intraday 5m Nifty 50 Desk, Live Net P&amp;L Trade Book &amp; Quant Labs</h3>
+                <h3>Intraday 5m Nifty 50 Desk, Post-Day Forensics &amp; Quant Labs</h3>
                 <p>
                   Monitor zoomable 5-minute Nifty 50 candlesticks (15 trading days of multi-day
                   history with 1D to 15D viewports, EMA 200, CPR bands, OHLCV hover crosshair,
-                  2-decimal price axes, and automatic <strong>09:00 IST pre-market Kite WebSocket</strong>{' '}
-                  streaming) across <strong>10 walk-forward optimized BUY/SELL strategies</strong>{' '}
+                  2-decimal price axes, clean <strong>08:30 IST morning reset</strong>, and
+                  automatic <strong>09:00 IST pre-market Kite WebSocket</strong> streaming) across{' '}
+                  <strong>10 walk-forward &amp; forensic-optimized net-positive strategies</strong>{' '}
                   (Alpha Consensus, Trend Sniper, Opening Gap-Fill, TTM Squeeze, SuperTrend 15m
                   HTF, VWAP Reclaim, CPR Breakout, ORB Failure Trap, MACD + VWAP, and Bollinger +
                   VWAP-SD). Every signal updates live in the <strong>Daily Trade Book</strong> with
                   exact paise &amp; tick pulse, settles automatically on Target, Stop-Loss,
                   Trailing Stop, or <strong>15:20 IST (10m pre-close)</strong>, and computes{' '}
                   <strong>Zerodha MIS Brokerage &amp; Statutory Taxes</strong> (with an itemized
-                  hover breakdown) alongside <strong>Final Net P&amp;L</strong> before clearing at{' '}
-                  <strong>08:30 IST</strong>. Plus Signal Paper Trading, 16 chart patterns,
-                  Rebased-100 RS, Monthly Returns matrices, 3-tranche pyramids, RRG rotation, 1Y
-                  backtests, 1,000-path Monte Carlo FIRE, and Black-Scholes beta hedging.
+                  hover breakdown) alongside <strong>Final Net P&amp;L</strong>. After market
+                  close, run <strong>Post-Day Intraday Forensic Analysis</strong> across your
+                  logged Trade Book or any strategy over all 15 retained sessions for a Session
+                  Grade, Nifty 50 tape regime &amp; breadth arc, MFE/MAE &amp; profit giveback,
+                  What Worked vs What Did Not Work &amp; Why, a 10-strategy same-day scoreboard,
+                  trade-by-trade root causes, and 1-click Markdown debrief export. Plus Signal
+                  Paper Trading, 16 chart patterns, Rebased-100 RS, Monthly Returns matrices,
+                  3-tranche pyramids, RRG rotation, 1Y backtests, 1,000-path Monte Carlo FIRE, and
+                  Black-Scholes beta hedging.
                 </p>
               </div>
               <div className="bv-chart-box">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 4 }}>
-                  <span className="pat-pill pat-bull" style={{ fontSize: '0.66rem' }}>5m Kite WS · 10 Strategies · 15:20 Auto-Settle</span>
-                  <span className="muted num" style={{ fontSize: '0.66rem' }}>Live Trade Book · MIS Brokerage &amp; Tax Hover · Final Net P&amp;L</span>
+                  <span className="pat-pill pat-bull" style={{ fontSize: '0.66rem' }}>5m Kite WS · 10 Net+ Strategies · Post-Day Forensics</span>
+                  <span className="muted num" style={{ fontSize: '0.66rem' }}>15:20 Auto-Settle · MIS Tax Hover · What Worked / Failed &amp; Why</span>
                 </div>
                 <svg viewBox="0 0 380 92" fill="none" className="bv-chart-svg" aria-hidden="true">
                   <rect x="26" y="30" width="282" height="20" fill="#7C3AED" opacity="0.08" />
@@ -324,7 +334,7 @@ export default function LandingPage({ authenticated, onOpenAuth, onGoWorkbench }
             <div className="feat-dir-head">
               <h3>Everything included in Meridian</h3>
               <span className="muted" style={{ fontSize: 'var(--text-xs)' }}>
-                100+ capabilities · Auto 09:00 Kite WS · 7-Gate Audit · 10-Strategy 5m Desk &amp; MIS Net P&amp;L · 08:20 IPO Video Scan · 08:15 WhatsApp Cues · 2-Decimal Precision
+                100+ capabilities · Auto 09:00 Kite WS · 7-Gate Audit · 10 Net+ 5m Strategies &amp; Post-Day Forensics · 08:20 IPO Video Scan · 08:15 WhatsApp Cues
               </span>
             </div>
             <div className="feat-dir-grid">

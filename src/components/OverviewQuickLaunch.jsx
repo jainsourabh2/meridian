@@ -21,7 +21,7 @@ const QUICK_LAUNCH_GROUPS = [
     label: 'Markets, Intraday & Scanners',
     items: [
       ['globalcues', null, 'Global Cues (08:15 IST + WhatsApp)'],
-      ['intraday', null, 'Intraday 5m Desk (10 Strategies · MIS Tax & 15:20 Auto-Settle)'],
+      ['intraday', null, 'Intraday 5m Desk & Post-Day Forensics (10 Net+ Strategies · MIS Tax · 15:20 Settle)'],
       ['indices', 'india', 'Nifty 50 / 100 / 500'],
       ['indices', 'us', 'Nasdaq 100 & S&P 500'],
       ['indices', 'breadth', 'Market Breadth & Regime'],

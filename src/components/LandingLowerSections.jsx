@@ -108,17 +108,22 @@ export default function LandingLowerSections({ renderPrimaryCta }) {
             </div>
             <div className="lp-step">
               <span className="lp-step-badge num">03</span>
-              <h3>Track intraday, verify, value &amp; learn</h3>
+              <h3>Track intraday, debrief, verify, value &amp; learn</h3>
               <p>
                 Start each morning with automatic <strong>08:00 IST USD/INR FX</strong> updates,{' '}
-                <strong>08:15 IST Global Cues</strong> delivered to <strong>WhatsApp</strong>, and a{' '}
+                <strong>08:15 IST Global Cues</strong> delivered to <strong>WhatsApp</strong>, a{' '}
                 <strong>08:20 IST YouTube IPO Video Scan</strong> (Vibhor Varshney verdicts,
-                expected listing gains &amp; listing-day plans). At <strong>09:00 IST</strong>,
+                expected listing gains &amp; listing-day plans), and a clean{' '}
+                <strong>08:30 IST morning intraday reset</strong>. At <strong>09:00 IST</strong>,
                 Meridian auto-enables Kite WebSocket streaming for zoomable{' '}
-                <strong>Nifty 50 5-minute candles</strong> (15D history, 10 strategies, real-time
-                Trade Book with Target/SL/Trail &amp; <strong>15:20 IST auto-settlement</strong>,
-                and <strong>Zerodha MIS Brokerage &amp; Tax hover breakdowns</strong> with Final Net
-                P&amp;L). Verify every 2-decimal price and ratio via the{' '}
+                <strong>Nifty 50 5-minute candles</strong> (15D history, 10 walk-forward &amp;
+                forensic-optimized strategies, real-time Trade Book with Target/SL/Trail &amp;{' '}
+                <strong>15:20 IST auto-settlement</strong>, and{' '}
+                <strong>Zerodha MIS Brokerage &amp; Tax hover breakdowns</strong> with Final Net
+                P&amp;L). After market close, review <strong>Post-Day Intraday Analysis</strong> to
+                see your Session Grade, Nifty 50 tape regime, What Worked vs What Did Not Work
+                &amp; Why, MFE/MAE, same-day 10-strategy attribution, and downloadable Markdown
+                debriefs. Verify every 2-decimal price and ratio via the{' '}
                 <strong>Data Sources &amp; 7-Gate Integrity Audit</strong> drawer, explore Treemap
                 heatmaps and 49 indicators across 1,050+ India &amp; US stocks, run DCF valuation,
                 5-Factor &amp; Brinson attribution, VaR stress replays, Deploy Fresh Cash,

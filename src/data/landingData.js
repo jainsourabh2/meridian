@@ -12,7 +12,7 @@ export const BROKERS = [
 export const HERO_STATS = [
   ['8', 'Brokers + 09:00 IST Kite WS'],
   ['1,050+', '2-decimal India & US stocks'],
-  ['10 strats', '5m Desk · MIS Tax · 15:20 Settle'],
+  ['10 strats', '5m Desk · MIS Tax · Post-Day Debrief'],
   ['08:00–08:20', 'Auto FX, Cues & IPO Video Scan'],
   ['7-Gate', 'Live integrity audit & 62 guides'],
 ];
@@ -39,9 +39,10 @@ export const FEATURE_GROUPS = [
     icon: 'activity',
     items: [
       'Nifty 50 Intraday 5m Desk: 15-day history (1D–15D), auto 09:00 IST Kite WS candles, EMA200/CPR & zoom',
-      '10 walk-forward optimized intraday strategies with real-time live-tick Trade Book (paise & tick pulse)',
+      '10 walk-forward & forensic-optimized net-positive intraday strategies with clean 08:30 IST morning reset',
       'Automatic Target, Stop-Loss, Trailing Stop & 15:20 IST (10m pre-close) Trade Book auto-settlement',
       'Zerodha MIS Brokerage & Statutory Tax column with live hover breakdown (STT, GST, SEBI, Stamp) + Final Net P&L',
+      'Post-Day Intraday Forensic Analysis: Session Grade, tape regime, MFE/MAE, What Worked vs Failed & Why, 15D replay & .md debrief',
       '1M to 1Y interactive Line & OHLC Candlestick charts with vs-Index overlay & 2-decimal price axes',
       '16 auto-detected chart patterns + 500-stock Pattern & Breakout Scanner (52W high, R1, BB squeeze)',
       'Nifty 500 & US Market Breadth & Regime dashboard + Custom 41-factor Screener across 1,018 stocks',
@@ -115,7 +116,8 @@ export const FEATURE_GROUPS = [
 
 export const COMPARE_ROWS = [
   ['Official Zerodha Kite Connect API + auto 09:00 IST pre-market WebSocket ticks (WS: Live) & 1D/5m feeds', true, 'Partial', false],
-  ['Nifty 50 Intraday 5m Desk (15D history, 10 strategies, live-tick Trade Book & 15:20 IST auto-settlement)', true, 'Chart only', false],
+  ['Nifty 50 Intraday 5m Desk (15D history, 10 net+ strategies, 08:30 clean reset & 15:20 IST auto-settlement)', true, 'Chart only', false],
+  ['Post-Day Intraday Forensic Analysis (What Worked / Failed & Why, MFE/MAE, 15D replay & .md debrief)', true, false, false],
   ['Intraday Trade Book Zerodha MIS Brokerage & Statutory Tax hover breakdown + Final Net P&L', true, false, 'Manual'],
   ['Daily 08:20 IST YouTube IPO Video Scanner (Vibhor Varshney verdicts, listing-day plans & red flags)', true, false, false],
   ['7-Gate Indicator Integrity Audit, bad-data quarantine & exact 2-decimal stock prices portal-wide', true, false, false],
@@ -179,6 +181,14 @@ export const PREVIEW_INTRADAY_ROWS = [
   { sym: 'SBIN', strat: 'Trend Sniper', time: '10:35 IST', entry: '₹1,087.60', netPnl: '+₹412.50 net (tax ₹81.90)', pos: true, sig: 'TRAIL STOP', cls: 'sig-strong-buy' },
   { sym: 'EICHERMOT', strat: 'TTM Squeeze', time: '11:35 IST', entry: '₹8,354.00', netPnl: '+₹518.20 net (tax ₹81.80)', pos: true, sig: 'TARGET HIT', cls: 'sig-strong-buy' },
   { sym: 'TECHM', strat: 'SuperTrend 15m', time: '12:45 IST', entry: '₹927.40', netPnl: '−₹315.40 net (tax ₹81.45)', pos: false, sig: 'SL HIT', cls: 'sig-sell' },
+];
+
+export const PREVIEW_POST_DAY_ROWS = [
+  { driver: 'PDH/PDL Sweep', tag: '6/7 W', stat: 'MFE +1.07% · MAE −0.31%', net: '+₹3,371.80 net', pos: true, verdict: 'Worked', cls: 'sig-strong-buy' },
+  { driver: 'SELL Bias (Tape)', tag: '13/16 W', stat: 'Aligned w/ breadth flip', net: '+₹5,088.40 net', pos: true, verdict: 'Worked', cls: 'sig-strong-buy' },
+  { driver: '09:50–10:30 AM', tag: 'Prime', stat: 'Strongest follow-through', net: '+₹3,926.15 net', pos: true, verdict: 'Worked', cls: 'sig-buy' },
+  { driver: 'Gap-Fill Reversion', tag: '4/5 W', stat: '80% WR · MARUTI +₹1,866', net: '+₹1,822.33 net', pos: true, verdict: 'Worked', cls: 'sig-strong-buy' },
+  { driver: 'Early BUY (09:20)', tag: '1/4 W', stat: 'Breadth fell 92% to 20%', net: '−₹1,116.62 net', pos: false, verdict: 'Tape Flip', cls: 'sig-sell' },
 ];
 
 export const PREVIEW_IPO_VIDEO_ROWS = [
