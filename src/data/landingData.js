@@ -12,9 +12,9 @@ export const BROKERS = [
 export const HERO_STATS = [
   ['8', 'Brokers + 09:00 IST Kite WS'],
   ['1,050+', '2-decimal India & US stocks'],
-  ['10 strats', '5m Desk · MIS Tax · Post-Day Debrief'],
-  ['08:00–08:20', 'Auto FX, Cues & IPO Video Scan'],
-  ['7-Gate', 'Live integrity audit & 62 guides'],
+  ['Nifty / BNF', 'Live Option Chain · Greeks · GEX'],
+  ['10 strats', '5m Desk · MIS Tax · Post-Day'],
+  ['7-Gate', 'Live integrity audit & 63 guides'],
 ];
 
 export const FEATURE_GROUPS = [
@@ -35,9 +35,11 @@ export const FEATURE_GROUPS = [
   },
   {
     id: 'charts',
-    title: 'Charts, intraday & scanners',
+    title: 'Charts, options, intraday & scanners',
     icon: 'activity',
     items: [
+      'Live Nifty 50 & BankNifty Option Chain (Kite NFO): Black-Scholes Greeks, IV Smile & 25-Delta Skew across active expiries',
+      'Spot-Derived Option Chain Analysis: ATM Straddle 1-Sigma Move, Call/Put OI Walls, Max Pain, Dealer Net GEX, 6 Insights & Playbooks',
       'Nifty 50 Intraday 5m Desk: 15-day history (1D–15D), auto 09:00 IST Kite WS candles, EMA200/CPR & zoom',
       '10 walk-forward & forensic-optimized net-positive intraday strategies with clean 08:30 IST morning reset',
       'Automatic Target, Stop-Loss, Trailing Stop & 15:20 IST (10m pre-close) Trade Book auto-settlement',
@@ -116,6 +118,7 @@ export const FEATURE_GROUPS = [
 
 export const COMPARE_ROWS = [
   ['Official Zerodha Kite Connect API + auto 09:00 IST pre-market WebSocket ticks (WS: Live) & 1D/5m feeds', true, 'Partial', false],
+  ['Live Nifty 50 & BankNifty Option Chain (Kite NFO, Greeks, Max Pain, OI Walls, Dealer Net GEX & Playbooks)', true, 'Chain only', false],
   ['Nifty 50 Intraday 5m Desk (15D history, 10 net+ strategies, 08:30 clean reset & 15:20 IST auto-settlement)', true, 'Chart only', false],
   ['Post-Day Intraday Forensic Analysis (What Worked / Failed & Why, MFE/MAE, 15D replay & .md debrief)', true, false, false],
   ['Intraday Trade Book Zerodha MIS Brokerage & Statutory Tax hover breakdown + Final Net P&L', true, false, 'Manual'],
@@ -189,6 +192,14 @@ export const PREVIEW_POST_DAY_ROWS = [
   { driver: '09:50–10:30 AM', tag: 'Prime', stat: 'Strongest follow-through', net: '+₹3,926.15 net', pos: true, verdict: 'Worked', cls: 'sig-buy' },
   { driver: 'Gap-Fill Reversion', tag: '4/5 W', stat: '80% WR · MARUTI +₹1,866', net: '+₹1,822.33 net', pos: true, verdict: 'Worked', cls: 'sig-strong-buy' },
   { driver: 'Early BUY (09:20)', tag: '1/4 W', stat: 'Breadth fell 92% to 20%', net: '−₹1,116.62 net', pos: false, verdict: 'Tape Flip', cls: 'sig-sell' },
+];
+
+export const PREVIEW_OPTION_CHAIN_ROWS = [
+  { strike: '26,000', tag: 'R Wall', callOi: '63.97 L · ₹7.85', putOi: '₹728.40 · 4.12 L', gex: 'Resistance Cap', cls: 'sig-sell' },
+  { strike: '25,500', tag: '1σ Hi', callOi: '44.20 L · ₹54.10', putOi: '₹268.25 · 19.60 L', gex: '+₹918 Cr GEX', cls: 'sig-hold' },
+  { strike: '25,300', tag: 'Max Pain', callOi: '38.45 L · ₹149.80', putOi: '₹156.95 · 41.10 L', gex: 'Expiry Magnet', cls: 'sig-buy' },
+  { strike: '25,250', tag: 'ATM', callOi: '27.80 L · ₹182.80', putOi: '₹136.40 · 31.25 L', gex: 'Straddle ₹319.20', cls: 'sig-strong-buy' },
+  { strike: '25,000', tag: '1σ Lo', callOi: '12.40 L · ₹358.15', putOi: '₹59.35 · 52.80 L', gex: 'Put Cushion', cls: 'sig-strong-buy' },
 ];
 
 export const PREVIEW_IPO_VIDEO_ROWS = [

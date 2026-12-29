@@ -4,6 +4,7 @@ import {
   PREVIEW_INTRADAY_ROWS,
   PREVIEW_IPO_VIDEO_ROWS,
   PREVIEW_NIFTY_ROWS,
+  PREVIEW_OPTION_CHAIN_ROWS,
   PREVIEW_POST_DAY_ROWS,
   PREVIEW_ROWS,
   PREVIEW_US_INDEX_ROWS,
@@ -13,6 +14,7 @@ const PREVIEW_TABS = [
   ['ALL', 'All'],
   ['IN', 'India'],
   ['US', 'US'],
+  ['OPTCHAIN', 'Option Chain'],
   ['GLOBAL', '08:15 Open'],
   ['INTRADAY', 'Intraday 5m'],
   ['POSTDAY', 'Post-Day'],
@@ -30,6 +32,7 @@ export default function LandingHeroPreview() {
     return PREVIEW_ROWS.filter((r) => r.market === previewMkt);
   }, [previewMkt]);
 
+  const isOptChainPreview = previewMkt === 'OPTCHAIN';
   const isGlobalPreview = previewMkt === 'GLOBAL';
   const isIntradayPreview = previewMkt === 'INTRADAY';
   const isPostDayPreview = previewMkt === 'POSTDAY';
@@ -38,6 +41,16 @@ export default function LandingHeroPreview() {
   const isUsIdxPreview = previewMkt === 'USIDX';
 
   const kpi = useMemo(() => {
+    if (previewMkt === 'OPTCHAIN') {
+      return {
+        label1: 'Nifty 50 Option Chain (Kite NFO)',
+        val: '25,274.85 Spot',
+        valSub: 'ATM 25,250 Straddle ₹319.20 · 1σ ±271.32 pts',
+        label2: 'Dealer GEX & Max Pain',
+        pnl: '+₹5,710 Cr GEX',
+        pnlSub: 'Max Pain 25,300 · Near PCR 0.89 · Pinning',
+      };
+    }
     if (previewMkt === 'POSTDAY') {
       return {
         label1: 'Post-Day Debrief (Grade A)',
@@ -133,7 +146,7 @@ export default function LandingHeroPreview() {
               </button>
             ))}
           </div>
-          {!isNiftyPreview && !isGlobalPreview && !isIntradayPreview && !isPostDayPreview && !isIpoPreview && (
+          {!isNiftyPreview && !isOptChainPreview && !isGlobalPreview && !isIntradayPreview && !isPostDayPreview && !isIpoPreview && (
             <div className="segmented lp-preview-toggle" role="group" aria-label="Preview US currency">
               <button type="button" aria-pressed={previewUsd} className={`seg-btn ${previewUsd ? 'active' : ''}`} onClick={() => setPreviewUsd(true)}>US: $</button>
               <button type="button" aria-pressed={!previewUsd} className={`seg-btn ${!previewUsd ? 'active' : ''}`} onClick={() => setPreviewUsd(false)}>US: ₹</button>
@@ -168,7 +181,28 @@ export default function LandingHeroPreview() {
         </div>
 
         <div className="lp-preview-table-wrap">
-          {isPostDayPreview ? (
+          {isOptChainPreview ? (
+            <table className="lp-preview-table">
+              <thead>
+                <tr><th>Strike</th><th className="r">Call OI · LTP</th><th className="r">Put LTP · OI</th><th>Derived Cue</th></tr>
+              </thead>
+              <tbody>
+                {PREVIEW_OPTION_CHAIN_ROWS.map((row) => (
+                  <tr key={row.strike}>
+                    <td>
+                      <div className="lp-prev-sym">
+                        <strong>{row.strike}</strong>
+                        <span className="mkt-tag mkt-tag-in">{row.tag}</span>
+                      </div>
+                    </td>
+                    <td className="r num" style={{ fontSize: '0.70rem', whiteSpace: 'nowrap' }}>{row.callOi}</td>
+                    <td className="r num" style={{ fontSize: '0.70rem', whiteSpace: 'nowrap' }}>{row.putOi}</td>
+                    <td><span className={`sig-pill ${row.cls}`}>{row.gex}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : isPostDayPreview ? (
             <table className="lp-preview-table">
               <thead>
                 <tr><th>Session Driver</th><th className="r">Why / Evidence</th><th className="r">Net P&amp;L</th><th>Verdict</th></tr>
@@ -329,7 +363,7 @@ export default function LandingHeroPreview() {
           )}
         </div>
         <div className="lp-preview-foot muted" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-          <span>Interactive sample · Kite WS, 10-Strat 5m Desk, Post-Day Forensics, 08:20 IPO Videos &amp; Guidebook (?)</span>
+          <span>Interactive sample · Nifty/BNF Option Chain, Kite WS, 10-Strat 5m Desk, Post-Day Forensics &amp; Guidebook (?)</span>
           <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
             <span className="mkt-pill mkt-open" style={{ padding: '1px 6px', fontSize: '0.64rem' }}>7/7 Audit</span>
             <span className="mkt-pill mkt-closed" style={{ padding: '1px 6px', fontSize: '0.64rem' }}>1 USD = ₹92.30</span>

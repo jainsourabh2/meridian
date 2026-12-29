@@ -65,8 +65,9 @@ export default function LandingLowerSections({ renderPrimaryCta }) {
               <p>
                 Sign in with official <strong>Zerodha Kite Connect</strong> for direct holdings
                 sync, automatic <strong>09:00 IST pre-market WebSocket live ticks</strong> (WS:
-                Live), and official 1D/5m candles, or sync and import CSVs from all 8 brokers with
-                no paid add-ons required.
+                Live), live <strong>Nifty 50 &amp; BankNifty NFO Option Chains</strong>, and
+                official 1D/5m candles, or sync and import CSVs from all 8 brokers with no paid
+                add-ons required.
               </p>
             </div>
             <div className="lp-pillar">
@@ -108,7 +109,7 @@ export default function LandingLowerSections({ renderPrimaryCta }) {
             </div>
             <div className="lp-step">
               <span className="lp-step-badge num">03</span>
-              <h3>Track intraday, debrief, verify, value &amp; learn</h3>
+              <h3>Track options, intraday, debrief, verify &amp; learn</h3>
               <p>
                 Start each morning with automatic <strong>08:00 IST USD/INR FX</strong> updates,{' '}
                 <strong>08:15 IST Global Cues</strong> delivered to <strong>WhatsApp</strong>, a{' '}
@@ -120,8 +121,11 @@ export default function LandingLowerSections({ renderPrimaryCta }) {
                 forensic-optimized strategies, real-time Trade Book with Target/SL/Trail &amp;{' '}
                 <strong>15:20 IST auto-settlement</strong>, and{' '}
                 <strong>Zerodha MIS Brokerage &amp; Tax hover breakdowns</strong> with Final Net
-                P&amp;L). After market close, review <strong>Post-Day Intraday Analysis</strong> to
-                see your Session Grade, Nifty 50 tape regime, What Worked vs What Did Not Work
+                P&amp;L) alongside the live <strong>Nifty 50 &amp; BankNifty Option Chain</strong>{' '}
+                (Black-Scholes Greeks, ATM Straddle 1σ expected move, Call/Put OI walls, Max Pain,
+                Dealer Net GEX, 25-Delta IV skew, interactive SVG charts, and spot-derived scenario
+                playbooks). After market close, review <strong>Post-Day Intraday Analysis</strong>{' '}
+                to see your Session Grade, Nifty 50 tape regime, What Worked vs What Did Not Work
                 &amp; Why, MFE/MAE, same-day 10-strategy attribution, and downloadable Markdown
                 debriefs. Verify every 2-decimal price and ratio via the{' '}
                 <strong>Data Sources &amp; 7-Gate Integrity Audit</strong> drawer, explore Treemap

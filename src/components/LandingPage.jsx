@@ -99,12 +99,15 @@ export default function LandingPage({ authenticated, onOpenAuth, onGoWorkbench }
               P&amp;L, and a full <strong>Post-Day Intraday Forensic Analysis</strong> debrief
               explaining what worked, what failed, and why (with Session Grade, tape regime,
               MFE/MAE, 10-strategy same-day scoreboard, 15D historical replay &amp; Markdown
-              export). Research 1,050+ India &amp; US stocks with 49 customizable indicators,
-              DCF valuation, 5-Factor &amp; Brinson attribution, VaR stress replays, LTCG ₹1.25L
-              &amp; ITR 112A / Schedule FA packs, Signal Paper Trading, Monte Carlo FIRE, and
-              Options hedging. Press <strong>⌘K</strong> to jump anywhere, <strong>⌘J</strong> to
-              ask in plain English, or <strong>?</strong> for a step-by-step Guidebook on every
-              page.
+              export). Decode live derivatives positioning with the{' '}
+              <strong>Nifty 50 &amp; BankNifty Option Chain</strong> (official Kite NFO quotes,
+              Black-Scholes Greeks, 25-Delta IV skew, ATM Straddle 1σ expected move, Call/Put OI
+              walls, Max Pain, Dealer Net GEX, interactive SVG charts &amp; spot-derived playbooks).
+              Research 1,050+ India &amp; US stocks with 49 customizable indicators, DCF valuation,
+              5-Factor &amp; Brinson attribution, VaR stress replays, LTCG ₹1.25L &amp; ITR 112A /
+              Schedule FA packs, Signal Paper Trading, Monte Carlo FIRE, and Options hedging. Press{' '}
+              <strong>⌘K</strong> to jump anywhere, <strong>⌘J</strong> to ask in plain English, or{' '}
+              <strong>?</strong> for a step-by-step Guidebook on every page.
             </p>
             <div className="lp-hero-cta">
               {primaryCta('Log in to Meridian', 'Open your workbench', true)}
@@ -272,34 +275,32 @@ export default function LandingPage({ authenticated, onOpenAuth, onGoWorkbench }
 
             <article className="bento-card bento-7">
               <div className="bento-copy">
-                <h3>Intraday 5m Nifty 50 Desk, Post-Day Forensics &amp; Quant Labs</h3>
+                <h3>Nifty &amp; BankNifty Option Chain, Intraday 5m Desk &amp; Post-Day Forensics</h3>
                 <p>
-                  Monitor zoomable 5-minute Nifty 50 candlesticks (15 trading days of multi-day
-                  history with 1D to 15D viewports, EMA 200, CPR bands, OHLCV hover crosshair,
-                  2-decimal price axes, clean <strong>08:30 IST morning reset</strong>, and
-                  automatic <strong>09:00 IST pre-market Kite WebSocket</strong> streaming) across{' '}
-                  <strong>10 walk-forward &amp; forensic-optimized net-positive strategies</strong>{' '}
+                  Analyze the live <strong>Nifty 50 &amp; BankNifty Option Chain</strong> straight
+                  from official <strong>Kite NFO</strong> quotes across all active weekly &amp;
+                  monthly expiries, complete with Black-Scholes IV &amp; Greeks (Delta, Gamma,
+                  Theta, Vega), ATM Straddle 1σ expected move from current spot, Futures Basis
+                  &amp; carry, Call/Put OI walls, Max Pain curve, Dealer Net GEX &amp; Gamma Flip,
+                  25-Delta IV skew, interactive SVG charts, clickable Strike Inspector, 6
+                  spot-derived institutional insights, and 3 read-only scenario playbooks. Alongside
+                  it, trade zoomable 5-minute Nifty 50 candlesticks (15D history, clean{' '}
+                  <strong>08:30 IST morning reset</strong>, auto <strong>09:00 IST Kite WS</strong>{' '}
+                  ticks) across <strong>10 walk-forward &amp; forensic-optimized strategies</strong>{' '}
                   (Alpha Consensus, Trend Sniper, Opening Gap-Fill, TTM Squeeze, SuperTrend 15m
                   HTF, VWAP Reclaim, CPR Breakout, ORB Failure Trap, MACD + VWAP, and Bollinger +
-                  VWAP-SD). Every signal updates live in the <strong>Daily Trade Book</strong> with
-                  exact paise &amp; tick pulse, settles automatically on Target, Stop-Loss,
-                  Trailing Stop, or <strong>15:20 IST (10m pre-close)</strong>, and computes{' '}
-                  <strong>Zerodha MIS Brokerage &amp; Statutory Taxes</strong> (with an itemized
-                  hover breakdown) alongside <strong>Final Net P&amp;L</strong>. After market
-                  close, run <strong>Post-Day Intraday Forensic Analysis</strong> across your
-                  logged Trade Book or any strategy over all 15 retained sessions for a Session
-                  Grade, Nifty 50 tape regime &amp; breadth arc, MFE/MAE &amp; profit giveback,
-                  What Worked vs What Did Not Work &amp; Why, a 10-strategy same-day scoreboard,
-                  trade-by-trade root causes, and 1-click Markdown debrief export. Plus Signal
-                  Paper Trading, 16 chart patterns, Rebased-100 RS, Monthly Returns matrices,
-                  3-tranche pyramids, RRG rotation, 1Y backtests, 1,000-path Monte Carlo FIRE, and
-                  Black-Scholes beta hedging.
+                  VWAP-SD) with live Trade Book settlement (Target, SL, Trail &amp;{' '}
+                  <strong>15:20 IST</strong>), <strong>Zerodha MIS Brokerage &amp; Tax hover breakdowns</strong>, and full{' '}
+                  <strong>Post-Day Intraday Forensic Analysis</strong> (Session Grade, tape regime,
+                  MFE/MAE, What Worked vs Failed &amp; Why &amp; Markdown export). Plus Signal Paper
+                  Trading, 16 chart patterns, Rebased-100 RS, RRG rotation, 1Y backtests, and
+                  1,000-path Monte Carlo FIRE.
                 </p>
               </div>
               <div className="bv-chart-box">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 4 }}>
-                  <span className="pat-pill pat-bull" style={{ fontSize: '0.66rem' }}>5m Kite WS · 10 Net+ Strategies · Post-Day Forensics</span>
-                  <span className="muted num" style={{ fontSize: '0.66rem' }}>15:20 Auto-Settle · MIS Tax Hover · What Worked / Failed &amp; Why</span>
+                  <span className="pat-pill pat-bull" style={{ fontSize: '0.66rem' }}>Nifty/BNF Option Chain · 5m Kite WS · Post-Day Forensics</span>
+                  <span className="muted num" style={{ fontSize: '0.66rem' }}>Greeks &amp; Dealer GEX · 15:20 Auto-Settle · MIS Tax Hover</span>
                 </div>
                 <svg viewBox="0 0 380 92" fill="none" className="bv-chart-svg" aria-hidden="true">
                   <rect x="26" y="30" width="282" height="20" fill="#7C3AED" opacity="0.08" />
@@ -334,7 +335,7 @@ export default function LandingPage({ authenticated, onOpenAuth, onGoWorkbench }
             <div className="feat-dir-head">
               <h3>Everything included in Meridian</h3>
               <span className="muted" style={{ fontSize: 'var(--text-xs)' }}>
-                100+ capabilities · Auto 09:00 Kite WS · 7-Gate Audit · 10 Net+ 5m Strategies &amp; Post-Day Forensics · 08:20 IPO Video Scan · 08:15 WhatsApp Cues
+                100+ capabilities · Nifty/BNF Option Chain &amp; Dealer GEX · Auto 09:00 Kite WS · 7-Gate Audit · 10 Net+ 5m Strategies &amp; Post-Day Forensics · 08:20 IPO Video Scan
               </span>
             </div>
             <div className="feat-dir-grid">

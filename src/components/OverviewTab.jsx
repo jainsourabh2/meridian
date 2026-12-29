@@ -1,9 +1,10 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
-import { ArrowRight, ChevronDown, Wallet } from 'lucide-react';
+import { ArrowRight, ChevronDown, Rocket, Scale, ShieldCheck, Wallet, Zap } from 'lucide-react';
 import OverviewMarketSplit from './OverviewMarketSplit';
 import OverviewSizingCard from './OverviewSizingCard';
 import OverviewMoversGrid from './OverviewMoversGrid';
 import OverviewQuickLaunch from './OverviewQuickLaunch';
+import { prefetchTab } from '../utils/tabPreloader';
 import { fmtInr, fmtLakh, fmtPct, fmtUsd, isUsHolding as isUs, resolveUsPositionUsd, signalClass } from '../utils/format';
 import { finiteOr, safePositiveFx } from '../utils/safePrimitives';
 
@@ -205,6 +206,83 @@ export default function OverviewTab({
           </Suspense>
         </div>
       )}
+      <section className="sheet ov-spotlight-sheet" aria-label="Live market desks and newly added features">
+        <div className="sheet-head" style={{ paddingBottom: 10 }}>
+          <div>
+            <h2 className="sheet-title">Live desks &amp; newly added capabilities</h2>
+            <p className="sheet-desc">
+              Jump directly into real-time Kite NFO derivatives analytics, 5-minute intraday execution &amp; post-day forensics, automated IPO video verdicts, and the 7-gate data audit.
+            </p>
+          </div>
+        </div>
+        <div className="sheet-body" style={{ paddingTop: 4 }}>
+          <div className="ov-spotlight-grid">
+            <button
+              type="button"
+              className="ov-spot-card ov-spot-featured"
+              onMouseEnter={() => prefetchTab('optionchain')}
+              onFocus={() => prefetchTab('optionchain')}
+              onClick={() => onGoTab('optionchain')}
+            >
+              <div className="ov-spot-head">
+                <span className="ov-spot-ico"><Scale size={15} /></span>
+                <span className="ov-spot-badge ov-spot-badge-new">New · Kite NFO</span>
+              </div>
+              <strong className="ov-spot-title">Nifty &amp; BankNifty Option Chain</strong>
+              <span className="ov-spot-desc">Live Greeks, 1σ Straddle move, OI walls, Max Pain, Dealer Net GEX, 25Δ skew &amp; spot-derived playbooks.</span>
+              <span className="ov-spot-cta">Open Option Chain <ArrowRight size={12} /></span>
+            </button>
+
+            <button
+              type="button"
+              className="ov-spot-card"
+              onMouseEnter={() => prefetchTab('intraday')}
+              onFocus={() => prefetchTab('intraday')}
+              onClick={() => onGoTab('intraday')}
+            >
+              <div className="ov-spot-head">
+                <span className="ov-spot-ico"><Zap size={15} /></span>
+                <span className="ov-spot-badge">09:00 WS · 10 Strats</span>
+              </div>
+              <strong className="ov-spot-title">Intraday 5m &amp; Post-Day Forensics</strong>
+              <span className="ov-spot-desc">15D Nifty 50 5m desk, MIS brokerage &amp; tax hover, 15:20 auto-settle &amp; Post-Day What Worked / Failed debrief.</span>
+              <span className="ov-spot-cta">Open Intraday Desk <ArrowRight size={12} /></span>
+            </button>
+
+            <button
+              type="button"
+              className="ov-spot-card"
+              onMouseEnter={() => prefetchTab('ipos')}
+              onFocus={() => prefetchTab('ipos')}
+              onClick={() => onGoTab('ipos')}
+            >
+              <div className="ov-spot-head">
+                <span className="ov-spot-ico"><Rocket size={15} /></span>
+                <span className="ov-spot-badge">08:20 IST Scan</span>
+              </div>
+              <strong className="ov-spot-title">IPO Calendar &amp; Video Analysis</strong>
+              <span className="ov-spot-desc">Daily Vibhor Varshney YouTube IPO scan with Apply/Wait/Avoid verdicts, listing gains &amp; red flags.</span>
+              <span className="ov-spot-cta">Open IPOs <ArrowRight size={12} /></span>
+            </button>
+
+            {onOpenDataSources && (
+              <button
+                type="button"
+                className="ov-spot-card"
+                onClick={onOpenDataSources}
+              >
+                <div className="ov-spot-head">
+                  <span className="ov-spot-ico"><ShieldCheck size={15} /></span>
+                  <span className="ov-spot-badge">7-Gate Audit</span>
+                </div>
+                <strong className="ov-spot-title">Data Sources &amp; Integrity Audit</strong>
+                <span className="ov-spot-desc">Single-source indicator parity, split/bonus checks, bad-data quarantine &amp; 2-decimal precision.</span>
+                <span className="ov-spot-cta">Inspect Audit <ArrowRight size={12} /></span>
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
       <section className="sheet">
         <div className="sheet-head">
           <div>
