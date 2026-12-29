@@ -7,7 +7,7 @@ import canonical_indicators as ci
 import db
 import metrics
 from csv_import import parse_num
-from index_sync_common import load_json
+from index_sync_common import load_json, valid_usd_inr
 from portfolio_enrichment import (
     build_portfolio_payload,
     compute_tech_from_candles,
@@ -22,19 +22,27 @@ from portfolio_enrichment import (
 
 
 def _safe_fin(v, default=0.0):
+    if v is None or isinstance(v, bool):
+        return 0.0 if default == 0 else default
     try:
         f = float(v)
-        return f if math.isfinite(f) else default
+        if not math.isfinite(f):
+            return 0.0 if default == 0 else default
+        return 0.0 if f == 0 else f
     except (TypeError, ValueError, OverflowError):
-        return default
+        return 0.0 if default == 0 else default
 
 
 def _safe_prod(a, b, default=0.0):
+    if a is None or b is None or isinstance(a, bool) or isinstance(b, bool):
+        return 0.0 if default == 0 else default
     try:
         p = float(a) * float(b)
-        return p if math.isfinite(p) else default
+        if not math.isfinite(p):
+            return 0.0 if default == 0 else default
+        return 0.0 if p == 0 else p
     except (TypeError, ValueError, OverflowError):
-        return default
+        return 0.0 if default == 0 else default
 
 
 BROKER_LABELS = {
@@ -74,7 +82,7 @@ def aggregate_broker_items(items):
         avg = max(0.0, parse_num(it.get("avg"), 0.0))
         ltp = max(0.0, parse_num(it.get("ltp"), 0.0))
         close = max(0.0, parse_num(it.get("close"), ltp))
-        fx = parse_num(it.get("usdInr"), 0.0)
+        fx = valid_usd_inr(parse_num(it.get("usdInr"), 0.0))
         avg_usd_raw = it.get("avgUsd")
         avg_usd = parse_num(avg_usd_raw, -1.0) if (avg_usd_raw is not None and not isinstance(avg_usd_raw, bool)) else -1.0
         avg_usd_val = avg_usd if avg_usd >= 0.0 else None
@@ -98,7 +106,7 @@ def aggregate_broker_items(items):
         pq = prev["qty"]
         prev_avg = prev["avg"]
         nq = _safe_fin(pq + qty, pq)
-        eff_fx = fx if fx > 0 else (parse_num(prev.get("usdInr"), 0.0) or 86.0)
+        eff_fx = fx or valid_usd_inr(parse_num(prev.get("usdInr"), 0.0)) or 86.0
         if nq > 0:
             prev["avg"] = _safe_fin((_safe_prod(prev_avg, pq) + _safe_prod(avg, qty)) / nq, prev_avg)
             if prev.get("avgUsd") is not None and avg_usd_val is not None:
@@ -134,15 +142,15 @@ def _merge_user_broker_rows(bh_rows, broker_meta, last_usd_inr, last_fx_ts=""):
         ltp = max(0.0, parse_num(item["ltp"], 0.0))
         raw_close = max(0.0, parse_num(item["close"], ltp))
         close = raw_close if raw_close > 0 else ltp
-        item_fx = parse_num(item["usd_inr"], 0.0)
-        if item_fx > 0 and bm["lastSyncedAt"] >= last_fx_ts:
+        item_fx = valid_usd_inr(parse_num(item["usd_inr"], 0.0))
+        if item_fx is not None and bm["lastSyncedAt"] >= last_fx_ts:
             last_usd_inr = item_fx
             last_fx_ts = bm["lastSyncedAt"]
         item_avg_usd_val = parse_num(item["avg_usd"], -1.0) if item["avg_usd"] is not None else -1.0
         has_avg_usd = item_avg_usd_val >= 0.0 and item["avg_usd"] is not None and not isinstance(item["avg_usd"], bool)
         item_ltp_usd_val = parse_num(item["ltp_usd"], -1.0) if item["ltp_usd"] is not None else -1.0
         has_ltp_usd = item_ltp_usd_val > 0.0 and item["ltp_usd"] is not None and not isinstance(item["ltp_usd"], bool)
-        item_tok = int(parse_num(item["token"], 0))
+        item_tok = max(0, int(parse_num(item["token"], 0)))
         if key not in merged:
             merged[key] = {
                 "sym": sym,
@@ -168,10 +176,12 @@ def _merge_user_broker_rows(bh_rows, broker_meta, last_usd_inr, last_fx_ts=""):
             item_cost = _safe_prod(qty, avg)
             m["cost"] = _safe_fin(m["cost"] + item_cost, m["cost"])
             if m["costUsd"] is not None:
-                item_avg_usd = item_avg_usd_val if has_avg_usd else (avg / (last_usd_inr or 86.0))
+                fx_fallback = item_fx or valid_usd_inr(last_usd_inr) or 86.0
+                item_avg_usd = item_avg_usd_val if has_avg_usd else (avg / fx_fallback)
                 m["costUsd"] = _safe_fin(m["costUsd"] + _safe_prod(qty, item_avg_usd), m["costUsd"])
             elif market == "US" and has_avg_usd:
-                prev_cost_usd = _safe_fin((m["cost"] - item_cost) / (last_usd_inr or 86.0))
+                fx_fallback = item_fx or valid_usd_inr(last_usd_inr) or 86.0
+                prev_cost_usd = _safe_fin((m["cost"] - item_cost) / fx_fallback)
                 m["costUsd"] = _safe_fin(prev_cost_usd + _safe_prod(qty, item_avg_usd_val))
             if not m["token"] and item_tok:
                 m["token"] = item_tok
@@ -183,7 +193,7 @@ def _merge_user_broker_rows(bh_rows, broker_meta, last_usd_inr, last_fx_ts=""):
                 if has_ltp_usd:
                     m["ltpUsd"] = item_ltp_usd_val
                 elif market == "US":
-                    eff_fx = item_fx if item_fx > 0 else (last_usd_inr or 0.0)
+                    eff_fx = item_fx or valid_usd_inr(last_usd_inr) or 0.0
                     m["ltpUsd"] = round(ltp / eff_fx, 4) if eff_fx > 0 else None
                 m["_ltp_ts"] = bm["lastSyncedAt"]
             if b_label not in m["brokers"]:
@@ -216,7 +226,7 @@ def _lookup_fund_map(fund_map, market, sym, bare_sym):
 
 def _load_candles_for_holding(candles_dir, real_candles_dir, sym, m, ltp, market, tier, eff_usd_inr=None):
     """Load bounded no-symlink candle JSON inside verified candles_dir (preserving O_NOFOLLOW for intra-dir symlinks)."""
-    if not candles_dir or not real_candles_dir:
+    if not candles_dir or not real_candles_dir or not os.path.isdir(real_candles_dir):
         return None, None
     cand_names = [f"{sym}.json"]
     if m.get("token"):
@@ -385,13 +395,14 @@ def _build_holding_record(
                         fx_ratio = new_fx / old_fx
                         split_old_cls = old_close * fx_ratio if old_close > 0 else 0.0
                 split_ratio = detect_split_ratio(ltp, split_old_cls, close) if (split_old_cls > 0 and close > 0) else None
-                if fx_ratio != 1.0 or split_ratio is not None:
+                price_moved = old_ltp <= 0 or abs(ltp - old_ltp) / old_ltp >= 1e-4
+                if fx_ratio != 1.0 or split_ratio is not None or price_moved:
                     if fx_ratio != 1.0:
                         tech = scale_tech_prices(tech, fx_ratio, px_hint=ltp)
                     tech = sync_tech_with_live_ltp(
                         tech,
                         ltp,
-                        old_close=(split_old_cls if split_old_cls > 0 else None),
+                        old_close=(split_old_cls if (fx_ratio != 1.0 or split_ratio is not None) and split_old_cls > 0 else None),
                         new_prev_close=close,
                         allow_52w_stretch=False,
                     )
@@ -412,8 +423,15 @@ def _build_holding_record(
                         c_ser = scale_series_prices(c_ser, c_fx_r)
                     c_old_c = c_last_c * c_fx_r if c_last_c > 0 else 0.0
                     c_sp = detect_split_ratio(ltp, c_old_c, close) if (c_old_c > 0 and close > 0 and ltp > 0) else None
-                    if ltp > 0 and (c_fx_r != 1.0 or c_sp is not None):
-                        c_tech = sync_tech_with_live_ltp(c_tech, ltp, old_close=(c_old_c or None), new_prev_close=close, allow_52w_stretch=False)
+                    c_moved = c_old_c <= 0 or abs(ltp - c_old_c) / c_old_c >= 1e-4
+                    if ltp > 0 and (c_fx_r != 1.0 or c_sp is not None or c_moved):
+                        c_tech = sync_tech_with_live_ltp(
+                            c_tech,
+                            ltp,
+                            old_close=(c_old_c if (c_fx_r != 1.0 or c_sp is not None) and c_old_c > 0 else None),
+                            new_prev_close=close,
+                            allow_52w_stretch=False,
+                        )
                     if c_ser is not None and c_sp is not None:
                         c_ser = scale_series_prices(c_ser, c_sp)
                     tech = c_tech
@@ -424,10 +442,13 @@ def _build_holding_record(
                     skip_cached_series = True
             else:
                 c_sp = detect_split_ratio(ltp, c_last_c, close) if (c_last_c > 0 and close > 0 and ltp > 0) else None
+                c_moved = c_last_c <= 0 or abs(ltp - c_last_c) / c_last_c >= 1e-4
                 if c_sp is not None:
                     tech = sync_tech_with_live_ltp(cached["tech"], ltp, old_close=c_last_c, new_prev_close=close, allow_52w_stretch=False)
                     if c_ser is not None:
                         c_ser = scale_series_prices(c_ser, c_sp)
+                elif ltp > 0 and c_moved:
+                    tech = sync_tech_with_live_ltp(cached["tech"], ltp, old_close=None, new_prev_close=close, allow_52w_stretch=False)
                 else:
                     tech = cached["tech"]
                 used_cached_tech = True
@@ -565,8 +586,8 @@ def rebuild_user_portfolio(conn, sub, by_sym, candles_dir="", fund_map=None):
             br_cash = parse_num(br["cash"], 0.0)
             if br_cash > 0:
                 total_cash += br_cash
-            br_fx = parse_num(br["usd_inr"], 0.0)
-            if br_fx > 0 and br_ts >= last_fx_ts:
+            br_fx = valid_usd_inr(parse_num(br["usd_inr"], 0.0))
+            if br_fx is not None and br_ts >= last_fx_ts:
                 last_usd_inr = br_fx
                 last_fx_ts = br_ts
 
@@ -615,12 +636,13 @@ def rebuild_user_portfolio(conn, sub, by_sym, candles_dir="", fund_map=None):
             shared_cache[r["cache_key"]] = parsed
 
     real_candles_dir = os.path.realpath(candles_dir) if candles_dir else ""
-    prev_usd_inr = _safe_fin((prev_port.get("summary") or {}).get("usdInr"), 0.0) or None
+    prev_usd_inr = valid_usd_inr((prev_port.get("summary") or {}).get("usdInr"))
     has_us_merged = any(m.get("market") == "US" for m in merged.values())
+    valid_last_fx = valid_usd_inr(last_usd_inr)
     eff_usd_inr = (
-        last_usd_inr
-        if (last_usd_inr is not None and last_usd_inr > 0)
-        else (db.get_saved_usd_inr(conn, 86.0) if has_us_merged else last_usd_inr)
+        valid_last_fx
+        if valid_last_fx is not None
+        else (db.get_saved_usd_inr(conn, 86.0) if has_us_merged else None)
     )
     chart_rescale_ratios = {}
     holdings = [

@@ -1,15 +1,15 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
-import { ArrowRight } from 'lucide-react';
+import { ArrowRight, ChevronDown, Wallet } from 'lucide-react';
 import OverviewMarketSplit from './OverviewMarketSplit';
 import OverviewSizingCard from './OverviewSizingCard';
 import OverviewMoversGrid from './OverviewMoversGrid';
 import OverviewQuickLaunch from './OverviewQuickLaunch';
-import GlobalCuesStrip from './GlobalCuesStrip';
-import DeployCashPanel from './DeployCashPanel';
 import { fmtInr, fmtLakh, fmtPct, fmtUsd, isUsHolding as isUs, resolveUsPositionUsd, signalClass } from '../utils/format';
 import { finiteOr, safePositiveFx } from '../utils/safePrimitives';
 
 const PortfolioTreemap = lazy(() => import('./PortfolioTreemap'));
+const GlobalCuesStrip = lazy(() => import('./GlobalCuesStrip'));
+const DeployCashPanel = lazy(() => import('./DeployCashPanel'));
 
 export default function OverviewTab({
   portfolio,
@@ -29,9 +29,11 @@ export default function OverviewTab({
   onAddAction,
   onOpenBrokers,
   onOpenDataSources,
+  globalCues = null,
   onToast,
 }) {
   const [allocView, setAllocView] = useState(() => (subTabJump?.tab === 'overview' && subTabJump.subTab === 'heatmap' ? 'heatmap' : 'bars')); // 'bars' | 'heatmap'
+  const [deployMounted, setDeployMounted] = useState(() => Boolean(subTabJump?.tab === 'overview' && subTabJump.subTab === 'deploy'));
   const [deployExpandSeq, setDeployExpandSeq] = useState(0);
   const heatmapRef = useRef(null);
   const deployRef = useRef(null);
@@ -45,6 +47,7 @@ export default function OverviewTab({
       onSubTabChangeRef.current?.('heatmap');
       requestAnimationFrame(() => heatmapRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
     } else if (subTabJump.subTab === 'deploy') {
+      setDeployMounted(true);
       setDeployExpandSeq((n) => n + 1);
       onSubTabChangeRef.current?.('deploy');
       requestAnimationFrame(() => deployRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
@@ -195,9 +198,13 @@ export default function OverviewTab({
           onSelectMarket={onSelectMarket}
         />
       )}
-      <div style={{ marginBottom: 16 }}>
-        <GlobalCuesStrip onGoTab={onGoTab} />
-      </div>
+      {globalCues && (
+        <div style={{ marginBottom: 16 }}>
+          <Suspense fallback={null}>
+            <GlobalCuesStrip initialData={globalCues} onGoTab={onGoTab} />
+          </Suspense>
+        </div>
+      )}
       <section className="sheet">
         <div className="sheet-head">
           <div>
@@ -381,17 +388,45 @@ export default function OverviewTab({
       </section>
 
       <div ref={deployRef}>
-        <DeployCashPanel
-          holdings={holdings}
-          marketFilter={marketFilter}
-          usCurrency={usCurrency}
-          fxRate={fxRate}
-          onBatchQueue={onBatchQueue}
-          onAddAction={onAddAction}
-          onSelectStock={(st) => onOpenLoser(st.sym, isUs(st) ? 'US' : 'IN')}
-          onToast={onToast}
-          expandSeq={deployExpandSeq}
-        />
+        {deployMounted ? (
+          <Suspense fallback={<section className="sheet"><div className="empty-state">Loading fresh cash planner…</div></section>}>
+            <DeployCashPanel
+              holdings={holdings}
+              marketFilter={marketFilter}
+              usCurrency={usCurrency}
+              fxRate={fxRate}
+              onBatchQueue={onBatchQueue}
+              onAddAction={onAddAction}
+              onSelectStock={(st) => onOpenLoser(st.sym, isUs(st) ? 'US' : 'IN')}
+              onToast={onToast}
+              defaultExpanded
+              expandSeq={deployExpandSeq}
+            />
+          </Suspense>
+        ) : (
+          <section className="sheet">
+            <div className="sheet-head">
+              <div>
+                <h2 className="sheet-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <Wallet size={17} /> Deploy Fresh Cash
+                </h2>
+                <p className="sheet-desc">
+                  Enter an INR budget to auto-generate a balanced buy plan across your underweight, high-conviction, or dip-buy holdings.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setDeployMounted(true);
+                  setDeployExpandSeq((n) => n + 1);
+                }}
+              >
+                Plan cash deployment <ChevronDown size={14} />
+              </button>
+            </div>
+          </section>
+        )}
       </div>
 
       <OverviewMoversGrid

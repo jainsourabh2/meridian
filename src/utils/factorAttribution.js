@@ -1,7 +1,7 @@
 // Five-Factor Style Exposure & Brinson Performance Attribution Engine.
 // Zero external dependencies — shared across browser and Node evals.
 
-import { isUsHolding, parseMetricNum } from './format.js';
+import { isUsHolding } from './format.js';
 import { isLenderFinancial, readTypedMetric } from './indicatorFundamentals.js';
 import { clamp, finiteOr, round1, round2, safePositiveFx } from './planningMath.js';
 

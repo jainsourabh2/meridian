@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import '../styles/features-global-cues.css';
 import {
   Activity,
   Clock,
@@ -22,31 +23,53 @@ import {
 import { OpeningGauge, fmtSignedPct } from './GlobalCuesVisuals';
 import LoadErrorBanner from './LoadErrorBanner';
 
-export default function GlobalCuesTab({ onSelectStock, onToast }) {
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
+export default function GlobalCuesTab({ initialData = null, onDataUpdated = null, onSelectStock, onToast }) {
+  const hasInitial = Boolean(initialData?.ok && initialData.verdict);
+  const [data, setData] = useState(() => (hasInitial ? initialData : null));
+  const [loading, setLoading] = useState(() => !hasInitial);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState('');
   const mountedRef = useMountedRef();
   const reqIdRef = useRef(0);
+  const hasDataRef = useRef(hasInitial);
+  hasDataRef.current = Boolean(data);
+  const onDataUpdatedRef = useRef(onDataUpdated);
+  onDataUpdatedRef.current = onDataUpdated;
 
-  const loadData = useCallback(async () => {
+  useEffect(() => {
+    if (initialData?.ok && initialData.verdict && !hasDataRef.current) {
+      setData(initialData);
+      setLoading(false);
+    }
+  }, [initialData]);
+
+  const loadData = useCallback(async ({ silent = false } = {}) => {
     const reqId = ++reqIdRef.current;
-    setLoading(true);
-    setLoadError('');
+    if (!silent) {
+      setLoading(true);
+      setLoadError('');
+    }
     try {
       const r = await apiGet('/api/market/global-cues', { fresh: true });
       if (!mountedRef.current || reqId !== reqIdRef.current) return;
-      if (r?.ok) setData(r);
-      else if (!r?.aborted) setLoadError(r?.error || 'Could not load global market cues right now.');
+      if (r?.ok) {
+        setData(r);
+        setLoadError('');
+        onDataUpdatedRef.current?.(r);
+      } else if (!r?.aborted && !silent) {
+        setLoadError(r?.error || 'Could not load global market cues right now.');
+      }
     } catch {
-      if (mountedRef.current && reqId === reqIdRef.current) setLoadError('Could not load global market cues right now.');
+      if (mountedRef.current && reqId === reqIdRef.current && !silent) {
+        setLoadError('Could not load global market cues right now.');
+      }
     } finally {
-      if (mountedRef.current && reqId === reqIdRef.current) setLoading(false);
+      if (mountedRef.current && reqId === reqIdRef.current && !silent) setLoading(false);
     }
   }, [mountedRef]);
 
   useEffect(() => {
+    if (hasDataRef.current) return () => { reqIdRef.current += 1; };
     loadData();
     return () => { reqIdRef.current += 1; };
   }, [loadData]);
@@ -62,6 +85,7 @@ export default function GlobalCuesTab({ onSelectStock, onToast }) {
       if (r?.ok) {
         setData(r);
         setLoadError('');
+        onDataUpdatedRef.current?.(r);
         onToast?.(r.cached ? 'Global cues are already up to date' : 'Refreshed live global market cues');
       } else if (!r?.aborted) {
         const msg = r?.error || 'Could not refresh global market cues';

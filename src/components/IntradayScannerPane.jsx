@@ -1,6 +1,7 @@
 import React from 'react';
 import { Activity, Search } from 'lucide-react';
-import { fmtPrice } from '../utils/format';
+import { fmtInrExact } from '../utils/format';
+import { describeTradeSettlement } from '../utils/intradayConstants';
 import { optNum } from '../utils/safePrimitives';
 
 export default function IntradayScannerPane({
@@ -66,24 +67,29 @@ export default function IntradayScannerPane({
         {filteredStocks.length === 0 ? (
           <div className="intraday-scanner-empty">
             <Activity size={16} />
-            <span>No Nifty 50 stocks match this filter.</span>
+            <span>
+              {scannerFilter === 'SIGNALS'
+                ? 'No signals fired yet today — resets daily at 08:30 IST before NSE open.'
+                : 'No Nifty 50 stocks match this filter.'}
+            </span>
           </div>
         ) : (
           filteredStocks.map((st) => {
             const sym = String(st?.sym || '');
             const isSel = sym === selectedSym;
-            const sig = st?.latestTodaySignal || st?.latestSignal;
+            const todaySig = st?.latestTodaySignal || null;
             const bias = effectiveBias(st);
             const dp = optNum(st?.dayPct);
-            const sigPnl = optNum(sig?.pnlPct);
-            const rawExit = st?.latestTodaySignal?.status && st.latestTodaySignal.status !== 'OPEN'
-              ? String(st.latestTodaySignal.status)
+            const sigPnl = optNum(todaySig?.pnlPct);
+            const rawExit = todaySig?.status && todaySig.status !== 'OPEN'
+              ? String(todaySig.status)
               : (st?.activePosition && st.activePosition !== 'FLAT' ? 'OPEN' : '');
-            const exitLabel = rawExit === 'TARGET'
-              ? 'TGT'
-              : (rawExit === 'REVERSAL' || rawExit === 'REVERSED')
-              ? 'REV'
-              : rawExit;
+            const todaySettle = todaySig ? describeTradeSettlement(todaySig) : null;
+            const exitCode = todaySettle?.code || rawExit;
+            const exitLabel = todaySettle
+              ? todaySettle.shortBadge
+              : (rawExit === 'OPEN' ? 'OPEN' : rawExit);
+            const exitTitle = todaySettle?.detail || '';
             return (
               <button
                 key={sym}
@@ -101,20 +107,20 @@ export default function IntradayScannerPane({
                       </span>
                     )}
                     {rawExit && (
-                      <span className={`intraday-mini-exit st-${rawExit.toLowerCase()}`}>
+                      <span className={`intraday-mini-exit st-${exitCode.toLowerCase()}`} title={exitTitle}>
                         {exitLabel}
                       </span>
                     )}
                   </span>
                   <span className="intraday-row-sub btn-blk">
-                    {sig
-                      ? `${sig.signal} @ ${sig.istTime || '—'}${sigPnl != null ? ` (${sigPnl >= 0 ? '+' : ''}${sigPnl.toFixed(2)}%)` : ''}`
+                    {todaySig
+                      ? `${todaySig.signal} @ ${todaySig.istTime || '—'}${sigPnl != null ? ` (${sigPnl >= 0 ? '+' : ''}${sigPnl.toFixed(2)}%)` : ''}`
                       : (st?.sector || 'Nifty 50')}
                     {st?.todaySignalCount > 0 ? ` · ${st.todaySignalCount} today` : ''}
                   </span>
                 </span>
                 <span className="intraday-stock-row-r num btn-blk">
-                  <span className="intraday-row-ltp btn-blk">{fmtPrice(optNum(st?.ltp))}</span>
+                  <span className="intraday-row-ltp btn-blk">{fmtInrExact(optNum(st?.ltp))}</span>
                   <span className={`intraday-row-pct ${dp == null ? 'muted' : dp >= 0 ? 'pos' : 'neg'} btn-blk`}>
                     {dp == null ? '—' : `${dp >= 0 ? '+' : ''}${dp.toFixed(2)}%`}
                   </span>

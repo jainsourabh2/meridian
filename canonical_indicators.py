@@ -335,13 +335,228 @@ def validate_candidate_update(prev_fund, prev_tech, next_fund, next_tech, tier="
 
 
 def _safe_num(v, default=0.0):
-    if v is None or isinstance(v, bool):
-        return float(default)
-    try:
-        n = float(v)
-        return n if math.isfinite(n) else float(default)
-    except (TypeError, ValueError):
-        return float(default)
+    return db._safe_float(v, default)
+
+
+def should_write_enrichment_cache(ex_obj, new_entry, is_in_market=True):
+    """Return True iff new_entry passes short-series, Kite protection, staleness, and N/A-wipeout guards."""
+    if not isinstance(new_entry, dict):
+        return False
+    ex_t = ex_obj.get("tech") if isinstance(ex_obj, dict) and isinstance(ex_obj.get("tech"), dict) else {}
+    new_t = new_entry.get("tech") if isinstance(new_entry.get("tech"), dict) else {}
+    ex_bars = int(_safe_num(ex_t.get("bars"), 0))
+    new_bars = int(_safe_num(new_t.get("bars"), 0))
+    if (ex_bars >= 150 and new_bars < 50) or (ex_bars >= 35 and new_bars == 0):
+        return False
+    ex_is_kite = bool(is_in_market) and ex_t.get("techSource") == "kite"
+    new_is_kite = bool(is_in_market) and new_t.get("techSource") == "kite"
+    if ex_is_kite and ex_bars >= 200 and not new_is_kite:
+        return False
+    if new_is_kite and new_bars < ex_bars and new_bars < 200:
+        return False
+    ex_ser = ex_obj.get("series") if isinstance(ex_obj, dict) else None
+    ex_dt = str(ex_t.get("lastDate") or "").strip()[:10] or (
+        ex_ser[-1][0].strip()[:10]
+        if isinstance(ex_ser, list) and ex_ser and isinstance(ex_ser[-1], (list, tuple)) and ex_ser[-1] and isinstance(ex_ser[-1][0], str)
+        else ""
+    )
+    new_dt = str(new_t.get("lastDate") or "").strip()[:10]
+    if ex_dt and (ex_bars >= 200 or ex_is_kite) and (not new_dt or new_dt < ex_dt):
+        return False
+    if (
+        (not new_is_kite)
+        and ex_bars > 0
+        and new_bars < ex_bars
+        and not (new_bars >= 200 and new_dt and (not ex_dt or new_dt > ex_dt))
+    ):
+        return False
+    if (
+        new_is_kite
+        and ex_is_kite
+        and ex_bars >= 200
+        and new_bars < ex_bars
+        and (new_bars < 200 or not (new_dt and (not ex_dt or new_dt > ex_dt)))
+    ):
+        return False
+    ex_f = ex_obj.get("fundamentals") if isinstance(ex_obj, dict) and isinstance(ex_obj.get("fundamentals"), dict) else {}
+    new_f = new_entry.get("fundamentals") if isinstance(new_entry.get("fundamentals"), dict) else {}
+    is_etf = new_entry.get("tier") == "D" or str(new_f.get("pe") or "").strip().lower() == "etf"
+    if not is_etf:
+        ex_fc = _count_populated_core(ex_f)
+        new_fc = _count_populated_core(new_f)
+        if (ex_fc >= 5 and new_fc <= 1) or (ex_fc >= 6 and new_fc <= 2):
+            return False
+    return True
+
+
+def _resolve_canonical_tech_update(mkt, rec, prev, prev_t, safe_t, q_flags):
+    """Apply IN Kite-source protection, stale/shorter-series guards, and live-LTP resync."""
+    prev_t_src = str(prev["tech_source"] or "") if prev else ""
+    rec_t_src = str(rec.get("tech_source") or "")
+    kite_protected = False
+    partial_kite_blocked = False
+    cand_is_kite = rec_t_src == "kite" or (isinstance(safe_t, dict) and safe_t.get("techSource") == "kite")
+
+    if mkt == "IN" and isinstance(prev_t, dict):
+        prev_bars_k = int(_safe_num(prev_t.get("bars"), 0))
+        prev_dt_k = str(prev_t.get("lastDate") or "").strip()[:10] or str(prev["as_of_date"] or "").strip()[:10]
+        cand_bars_k = int(_safe_num(safe_t.get("bars") if isinstance(safe_t, dict) else 0, 0))
+        cand_dt_k = str((safe_t.get("lastDate") if isinstance(safe_t, dict) else "") or "").strip()[:10]
+        if not cand_dt_k and not str(prev_t.get("lastDate") or "").strip() and rec.get("preserve_flags") and not rec_t_src and cand_bars_k == prev_bars_k:
+            cand_dt_k = prev_dt_k
+        kite_stale = bool(prev_dt_k and (not cand_dt_k or cand_dt_k < prev_dt_k))
+        if prev_bars_k >= 200:
+            if prev_t_src == "kite":
+                kite_downgrade = bool(
+                    cand_bars_k < prev_bars_k
+                    and (cand_bars_k < 200 or not (cand_dt_k and (not prev_dt_k or cand_dt_k > prev_dt_k)))
+                )
+                if not cand_is_kite or kite_stale or kite_downgrade:
+                    safe_t = dict(prev_t)
+                    safe_t["techSource"] = "kite"
+                    tech_src = "kite"
+                    kite_protected = True
+            elif cand_is_kite and ((cand_bars_k < prev_bars_k and cand_bars_k < 200) or kite_stale):
+                safe_t = dict(prev_t)
+                tech_src = prev_t_src
+                partial_kite_blocked = True
+        elif cand_is_kite and prev_bars_k > 0 and (
+            (cand_bars_k < prev_bars_k and cand_bars_k < 200) or (prev_t_src == "kite" and kite_stale)
+        ):
+            safe_t = dict(prev_t)
+            tech_src = prev_t_src
+            if prev_t_src == "kite":
+                safe_t["techSource"] = "kite"
+                kite_protected = True
+            else:
+                partial_kite_blocked = True
+
+    if not (kite_protected or partial_kite_blocked):
+        if "QUARANTINED_SHORT_SERIES" in q_flags:
+            tech_src = "kite" if (mkt == "IN" and isinstance(safe_t, dict) and safe_t.get("techSource") == "kite") else prev_t_src
+        elif mkt == "IN" and isinstance(safe_t, dict) and safe_t.get("techSource") == "kite":
+            tech_src = "kite"
+        elif mkt == "IN" and not rec_t_src and prev_t_src == "kite" and isinstance(rec.get("tech"), dict) and rec.get("tech"):
+            tech_src = "bhavcopy"
+        else:
+            tech_src = rec_t_src or prev_t_src
+
+    if (kite_protected or partial_kite_blocked or "QUARANTINED_SHORT_SERIES" in q_flags) and isinstance(prev_t, dict):
+        rec_ltp_f = _safe_num(rec.get("ltp"), 0.0)
+        if rec_ltp_f > 0:
+            rec_close_f = _safe_num(rec.get("close"), 0.0)
+            old_cls = _safe_num(prev["close"], 0.0) or _safe_num(prev["ltp"], 0.0)
+            new_cls = rec_close_f if rec_close_f > 0 else (old_cls or rec_ltp_f)
+            safe_t = sync_tech_with_live_ltp(
+                prev_t,
+                rec_ltp_f,
+                old_close=(old_cls or None),
+                new_prev_close=new_cls,
+                allow_52w_stretch=False,
+            )
+            if kite_protected:
+                safe_t["techSource"] = "kite"
+
+    return safe_t, tech_src, kite_protected, partial_kite_blocked
+
+
+def _reconcile_canonical_scores(mkt, sym, tier, rec, raw_next_f, clean_f, safe_t, q_flags, kite_protected, partial_kite_blocked):
+    """Guarantee exact Fund + Tech == Total score conservation, pillar sum parity, and valid signal bands."""
+    rec_f_sc = _safe_num(rec.get("fund_score"), -1.0) if rec.get("fund_score") is not None else None
+    rec_t_sc = _safe_num(rec.get("tech_score"), -1.0) if rec.get("tech_score") is not None else None
+    rec_tot = _safe_num(rec.get("score"), -1.0) if rec.get("score") is not None else None
+    rec_bd = rec.get("score_breakdown") if isinstance(rec.get("score_breakdown"), dict) else {}
+    rec_f_sub = rec_bd.get("fundamental") if isinstance(rec_bd.get("fundamental"), dict) else None
+    is_etf_rec = tier == "D" or str(clean_f.get("pe") or "").strip().lower() == "etf"
+    bd_bad = (
+        (is_etf_rec and (rec_f_sc is None or abs(rec_f_sc - 30.0) > 0.01))
+        or (
+            not is_etf_rec
+            and (
+                not rec_f_sub
+                or rec_f_sc is None
+                or abs(sum(_safe_num(v, 0.0) for v in rec_f_sub.values()) - rec_f_sc) > 0.01
+            )
+        )
+    )
+    fund_mutated = any(clean_f.get(k) != raw_next_f.get(k) for k in ("pe", "pb", "roe", "roce", "de", "opm", "npm", "patGrowth"))
+    rec_sig = str(rec.get("signal") or "").strip()
+    gov_reverify = mkt == "IN" and sym in GOV_CAPPED_SYMS
+    raw_t_sc = db._safe_opt_float((safe_t or {}).get("t_score"))
+    exp_t_sc = float(max(0, min(40, int(round(raw_t_sc))))) if raw_t_sc is not None else None
+    raw_t_sub = (safe_t or {}).get("techSub") if isinstance((safe_t or {}).get("techSub"), dict) else None
+    raw_t_sub_valid = (
+        raw_t_sub
+        if (
+            raw_t_sub
+            and exp_t_sc is not None
+            and abs(sum(_safe_num(v, 0.0) for v in raw_t_sub.values()) - exp_t_sc) <= 0.01
+        )
+        else {}
+    )
+    if raw_t_sub and not raw_t_sub_valid and isinstance(safe_t, dict):
+        safe_t = dict(safe_t)
+        safe_t["techSub"] = {}
+    rec_t_sub = rec_bd.get("technical") if isinstance(rec_bd.get("technical"), dict) else None
+    rec_t_sub_bad = (
+        bool(rec_t_sub)
+        and (
+            rec_t_sc is None
+            or abs(sum(_safe_num(v, 0.0) for v in rec_t_sub.values()) - rec_t_sc) > 0.01
+            or (not raw_t_sub_valid)
+        )
+    )
+    tech_desync = (
+        not gov_reverify
+        and (
+            (exp_t_sc is not None and (rec_t_sc is None or abs(rec_t_sc - exp_t_sc) > 0.01))
+            or (bool(raw_t_sub_valid) and rec_t_sub != raw_t_sub_valid)
+            or rec_t_sub_bad
+        )
+    )
+    sig_bad = (
+        not rec_sig
+        or (
+            rec_tot is not None
+            and not gov_reverify
+            and rec_sig != expected_signal(rec_tot, is_etf=is_etf_rec)
+        )
+    )
+    score_inconsistent = (
+        rec_f_sc is None
+        or rec_t_sc is None
+        or rec_tot is None
+        or abs((rec_f_sc + rec_t_sc) - rec_tot) > 0.01
+        or not (0.0 <= rec_f_sc <= 60.0 and 0.0 <= rec_t_sc <= 40.0 and 0.0 <= rec_tot <= 100.0)
+        or bd_bad
+        or tech_desync
+        or sig_bad
+        or gov_reverify
+    )
+    if q_flags or fund_mutated or score_inconsistent or kite_protected or partial_kite_blocked:
+        f_sc, t_sc, tot_sc, sig, fund_sub, reason = metrics.score_stock(
+            {"sym": sym, "market": mkt, "tier": tier, "sector": rec.get("sector") or "Other", "name": rec.get("name") or sym},
+            safe_t,
+            clean_f,
+        )
+        eff_t_sub = (
+            raw_t_sub_valid
+            if (raw_t_sub_valid and abs(sum(_safe_num(v, 0.0) for v in raw_t_sub_valid.values()) - t_sc) <= 0.01)
+            else {}
+        )
+        score_bd = {
+            "fundamental": fund_sub,
+            "technical": eff_t_sub,
+            "fundScore": f_sc,
+            "techScore": t_sc,
+            "total": tot_sc,
+        }
+    else:
+        f_sc, t_sc, tot_sc = rec_f_sc, rec_t_sc, rec_tot
+        sig = rec.get("signal") or "Hold"
+        reason = rec.get("signal_reason") or ""
+        score_bd = {**rec_bd, "fundScore": f_sc, "techScore": t_sc, "total": tot_sc}
+    return safe_t, f_sc, t_sc, tot_sc, sig, reason, score_bd
 
 
 def upsert_canonical_records(conn, records, now=None):
@@ -354,11 +569,12 @@ def upsert_canonical_records(conn, records, now=None):
     if not records:
         return 0
     ts = now or utc_now_iso()
-    existing_map = {}
-    for r in conn.execute(
-        "SELECT market, sym, ltp, close, as_of_date, fund_source, tech_source, fundamentals_json, tech_json, quality_flags_json FROM market_instruments"
-    ).fetchall():
-        existing_map[(r["market"], r["sym"])] = r
+    existing_map = {
+        (r["market"], r["sym"]): r
+        for r in conn.execute(
+            "SELECT market, sym, ltp, close, as_of_date, fund_source, tech_source, fundamentals_json, tech_json, quality_flags_json FROM market_instruments"
+        ).fetchall()
+    }
 
     sql_rows = []
     for rec in records:
@@ -383,72 +599,9 @@ def upsert_canonical_records(conn, records, now=None):
             next_ltp=rec.get("ltp"),
             market=mkt,
         )
-        prev_t_src = str(prev["tech_source"] or "") if prev else ""
-        rec_t_src = str(rec.get("tech_source") or "")
-        kite_protected = False
-        partial_kite_blocked = False
-        cand_is_kite = rec_t_src == "kite" or (isinstance(safe_t, dict) and safe_t.get("techSource") == "kite")
-        # Protect IN technicals: official >=200-bar Kite from non-Kite or stale/shorter downgrades,
-        # full >=200-bar non-Kite from partial/stale Kite, and <200-bar rows from shorter/stale Kite downgrades.
-        if mkt == "IN" and isinstance(prev_t, dict):
-            prev_bars_k = int(prev_t.get("bars") or 0)
-            prev_dt_k = str(prev_t.get("lastDate") or "").strip()[:10] or str(prev["as_of_date"] or "").strip()[:10]
-            cand_bars_k = int((safe_t.get("bars") if isinstance(safe_t, dict) else 0) or 0)
-            cand_dt_k = str((safe_t.get("lastDate") if isinstance(safe_t, dict) else "") or "").strip()[:10]
-            if not cand_dt_k and not str(prev_t.get("lastDate") or "").strip() and rec.get("preserve_flags") and not rec_t_src and cand_bars_k == prev_bars_k:
-                cand_dt_k = prev_dt_k
-            kite_stale = bool(prev_dt_k and (not cand_dt_k or cand_dt_k < prev_dt_k))
-            if prev_bars_k >= 200:
-                if prev_t_src == "kite":
-                    kite_downgrade = bool(
-                        cand_bars_k < prev_bars_k
-                        and (cand_bars_k < 200 or not (cand_dt_k and (not prev_dt_k or cand_dt_k > prev_dt_k)))
-                    )
-                    if not cand_is_kite or kite_stale or kite_downgrade:
-                        safe_t = dict(prev_t)
-                        safe_t["techSource"] = "kite"
-                        tech_src = "kite"
-                        kite_protected = True
-                elif cand_is_kite and ((cand_bars_k < prev_bars_k and cand_bars_k < 200) or kite_stale):
-                    safe_t = dict(prev_t)
-                    tech_src = prev_t_src
-                    partial_kite_blocked = True
-            elif cand_is_kite and prev_bars_k > 0 and (
-                (cand_bars_k < prev_bars_k and cand_bars_k < 200) or (prev_t_src == "kite" and kite_stale)
-            ):
-                safe_t = dict(prev_t)
-                tech_src = prev_t_src
-                if prev_t_src == "kite":
-                    safe_t["techSource"] = "kite"
-                    kite_protected = True
-                else:
-                    partial_kite_blocked = True
-        if kite_protected or partial_kite_blocked:
-            pass
-        elif "QUARANTINED_SHORT_SERIES" in q_flags:
-            tech_src = "kite" if (mkt == "IN" and isinstance(safe_t, dict) and safe_t.get("techSource") == "kite") else prev_t_src
-        elif mkt == "IN" and isinstance(safe_t, dict) and safe_t.get("techSource") == "kite":
-            tech_src = "kite"
-        elif mkt == "IN" and not rec_t_src and prev_t_src == "kite" and isinstance(rec.get("tech"), dict) and rec.get("tech"):
-            tech_src = "bhavcopy"
-        else:
-            tech_src = rec_t_src or prev_t_src
-
-        if (kite_protected or partial_kite_blocked or "QUARANTINED_SHORT_SERIES" in q_flags) and isinstance(prev_t, dict):
-            rec_ltp_f = _safe_num(rec.get("ltp"), 0.0)
-            if rec_ltp_f > 0:
-                rec_close_f = _safe_num(rec.get("close"), 0.0)
-                old_cls = _safe_num(prev["close"], 0.0) or _safe_num(prev["ltp"], 0.0)
-                new_cls = rec_close_f if rec_close_f > 0 else (old_cls or rec_ltp_f)
-                safe_t = sync_tech_with_live_ltp(
-                    prev_t,
-                    rec_ltp_f,
-                    old_close=(old_cls or None),
-                    new_prev_close=new_cls,
-                    allow_52w_stretch=False,
-                )
-                if kite_protected:
-                    safe_t["techSource"] = "kite"
+        safe_t, tech_src, kite_protected, partial_kite_blocked = _resolve_canonical_tech_update(
+            mkt, rec, prev, prev_t, safe_t, q_flags
+        )
 
         prev_f_src = str(prev["fund_source"] or "") if prev else ""
         fund_quarantined = any(fl in ("QUARANTINED_NA_WIPEOUT", "QUARANTINED_SCALE_JUMP") for fl in q_flags)
@@ -471,109 +624,9 @@ def upsert_canonical_records(conn, records, now=None):
         )
         clean_f["_typed"] = typed
 
-        rec_f_sc = _safe_num(rec.get("fund_score"), -1.0) if rec.get("fund_score") is not None else None
-        rec_t_sc = _safe_num(rec.get("tech_score"), -1.0) if rec.get("tech_score") is not None else None
-        rec_tot = _safe_num(rec.get("score"), -1.0) if rec.get("score") is not None else None
-        rec_bd = rec.get("score_breakdown") if isinstance(rec.get("score_breakdown"), dict) else {}
-        rec_f_sub = rec_bd.get("fundamental") if isinstance(rec_bd.get("fundamental"), dict) else None
-        is_etf_rec = tier == "D" or str(clean_f.get("pe") or "").strip().lower() == "etf"
-        bd_bad = (
-            (is_etf_rec and (rec_f_sc is None or abs(rec_f_sc - 30.0) > 0.01))
-            or (
-                not is_etf_rec
-                and (
-                    not rec_f_sub
-                    or rec_f_sc is None
-                    or abs(sum(_safe_num(v, 0.0) for v in rec_f_sub.values()) - rec_f_sc) > 0.01
-                )
-            )
+        safe_t, f_sc, t_sc, tot_sc, sig, reason, score_bd = _reconcile_canonical_scores(
+            mkt, sym, tier, rec, raw_next_f, clean_f, safe_t, q_flags, kite_protected, partial_kite_blocked
         )
-        fund_mutated = any(clean_f.get(k) != raw_next_f.get(k) for k in ("pe", "pb", "roe", "roce", "de", "opm", "npm", "patGrowth"))
-        rec_sig = str(rec.get("signal") or "").strip()
-        gov_reverify = mkt == "IN" and sym in GOV_CAPPED_SYMS
-        raw_t_sc = db._safe_opt_float((safe_t or {}).get("t_score"))
-        exp_t_sc = float(max(0, min(40, int(round(raw_t_sc))))) if raw_t_sc is not None else None
-        raw_t_sub = (safe_t or {}).get("techSub") if isinstance((safe_t or {}).get("techSub"), dict) else None
-        raw_t_sub_valid = (
-            raw_t_sub
-            if (
-                raw_t_sub
-                and exp_t_sc is not None
-                and abs(sum(_safe_num(v, 0.0) for v in raw_t_sub.values()) - exp_t_sc) <= 0.01
-            )
-            else {}
-        )
-        if raw_t_sub and not raw_t_sub_valid and isinstance(safe_t, dict):
-            safe_t = dict(safe_t)
-            safe_t["techSub"] = {}
-        rec_t_sub = rec_bd.get("technical") if isinstance(rec_bd.get("technical"), dict) else None
-        rec_t_sub_bad = (
-            bool(rec_t_sub)
-            and (
-                rec_t_sc is None
-                or abs(sum(_safe_num(v, 0.0) for v in rec_t_sub.values()) - rec_t_sc) > 0.01
-                or (not raw_t_sub_valid)
-            )
-        )
-        tech_desync = (
-            not gov_reverify
-            and (
-                (exp_t_sc is not None and (rec_t_sc is None or abs(rec_t_sc - exp_t_sc) > 0.01))
-                or (bool(raw_t_sub_valid) and rec_t_sub != raw_t_sub_valid)
-                or rec_t_sub_bad
-            )
-        )
-        sig_bad = (
-            not rec_sig
-            or (
-                rec_tot is not None
-                and not gov_reverify
-                and rec_sig != expected_signal(rec_tot, is_etf=is_etf_rec)
-            )
-        )
-        score_inconsistent = (
-            rec_f_sc is None
-            or rec_t_sc is None
-            or rec_tot is None
-            or abs((rec_f_sc + rec_t_sc) - rec_tot) > 0.01
-            or not (0.0 <= rec_f_sc <= 60.0 and 0.0 <= rec_t_sc <= 40.0 and 0.0 <= rec_tot <= 100.0)
-            or bd_bad
-            or tech_desync
-            or sig_bad
-            or gov_reverify
-        )
-        # Always guarantee exact score conservation from safe_f + safe_t
-        if q_flags or fund_mutated or score_inconsistent or kite_protected or partial_kite_blocked:
-            f_sc, t_sc, tot_sc, sig, fund_sub, reason = metrics.score_stock(
-                {"sym": sym, "market": mkt, "tier": tier, "sector": rec.get("sector") or "Other", "name": rec.get("name") or sym},
-                safe_t,
-                clean_f,
-            )
-            eff_t_sub = (
-                raw_t_sub_valid
-                if (raw_t_sub_valid and abs(sum(_safe_num(v, 0.0) for v in raw_t_sub_valid.values()) - t_sc) <= 0.01)
-                else {}
-            )
-            score_bd = {
-                "fundamental": fund_sub,
-                "technical": eff_t_sub,
-                "fundScore": f_sc,
-                "techScore": t_sc,
-                "total": tot_sc,
-            }
-        else:
-            f_sc = rec_f_sc
-            t_sc = rec_t_sc
-            tot_sc = rec_tot
-            sig = rec.get("signal") or "Hold"
-            reason = rec.get("signal_reason") or ""
-            raw_bd = rec.get("score_breakdown") if isinstance(rec.get("score_breakdown"), dict) else {}
-            score_bd = {
-                **raw_bd,
-                "fundScore": f_sc,
-                "techScore": t_sc,
-                "total": tot_sc,
-            }
 
         tech_reverted = ("QUARANTINED_SHORT_SERIES" in q_flags) or kite_protected or partial_kite_blocked
         fallback_as_of = (
@@ -722,9 +775,26 @@ def backfill_canonical_from_db(conn):
                 if dt > user_chart_dates.get(uk, ""):
                     user_chart_dates[uk] = dt
 
-        # Pre-index official Kite 1D holding technicals (>=200 bars) so indexed holdings promote Kite parity onto index_stocks & canonical
+        # Determine admin boundary before promoting holdings onto shared index/canonical tables
+        admin_emails = db.load_admin_emails()
+        all_users_rows = conn.execute("SELECT sub, email FROM users").fetchall()
+        adm_sub_cache = {
+            ur["sub"]: (
+                1 if (ur["sub"] == "admin_local" or (admin_emails and str(ur["email"] or "").strip().lower() in admin_emails)) else 0
+            )
+            for ur in all_users_rows
+        }
+        has_configured_admin = any(adm_sub_cache.values())
+
+        # Pre-index official Kite 1D holding technicals (>=200 bars) from admin accounts only when an admin exists
         kite_in_holdings_tech = {}
         for hr in conn.execute("SELECT sub, sym, market, exch, tech_json FROM holdings").fetchall():
+            hr_sub = hr["sub"]
+            if hr_sub not in adm_sub_cache:
+                adm_sub_cache[hr_sub] = 1 if db.is_admin_sub(conn, hr_sub) else 0
+            is_adm_hr = adm_sub_cache[hr_sub]
+            if has_configured_admin and not is_adm_hr:
+                continue
             hmkt = "US" if (hr["market"] == "US" or str(hr["exch"] or "").upper() in db.US_EXCH) else "IN"
             if hmkt != "IN":
                 continue
@@ -735,13 +805,13 @@ def backfill_canonical_from_db(conn):
             if ht_obj.get("techSource") != "kite" or (ht_obj.get("bars") or 0) < 200:
                 continue
             hrank = (
-                1 if db.is_admin_sub(conn, hr["sub"]) else 0,
+                1 if is_adm_hr else 0,
                 str(ht_obj.get("lastDate") or "").strip()[:10],
                 int(ht_obj.get("bars") or 0),
             )
             prev_k = kite_in_holdings_tech.get(hsym)
             if prev_k is None or hrank > prev_k[0]:
-                kite_in_holdings_tech[hsym] = (hrank, ht_obj, hr["sub"], hr["sym"])
+                kite_in_holdings_tech[hsym] = (hrank, ht_obj, hr_sub, hr["sym"])
 
         idx_chart_cache = {}
         us_idx_chart_cache = {}
@@ -878,15 +948,6 @@ def backfill_canonical_from_db(conn):
 
         # 3. Non-index portfolio holdings — honor admin-only canonical boundary when an admin exists; otherwise pick richest row
         best_non_idx = {}
-        admin_emails = db.load_admin_emails()
-        all_users_rows = conn.execute("SELECT sub, email FROM users").fetchall()
-        adm_sub_cache = {
-            ur["sub"]: (
-                1 if (ur["sub"] == "admin_local" or (admin_emails and str(ur["email"] or "").strip().lower() in admin_emails)) else 0
-            )
-            for ur in all_users_rows
-        }
-        has_configured_admin = any(adm_sub_cache.values())
         for r in conn.execute("SELECT * FROM holdings").fetchall():
             mkt = "US" if (r["market"] == "US" or str(r["exch"] or "").upper() in db.US_EXCH) else "IN"
             sym = normalize_canonical_sym(r["sym"], mkt)
@@ -917,6 +978,9 @@ def backfill_canonical_from_db(conn):
             sb_obj = db._safe_json(r["score_breakdown_json"], {})
             tier = str(r["tier"] or (f_obj or {}).get("tier") or "B")
             is_etf_h = tier == "D" or (isinstance(f_obj, dict) and str(f_obj.get("pe") or "").strip().lower() == "etf")
+            prev_f_src = str(((f_obj.get("_typed") or {}).get("fundSource") if isinstance(f_obj, dict) else "") or "").strip()
+            valid_us_f_srcs = {"nasdaq", "yahoo", "watchlist"}
+            valid_in_f_srcs = {"screener", "tickertape", "yahoo", "watchlist"}
             if mkt == "US":
                 ltp_usd = db._safe_opt_float(r["ltp_usd"])
                 ltp_inr = db._safe_opt_float(r["ltp"])
@@ -924,13 +988,13 @@ def backfill_canonical_from_db(conn):
                 canon_ltp = ltp_usd if ltp_usd else (round(ltp_inr / eff_fx, 4) if ltp_inr else 0.0)
                 canon_close = round((db._safe_opt_float(r["close"]) or ltp_inr or 0.0) / eff_fx, 4)
                 canon_tech = _scale_tech_to_usd(t_obj, eff_fx)
-                f_src = "etf" if is_etf_h else "yahoo"
+                f_src = "etf" if is_etf_h else (prev_f_src if prev_f_src in valid_us_f_srcs else "yahoo")
                 t_src = "yahoo"
             else:
                 canon_ltp = db._safe_opt_float(r["ltp"]) or 0.0
                 canon_close = db._safe_opt_float(r["close"]) or canon_ltp
                 canon_tech = t_obj
-                f_src = "etf" if is_etf_h else "screener"
+                f_src = "etf" if is_etf_h else (prev_f_src if prev_f_src in valid_in_f_srcs else "screener")
                 t_src = "kite" if (t_obj or {}).get("techSource") == "kite" else "bhavcopy"
             non_idx_flags = ((f_obj.get("_typed") or {}).get("flags") or []) if isinstance(f_obj, dict) else []
             non_idx_extra = [

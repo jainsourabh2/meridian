@@ -3,24 +3,20 @@ import {
   INTRADAY_CLOSE_TICK_HHMM,
   INTRADAY_FIRST_BAR_HHMM,
   INTRADAY_LAST_BAR_HHMM,
+  fmtIntradayInr,
 } from './intradayConstants.js';
 import { formatIstParts } from './intradayIndicators.js';
 import { optNum } from './safePrimitives.js';
 
 export const CHART_W = 920;
 export const CHART_H = 400;
-export const CHART_PAD = { top: 24, right: 68, bottom: 32, left: 16 };
+export const CHART_PAD = { top: 24, right: 76, bottom: 32, left: 16 };
 export const CHART_INNER_W = CHART_W - CHART_PAD.left - CHART_PAD.right;
 
 export const volFmt = new Intl.NumberFormat('en-IN', { notation: 'compact', maximumFractionDigits: 1 });
-const candlePxFmt = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export function fmtCandlePx(v) {
-  const n = optNum(v);
-  if (n == null) return '—';
-  const r = Math.round(n * 100) / 100;
-  if (r === 0) return `₹${candlePxFmt.format(0)}`;
-  return `${r < 0 ? '−' : ''}₹${candlePxFmt.format(Math.abs(r))}`;
+  return fmtIntradayInr(v, { fallback: '—' });
 }
 
 export function fmtSigned(v, suf = '%') {
@@ -81,20 +77,37 @@ export function buildSegmentedSuperTrendPaths(stLine, stDir, xOf, yOf, days) {
   return segs;
 }
 
-export function buildBandAreaPath(upArr, loArr, xOf, yOf) {
-  const topPts = [];
-  const botPts = [];
+export function buildBandAreaPath(upArr, loArr, xOf, yOf, dayArr = null) {
+  let out = '';
+  let topPts = [];
+  let botPts = [];
+  let prevDay = null;
+  const flush = () => {
+    if (topPts.length >= 2) {
+      out += `M${topPts.join('L')}L${botPts.reverse().join('L')}Z`;
+    }
+    topPts = [];
+    botPts = [];
+  };
   for (let i = 0; i < upArr.length; i += 1) {
     const u = upArr[i];
     const l = loArr[i];
+    const day = dayArr ? dayArr[i] : null;
+    if (dayArr && prevDay != null && day !== prevDay) {
+      flush();
+    }
     if (u != null && l != null && Number.isFinite(u) && Number.isFinite(l)) {
       const x = xOf(i).toFixed(1);
       topPts.push(`${x},${yOf(u).toFixed(1)}`);
       botPts.push(`${x},${yOf(l).toFixed(1)}`);
+      prevDay = day;
+    } else {
+      flush();
+      prevDay = null;
     }
   }
-  if (topPts.length < 2) return '';
-  return `M${topPts.join('L')}L${botPts.reverse().join('L')}Z`;
+  flush();
+  return out;
 }
 
 /**
@@ -263,12 +276,15 @@ export function alignIntraday5mSeries(rawCandles, rawDays, rawOverlays, rawSigna
 export function computeIntradayChartGeometry(
   candles,
   sliced,
-  { showVwap, showEma, showSuperTrend, showBb, showOrb, showPdc, innerW, priceH, padLeft, padTop }
+  { showVwap, showEma, showEma200, showCpr, showSuperTrend, showBb, showOrb, showPdc, innerW, priceH, padLeft, padTop }
 ) {
   if (!Array.isArray(candles) || !candles.length) return null;
   const vwapArr = Array.isArray(sliced?.vwap) ? sliced.vwap : [];
   const ema9Arr = Array.isArray(sliced?.ema9) ? sliced.ema9 : [];
   const ema21Arr = Array.isArray(sliced?.ema21) ? sliced.ema21 : [];
+  const ema200Arr = Array.isArray(sliced?.ema200) ? sliced.ema200 : [];
+  const cprTcArr = Array.isArray(sliced?.cprTc) ? sliced.cprTc : [];
+  const cprBcArr = Array.isArray(sliced?.cprBc) ? sliced.cprBc : [];
   const stLineArr = Array.isArray(sliced?.stLine) ? sliced.stLine : [];
   const stDirArr = Array.isArray(sliced?.stDir) ? sliced.stDir : [];
   const bbUpArr = Array.isArray(sliced?.bbUp) ? sliced.bbUp : [];
@@ -295,6 +311,14 @@ export function computeIntradayChartGeometry(
     if (showEma) {
       if (Number.isFinite(ema9Arr[i])) { lo = Math.min(lo, ema9Arr[i]); hi = Math.max(hi, ema9Arr[i]); }
       if (Number.isFinite(ema21Arr[i])) { lo = Math.min(lo, ema21Arr[i]); hi = Math.max(hi, ema21Arr[i]); }
+    }
+    if (showEma200 && Number.isFinite(ema200Arr[i])) {
+      lo = Math.min(lo, ema200Arr[i]);
+      hi = Math.max(hi, ema200Arr[i]);
+    }
+    if (showCpr) {
+      if (Number.isFinite(cprBcArr[i])) lo = Math.min(lo, cprBcArr[i]);
+      if (Number.isFinite(cprTcArr[i])) hi = Math.max(hi, cprTcArr[i]);
     }
     if (showSuperTrend && Number.isFinite(stLineArr[i])) {
       lo = Math.min(lo, stLineArr[i]);
@@ -367,6 +391,10 @@ export function computeIntradayChartGeometry(
     vwapPath: showVwap ? buildLinePath(vwapArr, xOf, yOf, dayArr) : '',
     ema9Path: showEma ? buildLinePath(ema9Arr, xOf, yOf) : '',
     ema21Path: showEma ? buildLinePath(ema21Arr, xOf, yOf) : '',
+    ema200Path: showEma200 ? buildLinePath(ema200Arr, xOf, yOf) : '',
+    cprArea: showCpr ? buildBandAreaPath(cprTcArr, cprBcArr, xOf, yOf, dayArr) : '',
+    cprTcPath: showCpr ? buildLinePath(cprTcArr, xOf, yOf, dayArr) : '',
+    cprBcPath: showCpr ? buildLinePath(cprBcArr, xOf, yOf, dayArr) : '',
     stSegs: showSuperTrend ? buildSegmentedSuperTrendPaths(stLineArr, stDirArr, xOf, yOf, dayArr) : [],
     bbArea: showBb ? buildBandAreaPath(bbUpArr, bbLoArr, xOf, yOf) : '',
     bbUpPath: showBb ? buildLinePath(bbUpArr, xOf, yOf) : '',

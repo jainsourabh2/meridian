@@ -7,6 +7,8 @@ import { refreshGlobalMarketCues } from './globalCuesFetcher.mjs';
 import { DAILY_FX_UPDATE_HHMM, refreshUsdInrRate } from './fxRateSync.mjs';
 import { getIndicatorEodSchedule, isIndicatorSyncRunning, runIndicatorSync } from './indicatorSync.mjs';
 import { isIntradayPullDue, pullNifty50IntradayCandles } from './intradayFetcher.mjs';
+import { DAILY_IPO_VIDEO_SCAN_HHMM, scanIpoVideos } from './ipoVideoScanner.mjs';
+import { syncKitePreMarketAutoHold } from './kiteTicker.mjs';
 import { checkRateLimit } from '../security.mjs';
 import { PREOPEN_UPDATE_HHMM, computeIndiaOpeningImpact } from '../../src/utils/globalCuesModel.js';
 import { isTradingDayIso } from '../../src/utils/marketClock.js';
@@ -23,23 +25,25 @@ let globalTicking = false;
 let userTicking = false;
 const inFlightUsers = new Set();
 
+const IST_CLOCK_FMT = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Kolkata',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  weekday: 'short',
+  hourCycle: 'h23',
+});
+const DOW_MAP = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+
 export function getIstClock(date = new Date()) {
   const safeDate = date instanceof Date && !Number.isNaN(date.getTime()) ? date : new Date();
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Kolkata',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    weekday: 'short',
-    hourCycle: 'h23',
-  }).formatToParts(safeDate);
+  const parts = IST_CLOCK_FMT.formatToParts(safeDate);
   const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
   const day = `${map.year}-${map.month}-${map.day}`;
   const hhmm = `${map.hour}:${map.minute}`;
-  const dowMap = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
-  return { day, hhmm, dow: dowMap[map.weekday] ?? 0 };
+  return { day, hhmm, dow: DOW_MAP[map.weekday] ?? 0 };
 }
 
 export function isDueWithinWindow(nowHhmm, targetHhmm, windowMins = 10) {
@@ -77,6 +81,17 @@ async function ensureTodayGlobalSnapshot(today, isScheduledTick, fallbackTrigger
     if (refreshed?.ok && refreshed.snapshot) gSnap = refreshed.snapshot;
   }
   return gSnap;
+}
+
+function sliceScreenerUniverse(uni, in500, usAll) {
+  if (uni === 'NIFTY50') return in500.filter((x) => x.inNifty50);
+  if (uni === 'NIFTY100') return in500.filter((x) => x.inNifty100);
+  if (uni === 'IN' || uni === 'NIFTY500') return in500;
+  if (uni === 'NASDAQ100') return usAll.filter((x) => x.inNasdaq100);
+  if (uni === 'SP500') return usAll.filter((x) => x.inSp500);
+  if (uni === 'US') return usAll;
+  if (uni === 'ALL') return [...in500, ...usAll];
+  return null;
 }
 
 function finalizeDeliveredRun(sub, taskKey, isScheduledTick, delivered, emptySummary, { useJoinedSummary = false } = {}) {
@@ -181,15 +196,8 @@ export async function runScheduledTaskForUser(sub, taskKey, { isScheduledTick = 
       const rawUni = v.config?.universe;
       if (rawUni != null && typeof rawUni !== 'string') continue;
       const uni = (rawUni || '').trim().toUpperCase() || 'ALL';
-      let universe;
-      if (uni === 'NIFTY50') universe = in500.filter((x) => x.inNifty50);
-      else if (uni === 'NIFTY100') universe = in500.filter((x) => x.inNifty100);
-      else if (uni === 'IN' || uni === 'NIFTY500') universe = in500;
-      else if (uni === 'NASDAQ100') universe = usAll.filter((x) => x.inNasdaq100);
-      else if (uni === 'SP500') universe = usAll.filter((x) => x.inSp500);
-      else if (uni === 'US') universe = usAll;
-      else if (uni === 'ALL') universe = [...in500, ...usAll];
-      else continue;
+      const universe = sliceScreenerUniverse(uni, in500, usAll);
+      if (!universe) continue;
 
       let rules = Array.isArray(v.config?.rules) ? [...v.config.rules] : [];
       if (typeof v.config?.expression === 'string' && v.config.expression.trim()) {
@@ -261,28 +269,7 @@ export async function runScheduledTaskForUser(sub, taskKey, { isScheduledTick = 
       if (isScheduledTick) store.recordScheduleRun(sub, taskKey, { ok: false, scheduled: true, fatal: true, summary: 'Skipped (WhatsApp not configured)' });
       return res;
     }
-    const rateLimited = !isScheduledTick && delivered.some((d) => /rate limit exceeded/i.test(d));
-    if (rateLimited) {
-      return { ok: false, status: 429, error: delivered.join(' · '), delivered };
-    }
-    const sentOk = delivered.some((d) => /:\s*sent$/i.test(d));
-    const joined = delivered.join(' · ');
-    const isAuthFatal = !sentOk && /\b(401|403|unauth|invalid token|not configured)\b/i.test(joined);
-    const res = {
-      ok: sentOk,
-      ...(sentOk ? {} : { status: 502 }),
-      summary: joined,
-      delivered,
-      ...(sentOk ? {} : { error: joined }),
-    };
-    store.recordScheduleRun(sub, taskKey, {
-      ok: sentOk,
-      scheduled: isScheduledTick,
-      manual: !isScheduledTick,
-      ...(isAuthFatal ? { fatal: true } : {}),
-      summary: res.summary,
-    });
-    return res;
+    return finalizeDeliveredRun(sub, taskKey, isScheduledTick, delivered, '', { useJoinedSummary: true });
   }
 
   if (taskKey === 'fx_rate') {
@@ -336,6 +323,27 @@ export async function runScheduledTaskForUser(sub, taskKey, { isScheduledTick = 
     return res;
   }
 
+  if (taskKey === 'ipo_video_scan') {
+    if (!isScheduledTick && !isAdmin && (!checkRateLimit(`ipovid:${sub}`, 4) || !checkRateLimit('ipovid:global', 8))) {
+      return { ok: false, status: 429, error: 'Too many IPO video scan requests. Please wait a minute.' };
+    }
+    const scanRes = await scanIpoVideos({
+      triggerSource: isScheduledTick ? 'scheduled_0820' : 'manual',
+      force: false,
+      dispatchDeepAnalysis: Boolean(isScheduledTick || isAdmin),
+    });
+    const res = scanRes?.ok
+      ? {
+          ok: true,
+          summary: scanRes.alreadyRunning
+            ? 'IPO YouTube scan already running'
+            : `Scanned ${scanRes.videosChecked} video(s) · ${scanRes.matchedIpos} IPO(s) analyzed (${scanRes.newVideosFound} new${scanRes.deepAnalysisTriggered ? ', AI analysis dispatched' : ''})`,
+        }
+      : { ok: false, status: 502, error: scanRes?.error || 'Could not scan IPO videos' };
+    store.recordScheduleRun(sub, taskKey, { ...res, scheduled: isScheduledTick, manual: !isScheduledTick });
+    return res;
+  }
+
   return { ok: false, error: 'Unknown scheduled task' };
 }
 
@@ -382,6 +390,17 @@ async function tickGlobalTasks() {
       }
     }
 
+    // Automatic morning IPO YouTube video scan (08:20 IST daily, with catch-up if server starts later in the day).
+    if (hhmm >= DAILY_IPO_VIDEO_SCAN_HHMM && !store.hasScheduledIpoVideoScanForDay(day)) {
+      scanIpoVideos({ triggerSource: 'scheduled_0820', force: false, dispatchDeepAnalysis: true })
+        .then((r) => {
+          if (r?.ok && !r.alreadyRunning) {
+            console.log(`[scheduler:ipo_videos] Scanned ${r.videosChecked} video(s), matched ${r.matchedVideos} across ${r.matchedIpos} IPO(s), ${r.newVideosFound} new`);
+          }
+        })
+        .catch((err) => console.error('[scheduler:ipo_videos]', err?.message || err));
+    }
+
     // Automatic next-morning Intraday Trade Book purge (08:30 IST daily, plus catch-up for older dates).
     try {
       const purgeRes = store.purgeExpiredIntradayTradeBook();
@@ -392,8 +411,11 @@ async function tickGlobalTasks() {
       console.error('[scheduler:intraday:purge]', err?.message || err);
     }
 
-    // Automatic 2-minute Nifty 50 5-minute candle pull during live NSE market hours (09:15–15:35 IST).
-    if (isNseTradingDay && hhmm >= '09:15' && hhmm <= '15:35' && isIntradayPullDue()) {
+    // Auto-start Kite WebSocket when NSE pre-market begins (09:00 IST) through 15:35 IST closing-bell flush,
+    // and run 15m REST reconciliation (or 2m REST fallback when Kite session is inactive) during 09:15–15:35 IST.
+    syncKitePreMarketAutoHold();
+    const nseIntradayLive = isNseTradingDay && hhmm >= '09:15' && hhmm <= '15:35';
+    if (nseIntradayLive && isIntradayPullDue()) {
       pullNifty50IntradayCandles({ triggerSource: 'scheduled_2m', force: false })
         .catch((err) => console.error('[scheduler:intraday:pull]', err?.message || err));
     }
@@ -456,13 +478,17 @@ async function dispatchUserScheduleEntry(entry, { day, hhmm, dow, isWeekday, isN
   if (isWeekday && config.autoSnapshotEnabled && isDueWithinWindow(hhmm, config.autoSnapshotTime) && !ranToday('auto_snapshot')) {
     await runScheduledTaskForUser(sub, 'auto_snapshot', { isScheduledTick: true });
   }
+  const runAlertEvalSlot = async (runKey) => {
+    const evalRes = await runScheduledTaskForUser(sub, 'evaluate_alerts', { isScheduledTick: true });
+    const evalOk = Boolean(evalRes?.ok);
+    const evalFatal = !evalOk && /\b(401|403|unauth|invalid token|not configured)\b/i.test(evalRes?.error || '');
+    store.recordScheduleRun(sub, runKey, { ok: evalOk, scheduled: true, day, ...(evalFatal ? { fatal: true } : {}) });
+  };
   if (isWeekday && config.evaluateAlerts && isDueWithinWindow(hhmm, config.preMarketTime) && !ranToday('eval_pre')) {
-    await runScheduledTaskForUser(sub, 'evaluate_alerts', { isScheduledTick: true });
-    store.recordScheduleRun(sub, 'eval_pre', { ok: true, scheduled: true, day });
+    await runAlertEvalSlot('eval_pre');
   }
   if (isWeekday && config.evaluateAlerts && isDueWithinWindow(hhmm, config.postCloseTime) && !ranToday('eval_post')) {
-    await runScheduledTaskForUser(sub, 'evaluate_alerts', { isScheduledTick: true });
-    store.recordScheduleRun(sub, 'eval_post', { ok: true, scheduled: true, day });
+    await runAlertEvalSlot('eval_post');
   }
   if (isWeekday && config.preMarketDigest && isDueWithinWindow(hhmm, config.preMarketTime) && !ranToday('pre_market')) {
     await runScheduledTaskForUser(sub, 'pre_market', { isScheduledTick: true });

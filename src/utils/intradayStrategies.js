@@ -1,8 +1,12 @@
 import {
   DEFAULT_INTRADAY_STRATEGY_ID,
+  INTRADAY_AUTO_SETTLE_HHMM,
   INTRADAY_BAR_SEC,
   INTRADAY_CLOSE_TICK_HHMM,
+  INTRADAY_DEFAULT_CHART_DAYS,
   INTRADAY_FIRST_BAR_HHMM,
+  INTRADAY_HARD_CAP_DAYS,
+  INTRADAY_KITE_LOOKBACK_DAYS,
   INTRADAY_LAST_BAR_HHMM,
   INTRADAY_MAX_DAYS,
   INTRADAY_PULL_INTERVAL_MIN,
@@ -10,12 +14,31 @@ import {
   INTRADAY_PURGE_HHMM,
   INTRADAY_STRATEGY_VERSION,
   INTRADAY_TRADE_STATUSES,
+  INTRADAY_WS_RECONCILE_MS,
+  calcIntradayPnlPct,
   computeTradeBookStats,
+  describeTradeSettlement,
+  fmtIntradayInr,
+  formatIntradayExitReason,
   isTradeTargetMet,
   isValidIntradayTradeStatus,
 } from './intradayConstants.js';
 import {
+  CLEAN_RUNNER_RP,
+  GAP_RUNNER_RP,
+  INTRADAY_STRATEGIES,
+  MACD_SL_RP,
+  ORB_RUNNER_RP,
+  RANGE_REV_RP,
+  RISK_PROFILES,
+  TREND_RUNNER_RP,
+  VWAP_TRAIL_RP,
+  isValidIntradayStrategy,
+  resolveIntradayStrategy,
+} from '../data/intradayStrategyCatalog.js';
+import {
   computeIntradayIndicators,
+  computeIntradayMarketBreadth,
   formatIstParts,
   getIstDateAndHhmm,
   getPurgeCutoffDate,
@@ -27,136 +50,41 @@ import { optNum } from './safePrimitives.js';
 
 export {
   DEFAULT_INTRADAY_STRATEGY_ID,
+  INTRADAY_AUTO_SETTLE_HHMM,
   INTRADAY_BAR_SEC,
   INTRADAY_CLOSE_TICK_HHMM,
+  INTRADAY_DEFAULT_CHART_DAYS,
   INTRADAY_FIRST_BAR_HHMM,
+  INTRADAY_HARD_CAP_DAYS,
+  INTRADAY_KITE_LOOKBACK_DAYS,
   INTRADAY_LAST_BAR_HHMM,
   INTRADAY_MAX_DAYS,
   INTRADAY_PULL_INTERVAL_MIN,
   INTRADAY_PULL_INTERVAL_MS,
   INTRADAY_PURGE_HHMM,
+  INTRADAY_STRATEGIES,
   INTRADAY_STRATEGY_VERSION,
   INTRADAY_TRADE_STATUSES,
+  INTRADAY_WS_RECONCILE_MS,
   computeIntradayIndicators,
+  computeIntradayMarketBreadth,
   computeTradeBookStats,
+  describeTradeSettlement,
   formatIstParts,
   getIstDateAndHhmm,
   getPurgeCutoffDate,
   isTradeTargetMet,
+  isValidIntradayStrategy,
   isValidIntradayTradeStatus,
   pruneCandlesToMaxDays,
+  resolveIntradayStrategy,
   shouldPurgeTradeDate,
 };
 
-const MIN_REVERSAL_COOLDOWN_BARS = 8; // 40 min minimum hold before opposite-side reversal
-const MAX_SIGNALS_PER_SESSION = 2; // Cap signals per stock per session to eliminate midday chop
-const MIS_SQUARE_OFF_HHMM = '15:15'; // Match NSE Indian broker MIS intraday auto-square-off
-
-export const INTRADAY_STRATEGIES = [
-  {
-    id: 'alpha_consensus',
-    name: 'Institutional Alpha Consensus',
-    shortName: 'Alpha Consensus',
-    category: 'Multi-Factor',
-    badge: 'Top Edge',
-    overlays: ['vwap', 'ema9', 'ema21', 'supertrend', 'pdc'],
-    summary: 'Zero flip-flop A+ composite engine selecting the single highest-edge setup per stock/day across Opening Gap-Fill, 30m Opening Drive, and SuperTrend + VWAP + DI Trend Confluence.',
-    buyRule: '1/day A+: Gap-Down (<= -0.35%) reclaim toward PDC, OR 30m Opening Drive (>= +0.50%) > ORB/VWAP/ST, OR SuperTrend/EMA(9/21)+DI+VWAP trend confluence (ex-lunch) with ATR trailing lock.',
-    sellRule: '1/day A+: Gap-Up (>= +0.35%) fade toward PDC, OR 30m Opening Drive (<= -0.50%) < ORB/VWAP/ST, OR SuperTrend/EMA(9/21)+DI+VWAP breakdown (ex-lunch) with ATR trailing lock.',
-  },
-  {
-    id: 'gap_fill_reversion',
-    name: 'Opening Gap-Fill Mean Reversion',
-    shortName: 'Gap-Fill',
-    category: 'Gap Reversion',
-    badge: 'High WR',
-    overlays: ['pdc', 'vwap'],
-    summary: 'Institutional overnight imbalance fade (09:30–10:15 IST) capturing 0.35%–3.5% opening gaps that reject early and revert toward & through Previous Day Close (PDC).',
-    buyRule: '09:30–10:15 IST: Gap-Down (-0.35% to -3.5% vs PDC) with bullish bar or VWAP reclaim while still below PDC; 1/day, volatility SL + trailing target beyond PDC.',
-    sellRule: '09:30–10:15 IST: Gap-Up (+0.35% to +3.5% vs PDC) with bearish bar or VWAP rejection while still above PDC; 1/day, volatility SL + trailing target beyond PDC.',
-  },
-  {
-    id: 'opening_drive_30m',
-    name: '30-Min Opening Drive Momentum',
-    shortName: 'Open Drive 30m',
-    category: 'Opening Drive',
-    overlays: ['orb', 'vwap', 'supertrend'],
-    summary: 'Institutional first-30m order-flow continuation (09:45–10:30 IST) riding sustained directional drives (>= 0.45%) aligned with ORB 15m, Session VWAP, SuperTrend, and EMA(9/21).',
-    buyRule: '09:45–10:30 IST: Drive +0.45% to +2.2% vs Open, bullish close > ORB High & VWAP, SuperTrend Bullish, EMA(9) > EMA(21), RSI 54–74 (1/day, trailing profit lock).',
-    sellRule: '09:45–10:30 IST: Drive -0.45% to -2.2% vs Open, bearish close < ORB Low & VWAP, SuperTrend Bearish, EMA(9) < EMA(21), RSI 26–46 (1/day, trailing profit lock).',
-  },
-  {
-    id: 'supertrend_rsi',
-    name: 'SuperTrend (10,3.5) + VWAP Regime',
-    shortName: 'SuperTrend',
-    category: 'Volatility Trend',
-    overlays: ['supertrend', 'vwap'],
-    summary: 'Early ATR-adaptive SuperTrend(10,3.5) regime flips aligned with Session VWAP and momentum bands, skipping NSE lunch chop (11:00–12:15 IST) with volatility SL & trailing lock.',
-    buyRule: '09:30–11:00 & 12:15–14:45 IST: SuperTrend(10,3.5) flips Bullish with green close near/above VWAP, RSI 48–74, noise-calibrated SL & trailing stop.',
-    sellRule: '09:30–11:00 & 12:15–14:45 IST: SuperTrend(10,3.5) flips Bearish with red close near/below VWAP, RSI 26–52, noise-calibrated SL & trailing stop.',
-  },
-  {
-    id: 'ema_macd_cross',
-    name: 'EMA(9/21/50) + MACD Zero-Cross Impulse',
-    shortName: 'EMA + MACD',
-    category: 'Momentum Cross',
-    overlays: ['ema9', 'ema21', 'vwap'],
-    summary: 'High-conviction momentum impulse combining MACD(12,26,9) zero-line / histogram acceleration with EMA(9/21/50) stack, rising VWAP, ADX >= 18, and +DI/-DI directional alignment.',
-    buyRule: 'Ex-lunch (11:15–12:45): MACD > 0 cross or EMA(9/21) cross with rising Hist > 0, close > VWAP & EMA(50), ADX >= 18, +DI > -DI, RSI 51–72, not extended > 3.4 ATR.',
-    sellRule: 'Ex-lunch (11:15–12:45): MACD < 0 cross or EMA(9/21) cross with falling Hist < 0, close < VWAP & EMA(50), ADX >= 18, -DI > +DI, RSI 28–49, not extended > 3.4 ATR.',
-  },
-  {
-    id: 'vwap_ema',
-    name: 'VWAP + EMA(9/21/50) Trend Flow',
-    shortName: 'VWAP + EMA',
-    category: 'Trend & Flow',
-    overlays: ['vwap', 'ema9', 'ema21'],
-    summary: 'Anti-whipsaw institutional trend filter aligning EMA(9/21) crosses with sloping Session VWAP, EMA(50), ADX >= 18, +DI/-DI alignment, VWAP proximity guard, and trailing stop.',
-    buyRule: 'Ex-lunch (11:15–12:45): Bullish close > sloping VWAP & EMA(50) (<= 3.4 ATR dist) on EMA(9/21) cross up, ADX >= 18, +DI > -DI, RSI 51–72.',
-    sellRule: 'Ex-lunch (11:15–12:45): Bearish close < sloping VWAP & EMA(50) (<= 3.4 ATR dist) on EMA(9/21) cross down, ADX >= 18, -DI > +DI, RSI 28–49.',
-  },
-  {
-    id: 'orb_15m',
-    name: '15-Min Morning ORB Breakout',
-    shortName: 'ORB 15m',
-    category: 'Morning ORB',
-    overlays: ['orb', 'vwap'],
-    summary: 'Focused morning NSE breakout (09:30–11:00 IST only — eliminates midday fakeouts) beyond 15m ORB + ATR buffer, confirmed by VWAP, EMA(9/21), ADX >= 17, and volume.',
-    buyRule: '09:30–11:00 IST: Bullish close > ORB High + 0.10×ATR, > VWAP, EMA(9) > EMA(21), ADX >= 17, vol >= 1.05x, RSI 52–74 with volatility SL & trail.',
-    sellRule: '09:30–11:00 IST: Bearish close < ORB Low − 0.10×ATR, < VWAP, EMA(9) < EMA(21), ADX >= 17, vol >= 1.05x, RSI 26–48 with volatility SL & trail.',
-  },
-  {
-    id: 'bb_rsi_reversion',
-    name: 'Bollinger (20,2) + RSI(14) Hook Reversion',
-    shortName: 'BB + RSI',
-    category: 'Mean Reversion',
-    overlays: ['bb'],
-    summary: 'Knife-proof counter-trend reversion waiting for RSI(14) to cross back from <30 / >70 exhaustion at Bollinger(20,2) extremes with hard tail-risk stop (ADX <= 38).',
-    buyRule: '09:30–14:45 IST: RSI(14) crosses up through 30 near Lower BB(20,2) (width >= 0.34%, ADX <= 38) with strong bullish close & volatility SL.',
-    sellRule: '09:30–14:45 IST: RSI(14) crosses down through 70 near Upper BB(20,2) (width >= 0.34%, ADX <= 38) with strong bearish close & volatility SL.',
-  },
-];
-
-const STRATEGY_MAP = new Map(INTRADAY_STRATEGIES.map((s) => [s.id, s]));
-
-export function isValidIntradayStrategy(id) {
-  return typeof id === 'string' && STRATEGY_MAP.has(id);
-}
-
-export function resolveIntradayStrategy(id) {
-  return (typeof id === 'string' && STRATEGY_MAP.get(id)) || STRATEGY_MAP.get(DEFAULT_INTRADAY_STRATEGY_ID) || INTRADAY_STRATEGIES[0];
-}
-
-const RISK_PROFILES = {
-  alpha_consensus: { maxPerDay: 1, allowReversal: false, slAtr: 5.0, minSlPct: 0.90, tgtAtr: 8.2, minTgtPct: 1.55, trailActAtr: 4.5, trailDistAtr: 2.8 },
-  gap_fill_reversion: { maxPerDay: 1, allowReversal: false, slAtr: 5.0, minSlPct: 1.00, tgtAtr: 8.0, minTgtPct: 1.60, trailActAtr: 4.5, trailDistAtr: 2.8 },
-  opening_drive_30m: { maxPerDay: 1, allowReversal: false, slAtr: 5.0, minSlPct: 0.85, tgtAtr: 8.5, minTgtPct: 1.60, trailActAtr: 4.5, trailDistAtr: 2.8 },
-  supertrend_rsi: { maxPerDay: MAX_SIGNALS_PER_SESSION, allowReversal: true, slAtr: 5.0, minSlPct: 0.85, tgtAtr: 8.5, minTgtPct: 1.50, trailActAtr: 4.5, trailDistAtr: 2.8 },
-  ema_macd_cross: { maxPerDay: MAX_SIGNALS_PER_SESSION, allowReversal: true, slAtr: 5.0, minSlPct: 0.85, tgtAtr: 8.0, minTgtPct: 1.50, trailActAtr: 4.5, trailDistAtr: 2.8 },
-  vwap_ema: { maxPerDay: MAX_SIGNALS_PER_SESSION, allowReversal: true, slAtr: 5.0, minSlPct: 0.85, tgtAtr: 8.0, minTgtPct: 1.50, trailActAtr: 4.5, trailDistAtr: 2.8 },
-  orb_15m: { maxPerDay: MAX_SIGNALS_PER_SESSION, allowReversal: true, slAtr: 5.0, minSlPct: 0.85, tgtAtr: 8.5, minTgtPct: 1.50, trailActAtr: 4.5, trailDistAtr: 2.8 },
-  bb_rsi_reversion: { maxPerDay: MAX_SIGNALS_PER_SESSION, allowReversal: true, slAtr: 4.8, minSlPct: 0.90, tgtAtr: 6.5, minTgtPct: 1.15, trailActAtr: 4.0, trailDistAtr: 2.4 },
-};
+const MIN_REVERSAL_COOLDOWN_BARS = 8; // 40 min minimum hold if reversals are ever enabled
+const MIS_SQUARE_OFF_HHMM = INTRADAY_AUTO_SETTLE_HHMM; // Auto-settle any open trade 10 mins before NSE 15:30 IST close (15:20 IST)
+const MIN_ATR_PCT_COST_FLOOR = 0.16; // Minimum 5m ATR% needed to clear Zerodha MIS statutory charges (~0.082% round-trip)
+const MAX_ADR_USED_EXHAUSTION = 0.85; // Skip late breakout/reversion entries once >85% of 5-day ADR is already expanded
 
 function buildLevels(side, price, atr, overrideSl, overrideTarget, riskProfile) {
   const safePrice = Number.isFinite(price) && price > 0 ? price : 1;
@@ -201,262 +129,378 @@ function buildLevels(side, price, atr, overrideSl, overrideTarget, riskProfile) 
   return { stopLoss: slR, target: tgtR };
 }
 
-function isBullCandle(bar) {
-  return bar.c > bar.o && (bar.h > bar.l ? (bar.c - bar.l) / (bar.h - bar.l) >= 0.55 : true);
+function isBullCandle(bar, minRatio = 0.52) {
+  return bar.c > bar.o && (bar.h > bar.l ? (bar.c - bar.l) / (bar.h - bar.l) >= minRatio : true);
 }
 
-function isBearCandle(bar) {
-  return bar.c < bar.o && (bar.h > bar.l ? (bar.h - bar.c) / (bar.h - bar.l) >= 0.55 : true);
+function fmtPx(v) {
+  return fmtIntradayInr(v, { fallback: '—', abs: true });
+}
+
+function isBearCandle(bar, minRatio = 0.52) {
+  return bar.c < bar.o && (bar.h > bar.l ? (bar.h - bar.c) / (bar.h - bar.l) >= minRatio : true);
+}
+
+function evalGapFill(ctx, prefix = '') {
+  const { b, sameDay, vw, atr, atrPct, pdc, dOp, de5, abVwapPct, niftyGapPct, nifty15mMomPct } = ctx;
+  if (!sameDay || b.istTime < '09:20' || b.istTime > '10:15' || pdc == null || pdc <= 0 || dOp == null || dOp <= 0 || vw == null) return null;
+  if (Math.abs(niftyGapPct) > 1.25 || atrPct < MIN_ATR_PCT_COST_FLOOR) return null;
+  const gapPct = ((dOp - pdc) / pdc) * 100;
+  if (
+    gapPct <= -0.35 && gapPct >= -2.8 &&
+    b.c < pdc - 0.2 * atr &&
+    (b.c > vw || isBullCandle(b, 0.52)) &&
+    abVwapPct >= 50 &&
+    nifty15mMomPct >= -0.10 &&
+    (de5 == null || b.c >= de5 * 0.985)
+  ) {
+    return {
+      want: 'BUY',
+      riskProfile: GAP_RUNNER_RP,
+      reason: `${prefix}Gap-Down ${gapPct.toFixed(2)}% reclaimed below PDC ${fmtPx(pdc)} (VWAP ${fmtPx(vw)}, breadth ${abVwapPct.toFixed(0)}%)`,
+    };
+  }
+  if (
+    gapPct >= 0.35 && gapPct <= 2.8 &&
+    b.c > pdc + 0.2 * atr &&
+    b.c < vw &&
+    isBearCandle(b, 0.52) &&
+    abVwapPct <= 50 &&
+    nifty15mMomPct <= 0.10 &&
+    (de5 == null || b.c <= de5 * 1.015)
+  ) {
+    return {
+      want: 'SELL',
+      riskProfile: GAP_RUNNER_RP,
+      reason: `${prefix}Gap-Up +${gapPct.toFixed(2)}% rejected < VWAP ${fmtPx(vw)} above PDC ${fmtPx(pdc)} (breadth ${abVwapPct.toFixed(0)}%)`,
+    };
+  }
+  return null;
+}
+
+function evalPdhPdlTrap(ctx, prefix = '') {
+  const { b, p, sameDay, vw, de5, pdh, pdl, atr, atrPct, abVwapPct, nifty15mMomPct } = ctx;
+  if (!sameDay || b.istTime < '09:30' || b.istTime > '13:00' || pdh == null || pdl == null || vw == null) return null;
+  if (atrPct < MIN_ATR_PCT_COST_FLOOR) return null;
+  const sweptLo = (p.l < pdl && p.c < pdl) || (p.c >= pdl && b.l < pdl - 0.15 * atr);
+  const sweptHi = (p.h > pdh && p.c > pdh) || (p.c <= pdh && b.h > pdh + 0.15 * atr);
+  const bearTrap = sweptLo && b.c > pdl && isBullCandle(b, 0.55)
+    && abVwapPct >= 50 && nifty15mMomPct >= -0.08 && (de5 == null || b.c >= de5 * 0.985);
+  const bullTrap = sweptHi && b.c < pdh && isBearCandle(b, 0.55)
+    && abVwapPct <= 50 && nifty15mMomPct <= 0.08 && (de5 == null || b.c <= de5 * 1.015);
+  if (bearTrap) {
+    return {
+      want: 'BUY',
+      riskProfile: GAP_RUNNER_RP,
+      reason: `${prefix}PDL Liquidity Sweep reclaim > Prev-Day Low ${fmtPx(pdl)} (breadth ${abVwapPct.toFixed(0)}%, Daily EMA5 aligned)`,
+    };
+  }
+  if (bullTrap) {
+    return {
+      want: 'SELL',
+      riskProfile: GAP_RUNNER_RP,
+      reason: `${prefix}PDH Liquidity Sweep rejection < Prev-Day High ${fmtPx(pdh)} (breadth ${abVwapPct.toFixed(0)}%, Daily EMA5 aligned)`,
+    };
+  }
+  return null;
+}
+
+function evalSwing3dTrap(ctx, prefix = '') {
+  const { b, p, sameDay, vw, de5, pdh, pdl, hi3d, lo3d, atr, atrPct, abVwapPct, nifty15mMomPct } = ctx;
+  if (!sameDay || b.istTime < '09:30' || b.istTime > '13:00' || hi3d == null || lo3d == null || pdh == null || pdl == null || vw == null) return null;
+  if (atrPct < MIN_ATR_PCT_COST_FLOOR) return null;
+  const sweptLo = lo3d < pdl - 0.05 && ((p.l < lo3d && p.c < lo3d) || (p.c >= lo3d && b.l < lo3d - 0.15 * atr));
+  const sweptHi = hi3d > pdh + 0.05 && ((p.h > hi3d && p.c > hi3d) || (p.c <= hi3d && b.h > hi3d + 0.15 * atr));
+  if (sweptLo && b.c > lo3d && isBullCandle(b, 0.55) && abVwapPct >= 50 && nifty15mMomPct >= -0.08 && (de5 == null || b.c >= de5 * 0.985)) {
+    return {
+      want: 'BUY',
+      riskProfile: GAP_RUNNER_RP,
+      reason: `${prefix}3D Swing Low Sweep reclaim > ${fmtPx(lo3d)} (breadth ${abVwapPct.toFixed(0)}%, Daily EMA5 aligned)`,
+    };
+  }
+  if (sweptHi && b.c < hi3d && isBearCandle(b, 0.55) && abVwapPct <= 50 && nifty15mMomPct <= 0.08 && (de5 == null || b.c <= de5 * 1.015)) {
+    return {
+      want: 'SELL',
+      riskProfile: GAP_RUNNER_RP,
+      reason: `${prefix}3D Swing High Sweep rejection < ${fmtPx(hi3d)} (breadth ${abVwapPct.toFixed(0)}%, Daily EMA5 aligned)`,
+    };
+  }
+  return null;
+}
+
+function evalOrbTrap(ctx, prefix = '') {
+  const { b, p, sameDay, barNo, vw, de5, atr, atrPct, oHi, oLo, effRvol, hasSlotRvolHist, abVwapPct, nifty15mMomPct } = ctx;
+  if (!sameDay || barNo < 4 || b.istTime < '09:35' || b.istTime > '12:30' || oHi == null || oLo == null || vw == null) return null;
+  if (atrPct < MIN_ATR_PCT_COST_FLOOR) return null;
+  const orbRng = oHi - oLo;
+  if (orbRng < 0.35 * atr || orbRng > 6.5 * atr) return null;
+  const rvolOk = effRvol >= 1.05 || !hasSlotRvolHist;
+  if (!rvolOk) return null;
+  const bearTrap = p.l < oLo && p.c < oLo && b.c > oLo && isBullCandle(b, 0.55)
+    && abVwapPct >= 50 && nifty15mMomPct >= -0.08 && (de5 == null || b.c >= de5 * 0.995);
+  const bullTrap = p.h > oHi && p.c > oHi && b.c < oHi && isBearCandle(b, 0.55)
+    && abVwapPct <= 50 && nifty15mMomPct <= 0.08 && (de5 == null || b.c <= de5 * 1.005);
+  if (bearTrap) {
+    return {
+      want: 'BUY',
+      riskProfile: ORB_RUNNER_RP,
+      reason: `${prefix}15m ORB Bear Trap reclaim > ORB Low ${fmtPx(oLo)} (RVOL ${effRvol.toFixed(1)}x, breadth ${abVwapPct.toFixed(0)}%)`,
+    };
+  }
+  if (bullTrap) {
+    return {
+      want: 'SELL',
+      riskProfile: ORB_RUNNER_RP,
+      reason: `${prefix}15m ORB Bull Trap rejection < ORB High ${fmtPx(oHi)} (RVOL ${effRvol.toFixed(1)}x, breadth ${abVwapPct.toFixed(0)}%)`,
+    };
+  }
+  return null;
+}
+
+function evalTtmSqueeze(ctx, prefix = '') {
+  const { b, sameDay, vw, e9, e21, e200, de5, adx, atr, atrPct, effRvol, hasSlotRvolHist, abVwapPct, adrUsed, bbSqueeze, pBbSqueeze } = ctx;
+  if (!sameDay || b.istTime < '09:30' || b.istTime > '14:15' || (b.istTime >= '11:30' && b.istTime < '12:30')) return null;
+  if (vw == null || e9 == null || e21 == null || !pBbSqueeze || bbSqueeze || atrPct < MIN_ATR_PCT_COST_FLOOR) return null;
+  const rvolOk = effRvol >= 1.0 || !hasSlotRvolHist;
+  if (!rvolOk || (adx != null && adx > 25) || Math.abs(b.c - vw) > 1.75 * atr) return null;
+  if (b.c > vw && e9 > e21 && (e200 == null || b.c > e200) && (de5 == null || b.c >= de5 * 0.995) && abVwapPct >= 52 && adrUsed <= MAX_ADR_USED_EXHAUSTION && isBullCandle(b, 0.55)) {
+    return {
+      want: 'BUY',
+      riskProfile: CLEAN_RUNNER_RP,
+      reason: `${prefix}Fresh TTM Squeeze expansion > VWAP ${fmtPx(vw)}, EMA200 & Daily EMA5 (RVOL ${effRvol.toFixed(1)}x, ADX ${round2(adx) ?? '—'})`,
+    };
+  }
+  if (b.c < vw && e9 < e21 && (e200 == null || b.c < e200) && (de5 == null || b.c <= de5 * 1.005) && abVwapPct <= 48 && adrUsed <= MAX_ADR_USED_EXHAUSTION && isBearCandle(b, 0.55)) {
+    return {
+      want: 'SELL',
+      riskProfile: CLEAN_RUNNER_RP,
+      reason: `${prefix}Fresh TTM Squeeze breakdown < VWAP ${fmtPx(vw)}, EMA200 & Daily EMA5 (RVOL ${effRvol.toFixed(1)}x, ADX ${round2(adx) ?? '—'})`,
+    };
+  }
+  return null;
+}
+
+function evalCprBreakout(ctx, prefix = '') {
+  const { b, p, sameDay, vw, de5, stD, cprTc, cprBc, cprW, atrPct, effRvol, hasSlotRvolHist, abVwapPct, adrUsed } = ctx;
+  if (!sameDay || b.istTime < '09:45' || b.istTime > '13:00' || vw == null || cprTc == null || cprBc == null || cprW == null || cprW > 0.55) return null;
+  if (atrPct < MIN_ATR_PCT_COST_FLOOR || (hasSlotRvolHist && effRvol < 1.1)) return null;
+  if (b.c > cprTc && p.c <= cprTc && b.c > vw && (de5 == null || b.c > de5) && stD === 1 && abVwapPct >= 56 && adrUsed <= MAX_ADR_USED_EXHAUSTION && isBullCandle(b, 0.55)) {
+    return {
+      want: 'BUY',
+      riskProfile: TREND_RUNNER_RP,
+      reason: `${prefix}Tight CPR Breakout > TC ${fmtPx(cprTc)} (width ${cprW.toFixed(2)}%, RVOL ${effRvol.toFixed(1)}x, breadth ${abVwapPct.toFixed(0)}%) above VWAP & Daily EMA5`,
+    };
+  }
+  if (b.c < cprBc && p.c >= cprBc && b.c < vw && (de5 == null || b.c < de5) && stD === -1 && abVwapPct <= 44 && adrUsed <= MAX_ADR_USED_EXHAUSTION && isBearCandle(b, 0.55)) {
+    return {
+      want: 'SELL',
+      riskProfile: TREND_RUNNER_RP,
+      reason: `${prefix}Tight CPR Breakdown < BC ${fmtPx(cprBc)} (width ${cprW.toFixed(2)}%, RVOL ${effRvol.toFixed(1)}x, breadth ${abVwapPct.toFixed(0)}%) below VWAP & Daily EMA5`,
+    };
+  }
+  return null;
+}
+
+function evalVwapReclaim(ctx, prefix = '') {
+  const { b, p, sameDay, vw, pVw, e9, e200, de5, rsi, atr, atrPct, effRvol, hasSlotRvolHist, abVwapPct } = ctx;
+  if (!sameDay || b.istTime < '09:35' || b.istTime > '13:00' || (b.istTime >= '11:30' && b.istTime < '12:30') || vw == null || pVw == null || e9 == null) return null;
+  if (atrPct < MIN_ATR_PCT_COST_FLOOR) return null;
+  const rvolOk = effRvol >= 1.35 || !hasSlotRvolHist;
+  if (p.c < pVw && b.c > vw && b.c > e9 && isBullCandle(b, 0.52) && (b.c - vw) <= 1.2 * atr && rvolOk && abVwapPct >= 52 && (e200 == null || b.c > e200) && (de5 == null || b.c >= de5) && (rsi == null || (rsi >= 48 && rsi <= 68))) {
+    return {
+      want: 'BUY',
+      riskProfile: VWAP_TRAIL_RP,
+      reason: `${prefix}Fresh VWAP Reclaim > ${fmtPx(vw)} & EMA9/200/DailyEMA5 (RVOL ${effRvol.toFixed(1)}x, breadth ${abVwapPct.toFixed(0)}%, RSI ${round2(rsi) ?? '—'})`,
+    };
+  }
+  if (p.c > pVw && b.c < vw && b.c < e9 && isBearCandle(b, 0.52) && (vw - b.c) <= 1.2 * atr && rvolOk && abVwapPct <= 48 && (e200 == null || b.c < e200) && (de5 == null || b.c <= de5) && (rsi == null || (rsi <= 52 && rsi >= 32))) {
+    return {
+      want: 'SELL',
+      riskProfile: VWAP_TRAIL_RP,
+      reason: `${prefix}Fresh VWAP Rejection < ${fmtPx(vw)} & EMA9/200/DailyEMA5 (RVOL ${effRvol.toFixed(1)}x, breadth ${abVwapPct.toFixed(0)}%, RSI ${round2(rsi) ?? '—'})`,
+    };
+  }
+  return null;
+}
+
+function evalSuperTrendHtf(ctx, prefix = '') {
+  const { b, sameDay, vw, e200, de5, rsi, stD, pStD, stVal, atrPct, effRvol, hasSlotRvolHist, abVwapPct, adrUsed, bar15Trend, nifty15mMomPct } = ctx;
+  if (!sameDay || b.istTime < '09:40' || b.istTime > '12:45' || (b.istTime >= '11:15' && b.istTime < '12:30') || stD === 0 || pStD === 0 || stD === pStD || vw == null || stVal == null) return null;
+  if (atrPct < MIN_ATR_PCT_COST_FLOOR || adrUsed > MAX_ADR_USED_EXHAUSTION || (hasSlotRvolHist && effRvol < 1.05)) return null;
+  if (stD === 1 && abVwapPct >= 52 && nifty15mMomPct >= -0.05 && b.c > b.o && b.c > vw && (e200 == null || b.c > e200) && (de5 == null || b.c >= de5 * 0.995) && bar15Trend >= 0 && (rsi == null || (rsi >= 50 && rsi <= 74))) {
+    return {
+      want: 'BUY',
+      riskProfile: TREND_RUNNER_RP,
+      reason: `${prefix}SuperTrend(10,3.5) bull flip > ${fmtPx(stVal)}, VWAP, EMA200 & 15m HTF (RVOL ${effRvol.toFixed(1)}x, breadth ${abVwapPct.toFixed(0)}%)`,
+    };
+  }
+  if (stD === -1 && abVwapPct <= 48 && nifty15mMomPct <= 0.05 && b.c < b.o && b.c < vw && (e200 == null || b.c < e200) && (de5 == null || b.c <= de5 * 1.005) && bar15Trend <= 0 && (rsi == null || (rsi <= 50 && rsi >= 26))) {
+    return {
+      want: 'SELL',
+      riskProfile: TREND_RUNNER_RP,
+      reason: `${prefix}SuperTrend(10,3.5) bear flip < ${fmtPx(stVal)}, VWAP, EMA200 & 15m HTF (RVOL ${effRvol.toFixed(1)}x, breadth ${abVwapPct.toFixed(0)}%)`,
+    };
+  }
+  return null;
+}
+
+function evalMacdTight(ctx, prefix = '') {
+  const { b, sameDay, vw, e200, de5, rsi, atr, atrPct, effRvol, hasSlotRvolHist, adrUsed, ind, i, abVwapPct } = ctx;
+  const mh = ind.macdHist[i];
+  const pMh = ind.macdHist[i - 1];
+  if (!sameDay || b.istTime < '09:30' || b.istTime > '12:45' || (b.istTime >= '11:30' && b.istTime < '12:30') || vw == null || mh == null || pMh == null) return null;
+  if (atrPct < MIN_ATR_PCT_COST_FLOOR) return null;
+  const rvolOk = effRvol >= 1.1 || !hasSlotRvolHist;
+  if (pMh <= 0 && mh > 0 && abVwapPct >= 54 && b.c > vw && (b.c - vw) <= 1.4 * atr && (e200 == null || b.c > e200) && (de5 == null || b.c > de5) && rvolOk && adrUsed <= MAX_ADR_USED_EXHAUSTION && isBullCandle(b, 0.55) && (rsi == null || (rsi >= 48 && rsi <= 68))) {
+    return {
+      want: 'BUY',
+      riskProfile: MACD_SL_RP,
+      reason: `${prefix}MACD Signal Cross > 0 near VWAP ${fmtPx(vw)}, > EMA200 & Daily EMA5 (RVOL ${effRvol.toFixed(1)}x, Hist +${mh.toFixed(2)})`,
+    };
+  }
+  if (pMh >= 0 && mh < 0 && abVwapPct <= 46 && b.c < vw && (vw - b.c) <= 1.4 * atr && (e200 == null || b.c < e200) && (de5 == null || b.c < de5) && rvolOk && adrUsed <= MAX_ADR_USED_EXHAUSTION && isBearCandle(b, 0.55) && (rsi == null || (rsi <= 52 && rsi >= 32))) {
+    return {
+      want: 'SELL',
+      riskProfile: MACD_SL_RP,
+      reason: `${prefix}MACD Signal Cross < 0 near VWAP ${fmtPx(vw)}, < EMA200 & Daily EMA5 (RVOL ${effRvol.toFixed(1)}x, Hist ${mh.toFixed(2)})`,
+    };
+  }
+  return null;
+}
+
+function evalBbRangeReversion(ctx, prefix = '') {
+  const { b, p, sameDay, barNo, vw, vwapSd, rsi, pRsi, adx, atr, atrPct, cprW, pdh, pdl, abVwapPct, adrUsed, ind, i } = ctx;
+  const up = ind.bbUp[i];
+  const mid = ind.bbMid[i];
+  const lo = ind.bbLo[i];
+  const pUp = ind.bbUp[i - 1];
+  const pLo = ind.bbLo[i - 1];
+  if (!sameDay || barNo < 4 || b.istTime < '09:40' || b.istTime > '14:20' || up == null || mid == null || lo == null || vw == null || rsi == null || pRsi == null) return null;
+  if (atrPct < 0.20 || adrUsed > MAX_ADR_USED_EXHAUSTION) return null;
+  const bwPct = mid > 0 ? ((up - lo) / mid) * 100 : 0;
+  const regimeOk = bwPct >= 0.50 && (adx == null || adx <= 30) && abVwapPct >= 35 && abVwapPct <= 65 && (cprW == null || cprW >= 0.25);
+  if (regimeOk) {
+    const stretchedLo = (b.l <= lo + 0.3 * atr || (pLo != null && p.l <= pLo + 0.3 * atr)) && (vwapSd == null || b.c <= vw - 1.25 * vwapSd) && (pdl == null || b.c >= pdl * 0.996);
+    const stretchedHi = (b.h >= up - 0.3 * atr || (pUp != null && p.h >= pUp - 0.3 * atr)) && (vwapSd == null || b.c >= vw + 1.25 * vwapSd) && (pdh == null || b.c <= pdh * 1.004);
+    if (stretchedLo && pRsi < 32 && rsi >= 32 && isBullCandle(b, 0.52)) {
+      return {
+        want: 'BUY',
+        riskProfile: RANGE_REV_RP,
+        reason: `${prefix}Range-Regime RSI(${round2(pRsi)}→${round2(rsi)}) bounce off Lower BB & −1.25σ VWAP (ADX ${round2(adx) ?? '—'})`,
+      };
+    }
+    if (stretchedHi && pRsi > 68 && rsi <= 68 && isBearCandle(b, 0.52)) {
+      return {
+        want: 'SELL',
+        riskProfile: RANGE_REV_RP,
+        reason: `${prefix}Range-Regime RSI(${round2(pRsi)}→${round2(rsi)}) fade off Upper BB & +1.25σ VWAP (ADX ${round2(adx) ?? '—'})`,
+      };
+    }
+  }
+  // Extreme ±2.05σ VWAP exhaustion snapback on non-runaway tapes (RSI 35/65 hook)
+  if (barNo >= 5 && b.istTime >= '09:45' && b.istTime <= '14:00' && vwapSd != null && (adx == null || adx <= 32) && abVwapPct >= 30 && abVwapPct <= 70) {
+    if (b.c <= vw - 2.05 * vwapSd && pRsi < 35 && rsi >= 35 && isBullCandle(b, 0.52)) {
+      return {
+        want: 'BUY',
+        riskProfile: RANGE_REV_RP,
+        reason: `${prefix}Extreme −2.05σ VWAP Exhaustion RSI(${round2(pRsi)}→${round2(rsi)}) bounce (ADX ${round2(adx) ?? '—'})`,
+      };
+    }
+    if (b.c >= vw + 2.05 * vwapSd && pRsi > 65 && rsi <= 65 && isBearCandle(b, 0.52)) {
+      return {
+        want: 'SELL',
+        riskProfile: RANGE_REV_RP,
+        reason: `${prefix}Extreme +2.05σ VWAP Exhaustion RSI(${round2(pRsi)}→${round2(rsi)}) fade (ADX ${round2(adx) ?? '—'})`,
+      };
+    }
+  }
+  return null;
 }
 
 const STRATEGY_EVALUATORS = {
   alpha_consensus(ctx) {
-    const { b, sameDay, barNo, vw, pVw3, e9, pE9, e21, pE21, e50, rsi, adx, pdi, mdi, atr, pdc, dOp, oHi, oLo, stD, pStD } = ctx;
-    if (!sameDay || barNo < 3 || vw == null) return null;
-    // Pillar 1: Opening Gap-Fill Reversion (strictly 09:30–10:15 IST)
-    if (b.istTime >= '09:30' && b.istTime <= '10:15' && pdc != null && pdc > 0 && dOp != null && dOp > 0) {
-      const gapPct = ((dOp - pdc) / pdc) * 100;
-      if (gapPct >= 0.35 && gapPct <= 3.5 && b.c > pdc + 0.25 * atr && (b.c < b.o || b.c < vw)) {
-        return {
-          want: 'SELL',
-          reason: `Alpha Gap-Up Fade (+${gapPct.toFixed(2)}% vs PDC ₹${round2(pdc)}) targeting gap fill`,
-          customSl: b.c + Math.max(5.0 * atr, b.c * 0.010),
-          customTgt: b.c - Math.max(Math.abs(b.c - pdc) * 1.4, 7.5 * atr, b.c * 0.015),
-        };
-      }
-      if (gapPct <= -0.35 && gapPct >= -3.5 && b.c < pdc - 0.25 * atr && (b.c > b.o || b.c > vw)) {
-        return {
-          want: 'BUY',
-          reason: `Alpha Gap-Down Reclaim (${gapPct.toFixed(2)}% vs PDC ₹${round2(pdc)}) targeting gap fill`,
-          customSl: b.c - Math.max(5.0 * atr, b.c * 0.010),
-          customTgt: b.c + Math.max(Math.abs(pdc - b.c) * 1.4, 7.5 * atr, b.c * 0.015),
-        };
-      }
-    }
-    // Pillar 2: 30m Opening Drive aligned with ORB 15m + VWAP + SuperTrend + EMA9/21 (strictly 09:45–10:30 IST)
-    if (b.istTime >= '09:45' && b.istTime <= '10:30' && dOp != null && dOp > 0 && oHi != null && oLo != null) {
-      const drivePct = ((b.c - dOp) / dOp) * 100;
-      if (drivePct >= 0.50 && drivePct <= 2.2 && b.c > oHi && b.c > vw && stD === 1 && (e9 == null || e21 == null || e9 > e21) && isBullCandle(b) && (rsi == null || (rsi >= 54 && rsi <= 74))) {
-        return { want: 'BUY', reason: `Alpha 30m Open Drive (+${drivePct.toFixed(2)}%) > ORB ₹${round2(oHi)}, VWAP & SuperTrend` };
-      }
-      if (drivePct <= -0.50 && drivePct >= -2.2 && b.c < oLo && b.c < vw && stD === -1 && (e9 == null || e21 == null || e9 < e21) && isBearCandle(b) && (rsi == null || (rsi <= 46 && rsi >= 26))) {
-        return { want: 'SELL', reason: `Alpha 30m Open Drive (${drivePct.toFixed(2)}%) < ORB ₹${round2(oLo)}, VWAP & SuperTrend` };
-      }
-    }
-    // Pillar 3: Trend Confluence (SuperTrend Flip OR EMA9/21 + VWAP slope + EMA50 + DI outside lunch chop)
-    if (!(b.istTime >= '11:15' && b.istTime < '12:45') && e9 != null && e21 != null && Math.abs(b.c - vw) / atr <= 3.4) {
-      const stUp = stD === 1 && pStD === -1 && b.c > vw && b.c > b.o && (rsi == null || (rsi >= 48 && rsi <= 72));
-      const stDn = stD === -1 && pStD === 1 && b.c < vw && b.c < b.o && (rsi == null || (rsi <= 52 && rsi >= 28));
-      const emaUp = pE9 != null && pE21 != null && pE9 <= pE21 && e9 > e21 && stD === 1 && b.c > vw && (pVw3 == null || vw >= pVw3 * 0.9998) && (e50 == null || b.c > e50) && (adx == null || adx >= 18) && (pdi == null || mdi == null || pdi > mdi) && isBullCandle(b) && (rsi == null || (rsi >= 51 && rsi <= 72));
-      const emaDn = pE9 != null && pE21 != null && pE9 >= pE21 && e9 < e21 && stD === -1 && b.c < vw && (pVw3 == null || vw <= pVw3 * 1.0002) && (e50 == null || b.c < e50) && (adx == null || adx >= 18) && (pdi == null || mdi == null || mdi > pdi) && isBearCandle(b) && (rsi == null || (rsi <= 49 && rsi >= 28));
-      if (stUp || emaUp) {
-        return {
-          want: 'BUY',
-          reason: stUp
-            ? `Alpha SuperTrend(10,3.5) bullish regime > VWAP ₹${round2(vw)} (RSI ${round2(rsi) ?? '—'})`
-            : `Alpha EMA(9/21/50) + DI + VWAP trend confluence (ADX ${round2(adx) ?? '—'}, RSI ${round2(rsi) ?? '—'})`,
-        };
-      }
-      if (stDn || emaDn) {
-        return {
-          want: 'SELL',
-          reason: stDn
-            ? `Alpha SuperTrend(10,3.5) bearish regime < VWAP ₹${round2(vw)} (RSI ${round2(rsi) ?? '—'})`
-            : `Alpha EMA(9/21/50) + DI + VWAP bearish confluence (ADX ${round2(adx) ?? '—'}, RSI ${round2(rsi) ?? '—'})`,
-        };
-      }
-    }
-    return null;
+    return (
+      evalGapFill(ctx, 'Alpha · ') ||
+      evalPdhPdlTrap(ctx, 'Alpha · ') ||
+      evalSwing3dTrap(ctx, 'Alpha · ') ||
+      evalOrbTrap(ctx, 'Alpha · ') ||
+      evalCprBreakout(ctx, 'Alpha · ') ||
+      evalTtmSqueeze(ctx, 'Alpha · ') ||
+      evalSuperTrendHtf(ctx, 'Alpha · ') ||
+      evalVwapReclaim(ctx, 'Alpha · ') ||
+      evalMacdTight(ctx, 'Alpha · ') ||
+      evalBbRangeReversion(ctx, 'Alpha · ')
+    );
+  },
+
+  trend_sniper(ctx) {
+    return (
+      evalPdhPdlTrap(ctx, 'Sniper · ') ||
+      evalSwing3dTrap(ctx, 'Sniper · ') ||
+      evalOrbTrap(ctx, 'Sniper · ') ||
+      evalCprBreakout(ctx, 'Sniper · ') ||
+      evalTtmSqueeze(ctx, 'Sniper · ') ||
+      evalSuperTrendHtf(ctx, 'Sniper · ') ||
+      evalVwapReclaim(ctx, 'Sniper · ') ||
+      evalMacdTight(ctx, 'Sniper · ') ||
+      evalBbRangeReversion(ctx, 'Sniper · ')
+    );
   },
 
   gap_fill_reversion(ctx) {
-    const { b, sameDay, vw, atr, pdc, dOp } = ctx;
-    if (!sameDay || b.istTime < '09:30' || b.istTime > '10:15' || pdc == null || pdc <= 0 || dOp == null || dOp <= 0) return null;
-    const gapPct = ((dOp - pdc) / pdc) * 100;
-    if (gapPct >= 0.35 && gapPct <= 3.5 && b.c > pdc + 0.25 * atr && (b.c < b.o || (vw != null && b.c < vw))) {
-      return {
-        want: 'SELL',
-        reason: `Gap-Up +${gapPct.toFixed(2)}% rejected above PDC ₹${round2(pdc)} (VWAP ₹${round2(vw) ?? '—'})`,
-        customSl: b.c + Math.max(5.0 * atr, b.c * 0.010),
-        customTgt: b.c - Math.max(Math.abs(b.c - pdc) * 1.4, 7.5 * atr, b.c * 0.015),
-      };
-    }
-    if (gapPct <= -0.35 && gapPct >= -3.5 && b.c < pdc - 0.25 * atr && (b.c > b.o || (vw != null && b.c > vw))) {
-      return {
-        want: 'BUY',
-        reason: `Gap-Down ${gapPct.toFixed(2)}% reclaimed below PDC ₹${round2(pdc)} (VWAP ₹${round2(vw) ?? '—'})`,
-        customSl: b.c - Math.max(5.0 * atr, b.c * 0.010),
-        customTgt: b.c + Math.max(Math.abs(pdc - b.c) * 1.4, 7.5 * atr, b.c * 0.015),
-      };
-    }
-    return null;
+    return evalGapFill(ctx, '');
   },
 
-  opening_drive_30m(ctx) {
-    const { b, sameDay, vw, e9, e21, rsi, dOp, oHi, oLo, stD } = ctx;
-    if (!sameDay || b.istTime < '09:45' || b.istTime > '10:30' || dOp == null || dOp <= 0 || vw == null || oHi == null || oLo == null) return null;
-    const drivePct = ((b.c - dOp) / dOp) * 100;
-    if (drivePct >= 0.45 && drivePct <= 2.2 && b.c > oHi && b.c > vw && stD === 1 && (e9 == null || e21 == null || e9 > e21) && isBullCandle(b) && (rsi == null || (rsi >= 54 && rsi <= 74))) {
-      return { want: 'BUY', reason: `30m Bullish Opening Drive +${drivePct.toFixed(2)}% > ORB ₹${round2(oHi)}, VWAP & SuperTrend` };
-    }
-    if (drivePct <= -0.45 && drivePct >= -2.2 && b.c < oLo && b.c < vw && stD === -1 && (e9 == null || e21 == null || e9 < e21) && isBearCandle(b) && (rsi == null || (rsi <= 46 && rsi >= 26))) {
-      return { want: 'SELL', reason: `30m Bearish Opening Drive ${drivePct.toFixed(2)}% < ORB ₹${round2(oLo)}, VWAP & SuperTrend` };
-    }
-    return null;
-  },
-
-  vwap_ema(ctx) {
-    const { b, vw, pVw3, e9, pE9, e21, pE21, e50, rsi, adx, pdi, mdi, atr } = ctx;
-    if ((b.istTime >= '11:15' && b.istTime < '12:45') || vw == null || e9 == null || pE9 == null || e21 == null || pE21 == null) return null;
-    const trendOk = (adx == null || adx >= 18) && Math.abs(b.c - vw) / atr <= 3.4;
-    const emaCrossUp = pE9 <= pE21 && e9 > e21;
-    const emaCrossDn = pE9 >= pE21 && e9 < e21;
-    const rsiOkBuy = rsi == null || (rsi >= 51 && rsi <= 72);
-    const rsiOkSell = rsi == null || (rsi <= 49 && rsi >= 28);
-    const macroUp = e50 == null || b.c > e50;
-    const macroDn = e50 == null || b.c < e50;
-    const diBuy = pdi == null || mdi == null || pdi > mdi;
-    const diSell = pdi == null || mdi == null || mdi > pdi;
-    if (trendOk && emaCrossUp && b.c > vw && (pVw3 == null || vw >= pVw3 * 0.9998) && macroUp && diBuy && isBullCandle(b) && rsiOkBuy) {
-      return { want: 'BUY', reason: `EMA9 > EMA21 above sloping VWAP ₹${round2(vw)} & EMA50 (+DI > -DI, ADX ${round2(adx) ?? '—'}, RSI ${round2(rsi) ?? '—'})` };
-    }
-    if (trendOk && emaCrossDn && b.c < vw && (pVw3 == null || vw <= pVw3 * 1.0002) && macroDn && diSell && isBearCandle(b) && rsiOkSell) {
-      return { want: 'SELL', reason: `EMA9 < EMA21 below sloping VWAP ₹${round2(vw)} & EMA50 (-DI > +DI, ADX ${round2(adx) ?? '—'}, RSI ${round2(rsi) ?? '—'})` };
-    }
-    return null;
+  ttm_squeeze_break(ctx) {
+    return evalTtmSqueeze(ctx, '');
   },
 
   supertrend_rsi(ctx) {
-    const { b, vw, rsi, atr, stD, pStD, stVal } = ctx;
-    if ((b.istTime >= '11:00' && b.istTime < '12:15') || stD === 0 || pStD === 0 || stD === pStD || stVal == null) return null;
-    if (stD === 1 && b.c > b.o && (vw == null || b.c >= vw - 0.3 * atr) && (rsi == null || (rsi >= 48 && rsi <= 74))) {
-      const slDist = Math.max(Math.abs(b.c - stVal) + 0.5 * atr, 4.8 * atr, b.c * 0.0085);
-      return {
-        want: 'BUY',
-        reason: `SuperTrend(10,3.5) flipped Bullish > ₹${round2(stVal)} near/above VWAP (RSI ${round2(rsi) ?? '—'})`,
-        customSl: b.c - slDist,
-        customTgt: b.c + Math.max(1.8 * slDist, b.c * 0.015),
-      };
-    }
-    if (stD === -1 && b.c < b.o && (vw == null || b.c <= vw + 0.3 * atr) && (rsi == null || (rsi <= 52 && rsi >= 26))) {
-      const slDist = Math.max(Math.abs(stVal - b.c) + 0.5 * atr, 4.8 * atr, b.c * 0.0085);
-      return {
-        want: 'SELL',
-        reason: `SuperTrend(10,3.5) flipped Bearish < ₹${round2(stVal)} near/below VWAP (RSI ${round2(rsi) ?? '—'})`,
-        customSl: b.c + slDist,
-        customTgt: b.c - Math.max(1.8 * slDist, b.c * 0.015),
-      };
-    }
-    return null;
+    return evalSuperTrendHtf(ctx, '');
+  },
+
+  vwap_ema(ctx) {
+    return evalVwapReclaim(ctx, '');
+  },
+
+  opening_drive_30m(ctx) {
+    return evalCprBreakout(ctx, '');
   },
 
   orb_15m(ctx) {
-    const { b, p, sameDay, barNo, vw, e9, e21, rsi, adx, atr, volRatio, oHi, oLo } = ctx;
-    if (!sameDay || barNo < 3 || b.istTime >= '11:00' || oHi == null || oLo == null || vw == null || e9 == null || e21 == null) return null;
-    const orbRng = oHi - oLo;
-    const validRange = orbRng >= 0.4 * atr && orbRng <= 6.0 * atr;
-    const trendOk = validRange && (adx == null || adx >= 17) && volRatio >= 1.05;
-    const buf = 0.10 * atr;
-    if (trendOk && b.c > oHi + buf && p.c <= oHi + buf && b.c > vw && e9 > e21 && isBullCandle(b) && (rsi == null || (rsi >= 52 && rsi <= 74))) {
-      const slDist = Math.max(orbRng * 0.85, 4.8 * atr, b.c * 0.0085);
-      return {
-        want: 'BUY',
-        reason: `Morning 15m ORB High breakout > ₹${round2(oHi)} above VWAP & EMA9/21 (${volRatio.toFixed(1)}x vol, ADX ${round2(adx) ?? '—'})`,
-        customSl: b.c - slDist,
-        customTgt: b.c + Math.max(1.8 * slDist, b.c * 0.015),
-      };
-    }
-    if (trendOk && b.c < oLo - buf && p.c >= oLo - buf && b.c < vw && e9 < e21 && isBearCandle(b) && (rsi == null || (rsi <= 48 && rsi >= 26))) {
-      const slDist = Math.max(orbRng * 0.85, 4.8 * atr, b.c * 0.0085);
-      return {
-        want: 'SELL',
-        reason: `Morning 15m ORB Low breakdown < ₹${round2(oLo)} below VWAP & EMA9/21 (${volRatio.toFixed(1)}x vol, ADX ${round2(adx) ?? '—'})`,
-        customSl: b.c + slDist,
-        customTgt: b.c - Math.max(1.8 * slDist, b.c * 0.015),
-      };
-    }
-    return null;
-  },
-
-  bb_rsi_reversion(ctx) {
-    const { b, p, sameDay, barNo, rsi, pRsi, adx, atr, ind, i } = ctx;
-    const up = ind.bbUp[i];
-    const mid = ind.bbMid[i];
-    const lo = ind.bbLo[i];
-    const pUp = ind.bbUp[i - 1];
-    const pLo = ind.bbLo[i - 1];
-    if (!sameDay || barNo < 4 || up == null || mid == null || lo == null || rsi == null || pRsi == null) return null;
-    const bwPct = mid > 0 ? ((up - lo) / mid) * 100 : 0;
-    const regimeOk = bwPct >= 0.34 && (adx == null || adx <= 38);
-    const recentLo = b.l <= lo + 0.5 * atr || (pLo != null && p.l <= pLo + 0.5 * atr);
-    const recentUp = b.h >= up - 0.5 * atr || (pUp != null && p.h >= pUp - 0.5 * atr);
-    if (regimeOk && pRsi < 30 && rsi >= 30 && recentLo && isBullCandle(b)) {
-      return {
-        want: 'BUY',
-        reason: `RSI(14) recovered >30 (${round2(pRsi)}→${round2(rsi)}) off Lower BB ₹${round2(lo)} (ADX ${round2(adx) ?? '—'})`,
-        customSl: b.c - Math.max(4.8 * atr, b.c * 0.009),
-        customTgt: Math.max(mid, b.c + Math.max(5.5 * atr, b.c * 0.011)),
-      };
-    }
-    if (regimeOk && pRsi > 70 && rsi <= 70 && recentUp && isBearCandle(b)) {
-      return {
-        want: 'SELL',
-        reason: `RSI(14) rejected <70 (${round2(pRsi)}→${round2(rsi)}) off Upper BB ₹${round2(up)} (ADX ${round2(adx) ?? '—'})`,
-        customSl: b.c + Math.max(4.8 * atr, b.c * 0.009),
-        customTgt: Math.min(mid, b.c - Math.max(5.5 * atr, b.c * 0.011)),
-      };
-    }
-    return null;
+    return evalOrbTrap(ctx, '');
   },
 
   ema_macd_cross(ctx) {
-    const { b, sameDay, vw, pVw3, e9, pE9, e21, pE21, e50, rsi, adx, pdi, mdi, atr, ind, i } = ctx;
-    const mh = ind.macdHist[i];
-    const pMh = ind.macdHist[i - 1];
-    const ml = ind.macd[i];
-    const pMl = ind.macd[i - 1];
-    if (!sameDay || (b.istTime >= '11:15' && b.istTime < '12:45') || e9 == null || pE9 == null || e21 == null || pE21 == null || vw == null || ml == null || pMl == null || mh == null || pMh == null) {
-      return null;
-    }
-    const trendOk = (adx == null || adx >= 18) && Math.abs(b.c - vw) / atr <= 3.4;
-    const trigUp = (pMl <= 0 && ml > 0 && mh > 0) || (pE9 <= pE21 && e9 > e21 && mh > 0 && mh > pMh);
-    const trigDn = (pMl >= 0 && ml < 0 && mh < 0) || (pE9 >= pE21 && e9 < e21 && mh < 0 && mh < pMh);
-    const diBuy = pdi == null || mdi == null || pdi > mdi;
-    const diSell = pdi == null || mdi == null || mdi > pdi;
-    if (trendOk && trigUp && e9 > e21 && (e50 == null || b.c > e50) && b.c > vw && (pVw3 == null || vw >= pVw3 * 0.9998) && diBuy && isBullCandle(b) && (rsi == null || (rsi >= 51 && rsi <= 72))) {
-      return {
-        want: 'BUY',
-        reason: pMl <= 0 && ml > 0
-          ? `MACD crossed > 0 above VWAP & EMA(9/21/50) (+DI > -DI, ADX ${round2(adx) ?? '—'})`
-          : `EMA9 > EMA21 with expanding MACD Hist (+${mh.toFixed(2)}) > VWAP & EMA50 (ADX ${round2(adx) ?? '—'})`,
-      };
-    }
-    if (trendOk && trigDn && e9 < e21 && (e50 == null || b.c < e50) && b.c < vw && (pVw3 == null || vw <= pVw3 * 1.0002) && diSell && isBearCandle(b) && (rsi == null || (rsi <= 49 && rsi >= 28))) {
-      return {
-        want: 'SELL',
-        reason: pMl >= 0 && ml < 0
-          ? `MACD crossed < 0 below VWAP & EMA(9/21/50) (-DI > +DI, ADX ${round2(adx) ?? '—'})`
-          : `EMA9 < EMA21 with expanding MACD Hist (${mh.toFixed(2)}) < VWAP & EMA50 (ADX ${round2(adx) ?? '—'})`,
-      };
-    }
-    return null;
+    return evalMacdTight(ctx, '');
+  },
+
+  bb_rsi_reversion(ctx) {
+    return evalBbRangeReversion(ctx, '');
   },
 };
 
 /**
- * Evaluate one of the 8 intraday strategies across the pruned 5-min candle series.
+ * Evaluate one of the 10 intraday v5 strategies across the retained multi-day 5-min candle series.
  *
  * Strictly causal execution contract (zero look-ahead bias):
- * - Entries occur on bar `i` close within the strategy's active IST window.
+ * - Entries occur on bar `i` close within the strategy's active IST window using strictly causal
+ *   multi-day indicators (EMA200, Daily EMA5, CPR, PDH/PDL/PDC, Time-of-Day Slot RVOL, VWAP ±σ)
+ *   and optional cross-sectional Nifty 50 breadth (`marketBreadthByTs`).
  * - On bars `k > entryIdx` within the same session, active positions are evaluated for:
  *   1) Hard Stop-Loss / Armed Trailing Stop (ALWAYS checked BEFORE target if both hit in the same bar;
  *      gaps through stop fill conservatively at min(open, stop) for BUY / max(open, stop) for SELL).
  *   2) Limit Take-Profit Target (fills at exact target limit price, never claiming free gap bonus).
- *   3) 15:15 IST MIS Intraday Square-Off (`CLOSED`).
+ *   3) 15:20 IST Auto-Settlement (10 mins before 15:30 NSE close) at current price irrespective of profit or loss (`CLOSED`).
  *   4) Causal Trailing Stop update AFTER current bar exit checks (applies from bar `k + 1` onward).
- * - Opposite-side reversals (for strategies with `allowReversal: true`) respect >= 40m cooldown.
  */
-export function evaluateIntradayStrategy(rawCandles, strategyId = DEFAULT_INTRADAY_STRATEGY_ID, precomputedIndicators = null) {
+export function evaluateIntradayStrategy(
+  rawCandles,
+  strategyId = DEFAULT_INTRADAY_STRATEGY_ID,
+  precomputedIndicators = null,
+  marketBreadthByTs = null,
+  opts = null
+) {
   const strategy = resolveIntradayStrategy(strategyId);
   const rp = RISK_PROFILES[strategy.id] || RISK_PROFILES.vwap_ema;
   const { candles, days } = precomputedIndicators && Array.isArray(rawCandles)
@@ -467,31 +511,31 @@ export function evaluateIntradayStrategy(rawCandles, strategyId = DEFAULT_INTRAD
     : pruneCandlesToMaxDays(rawCandles, INTRADAY_MAX_DAYS);
 
   const ind = precomputedIndicators || computeIntradayIndicators(candles);
+  const hasSlotRvolHist = days.length >= 4;
+  const dayIndexByDate = new Map(days.map((d, idx) => [d, idx]));
   const signals = [];
   const trades = [];
 
   const evalRule = STRATEGY_EVALUATORS[strategy.id];
 
   let curDay = '';
-  let pos = null; // null | { sigObj, side, price, stopLoss, target, trailSl, trailActive, peak, entryAtr, idx, ts, istDate, istTime }
+  let pos = null;
   let daySignalCount = 0;
 
-  const closeOpenPos = (exitPrice, exitBar, exitIdx, statusCode) => {
+  const closeOpenPos = (exitPrice, exitBar, exitIdx, statusCode, closeTag = '', exitTimeOverride = '') => {
     if (!pos) return;
     const exPx = round2(exitPrice);
-    const rawPct = pos.price > 0
-      ? (pos.side === 'BUY'
-          ? ((exPx - pos.price) / pos.price) * 100
-          : ((pos.price - exPx) / pos.price) * 100)
-      : 0;
-    const pnlPct = Number(rawPct.toFixed(2)) || 0;
+    const pnlPct = calcIntradayPnlPct(pos.side, pos.price, exPx);
+    const exitTimeIst = exitTimeOverride || exitBar.istTime;
+    const exitReason = formatIntradayExitReason(statusCode, exPx, exitTimeIst, pnlPct, closeTag);
     pos.sigObj.status = statusCode;
     pos.sigObj.exitPrice = exPx;
     pos.sigObj.exitIdx = exitIdx;
     pos.sigObj.exitTs = exitBar.ts;
-    pos.sigObj.exitTimeIst = exitBar.istTime;
+    pos.sigObj.exitTimeIst = exitTimeIst;
     pos.sigObj.pnlPct = pnlPct;
     pos.sigObj.trailActivated = pos.trailActive;
+    pos.sigObj.exitReason = exitReason;
 
     trades.push({
       side: pos.side,
@@ -500,8 +544,9 @@ export function evaluateIntradayStrategy(rawCandles, strategyId = DEFAULT_INTRAD
       entryPrice: pos.price,
       exitPrice: exPx,
       entryTime: `${pos.istDate} ${pos.istTime}`,
-      exitTime: `${exitBar.istDate} ${exitBar.istTime}`,
+      exitTime: `${exitBar.istDate} ${exitTimeIst}`,
       exitType: statusCode,
+      exitReason,
       pnlPct,
     });
     pos = null;
@@ -522,101 +567,149 @@ export function evaluateIntradayStrategy(rawCandles, strategyId = DEFAULT_INTRAD
 
     // 1. Strictly causal bar-by-bar risk & exit execution on active position
     if (pos) {
+      const posRp = pos.riskProfile || rp;
       const isBuy = pos.side === 'BUY';
       const activeSl = pos.trailSl != null
         ? (isBuy ? Math.max(pos.stopLoss, pos.trailSl) : Math.min(pos.stopLoss, pos.trailSl))
         : pos.stopLoss;
 
-      // Conservative ordering: Stop-Loss / Trailing Stop ALWAYS checked BEFORE Take-Profit if both fall in bar [l, h]
-      const slHit = isBuy ? b.l <= activeSl : b.h >= activeSl;
-      const tgtHit = isBuy ? b.h >= pos.target : b.l <= pos.target;
+      // Auto-settle any still-open trade at 15:20 IST (10 mins before 15:30 NSE close) at the 15:20 open price
+      // BEFORE evaluating post-15:20 intra-bar high/low so live 15:20 clock auto-settlement and bar replay always agree.
+      if (b.istTime >= MIS_SQUARE_OFF_HHMM) {
+        closeOpenPos(b.o, b, i, 'CLOSED', 'AUTO_SETTLE_1520');
+      } else {
+        // Conservative ordering: Stop-Loss / Trailing Stop ALWAYS checked BEFORE Take-Profit if both fall in bar [l, h]
+        const slHit = isBuy ? b.l <= activeSl : b.h >= activeSl;
+        const tgtHit = isBuy ? b.h >= pos.target : b.l <= pos.target;
 
-      if (slHit) {
-        // Conservative gap-slippage fill on stops
-        const fill = isBuy ? Math.min(b.o, activeSl) : Math.max(b.o, activeSl);
-        closeOpenPos(fill, b, i, pos.trailActive ? 'TRAIL' : 'STOP');
-      } else if (tgtHit) {
-        // Honest limit-order fill at exact target (no free favorable gap bonus)
-        closeOpenPos(pos.target, b, i, 'TARGET');
-      } else if (b.istTime >= MIS_SQUARE_OFF_HHMM) {
-        closeOpenPos(b.c, b, i, 'CLOSED');
-      } else if (rp.trailActAtr != null) {
-        // Strictly causal: update peak & trailing stop AFTER bar i exit checks so it applies from bar i+1 onward
-        const rawBarAtr = ind.atr14[i] ?? ind.atr10[i];
-        const barAtr = rawBarAtr != null && rawBarAtr > 0 ? rawBarAtr : Math.max(b.c * 0.004, 0.05);
-        const actDist = Math.max(rp.trailActAtr * pos.entryAtr, pos.price * 0.0065);
-        const trailDist = Math.max(rp.trailDistAtr * barAtr, pos.price * 0.004);
-        if (isBuy) {
-          if (b.h > pos.peak) pos.peak = b.h;
-          if (pos.peak - pos.price >= actDist) {
-            const rawCand = Math.max(pos.price * 1.001, pos.peak - trailDist);
-            // Cap armed trailing stop against bar close so wick spikes never arm a stop above market
-            const cand = Math.min(rawCand, b.c);
-            if (cand >= pos.price * 1.001) {
-              pos.trailActive = true;
-              pos.trailSl = pos.trailSl == null ? cand : Math.max(pos.trailSl, cand);
+        if (slHit) {
+          const fill = isBuy ? Math.min(b.o, activeSl) : Math.max(b.o, activeSl);
+          closeOpenPos(fill, b, i, pos.trailActive ? 'TRAIL' : 'STOP');
+        } else if (tgtHit) {
+          closeOpenPos(pos.target, b, i, 'TARGET');
+        } else {
+          if (isBuy) {
+            if (b.h > pos.peak) pos.peak = b.h;
+          } else if (b.l < pos.peak) {
+            pos.peak = b.l;
+          }
+          // Causal breakeven-plus-charges lock (armed on bar k close -> active strictly from bar k + 1)
+          if (posRp.beActPct != null) {
+            const beAct = Math.max((posRp.beActAtr || 0) * pos.entryAtr, pos.price * (posRp.beActPct / 100));
+            const fav = isBuy ? (pos.peak - pos.price) : (pos.price - pos.peak);
+            if (fav >= beAct) {
+              if (isBuy) {
+                const cand = Math.min(pos.price * 1.001, b.c);
+                if (cand >= pos.price * 1.0005) {
+                  pos.trailActive = true;
+                  pos.trailSl = pos.trailSl == null ? cand : Math.max(pos.trailSl, cand);
+                }
+              } else {
+                const cand = Math.max(pos.price * 0.999, b.c);
+                if (cand <= pos.price * 0.9995) {
+                  pos.trailActive = true;
+                  pos.trailSl = pos.trailSl == null ? cand : Math.min(pos.trailSl, cand);
+                }
+              }
             }
           }
-        } else {
-          if (b.l < pos.peak) pos.peak = b.l;
-          if (pos.price - pos.peak >= actDist) {
-            const rawCand = Math.min(pos.price * 0.999, pos.peak + trailDist);
-            const cand = Math.max(rawCand, b.c);
-            if (cand <= pos.price * 0.999) {
-              pos.trailActive = true;
-              pos.trailSl = pos.trailSl == null ? cand : Math.min(pos.trailSl, cand);
+          // Causal ATR trailing stop (armed on bar k close -> active strictly from bar k + 1)
+          if (posRp.trailActAtr != null) {
+            const rawBarAtr = ind.atr14[i] ?? ind.atr10[i];
+            const barAtr = rawBarAtr != null && rawBarAtr > 0 ? rawBarAtr : Math.max(b.c * 0.004, 0.05);
+            const actDist = Math.max(posRp.trailActAtr * pos.entryAtr, pos.price * ((posRp.trailActMinPct ?? 0.55) / 100));
+            const trailDist = Math.max(posRp.trailDistAtr * barAtr, pos.price * ((posRp.trailDistMinPct ?? 0.35) / 100));
+            if (isBuy) {
+              if (pos.peak - pos.price >= actDist) {
+                const rawCand = Math.max(pos.price * 1.001, pos.peak - trailDist);
+                const cand = Math.min(rawCand, b.c);
+                if (cand >= pos.price * 1.001) {
+                  pos.trailActive = true;
+                  pos.trailSl = pos.trailSl == null ? cand : Math.max(pos.trailSl, cand);
+                }
+              }
+            } else if (pos.price - pos.peak >= actDist) {
+              const rawCand = Math.min(pos.price * 0.999, pos.peak + trailDist);
+              const cand = Math.max(rawCand, b.c);
+              if (cand <= pos.price * 0.999) {
+                pos.trailActive = true;
+                pos.trailSl = pos.trailSl == null ? cand : Math.min(pos.trailSl, cand);
+              }
             }
           }
         }
       }
     }
 
-    // Avoid opening-bell volatility noise (< 09:30 IST), late-session square-off chop (>= 14:45 IST),
+    // Avoid opening-bell 09:15 auction noise (< 09:20 IST), late-session square-off chop (>= 14:45 IST),
     // and over-trading beyond strategy's per-session signal cap.
-    if (b.istTime < '09:30' || b.istTime >= '14:45') continue;
+    if (b.istTime < '09:20' || b.istTime >= '14:45') continue;
     if (daySignalCount >= rp.maxPerDay) continue;
 
     const vw = ind.vwap[i];
-    const pVw3 = i >= 3 && candles[i - 3].istDate === b.istDate ? ind.vwap[i - 3] : (sameDay ? ind.vwap[i - 1] : null);
+    const pVw = sameDay ? ind.vwap[i - 1] : null;
+    const vwapSd = ind.vwapStd ? ind.vwapStd[i] : null;
     const e9 = ind.ema9[i];
-    const pE9 = ind.ema9[i - 1];
     const e21 = ind.ema21[i];
-    const pE21 = ind.ema21[i - 1];
     const e50 = ind.ema50[i];
+    const e200 = ind.ema200 ? ind.ema200[i] : null;
+    const de5 = ind.dailyEma5 ? ind.dailyEma5[i] : null;
+    const cprTc = ind.cprTc ? ind.cprTc[i] : null;
+    const cprBc = ind.cprBc ? ind.cprBc[i] : null;
+    const cprW = ind.cprWidthPct ? ind.cprWidthPct[i] : null;
     const rsi = ind.rsi14[i];
     const pRsi = ind.rsi14[i - 1];
     const adx = ind.adx14 ? ind.adx14[i] : null;
-    const pdi = ind.plusDi14 ? ind.plusDi14[i] : null;
-    const mdi = ind.minusDi14 ? ind.minusDi14[i] : null;
     const rawAtr = ind.atr14[i] ?? ind.atr10[i];
     const atr = rawAtr != null && rawAtr > 0 ? rawAtr : Math.max(b.c * 0.004, 0.05);
+    const atrPct = b.c > 0 ? (atr / b.c) * 100 : 0;
     const volAvg = optNum(ind.volSma20[i]) ?? 0;
     const volRatio = volAvg > 0 ? b.v / volAvg : 1;
+    const slotRvol = ind.slotRvol ? (optNum(ind.slotRvol[i]) ?? 1) : 1;
+    const sessionDayIdx = dayIndexByDate.get(b.istDate) ?? 0;
+    const effRvol = sessionDayIdx >= 3 ? slotRvol : volRatio;
     const barNo = ind.sessionBarIdx[i];
+    const pdh = ind.prevDayHigh ? ind.prevDayHigh[i] : null;
+    const pdl = ind.prevDayLow ? ind.prevDayLow[i] : null;
     const pdc = ind.prevDayClose ? ind.prevDayClose[i] : null;
+    const hi3d = ind.prev3dHigh ? ind.prev3dHigh[i] : null;
+    const lo3d = ind.prev3dLow ? ind.prev3dLow[i] : null;
     const dOp = ind.dayOpen ? ind.dayOpen[i] : null;
     const oHi = ind.orbHigh[i];
     const oLo = ind.orbLow[i];
     const stD = ind.stDir[i];
     const pStD = ind.stDir[i - 1];
     const stVal = ind.stLine[i];
+    const adrUsed = ind.adrUsed && Number.isFinite(ind.adrUsed[i]) ? ind.adrUsed[i] : 0.5;
+    const bar15Trend = ind.bar15Trend ? (ind.bar15Trend[i] || 0) : 0;
+    const bbSqueeze = ind.bbSqueeze ? Boolean(ind.bbSqueeze[i]) : false;
+    const pBbSqueeze = sameDay && ind.bbSqueeze ? Boolean(ind.bbSqueeze[i - 1]) : false;
+    const brRec = marketBreadthByTs && typeof marketBreadthByTs.get === 'function' ? marketBreadthByTs.get(b.ts) : null;
+    const abVwapPct = brRec && Number.isFinite(brRec.aboveVwapPct) ? brRec.aboveVwapPct : 50;
+    const niftyGapPct = brRec && Number.isFinite(brRec.niftyGapPct) ? brRec.niftyGapPct : 0;
+    const nifty15mMomPct = brRec && Number.isFinite(brRec.nifty15mMomPct) ? brRec.nifty15mMomPct : 0;
 
     const evalHit = evalRule
-      ? evalRule({ b, p, sameDay, barNo, vw, pVw3, e9, pE9, e21, pE21, e50, rsi, pRsi, adx, pdi, mdi, atr, volRatio, pdc, dOp, oHi, oLo, stD, pStD, stVal, ind, i })
+      ? evalRule({
+          b, p, sameDay, barNo, vw, pVw, vwapSd, e9, e21, e50, e200, de5,
+          cprTc, cprBc, cprW, rsi, pRsi, adx, atr, atrPct, volRatio, slotRvol, effRvol, hasSlotRvolHist,
+          pdh, pdl, pdc, hi3d, lo3d, dOp, oHi, oLo, stD, pStD, stVal, adrUsed, bar15Trend, bbSqueeze, pBbSqueeze,
+          abVwapPct, niftyGapPct, nifty15mMomPct, ind, i,
+        })
       : null;
     const want = evalHit?.want || null;
     const reason = evalHit?.reason || '';
     const customSl = evalHit?.customSl ?? null;
     const customTgt = evalHit?.customTgt ?? null;
+    const activeRp = evalHit?.riskProfile || rp;
 
-    // Emit signal only on fresh entry or allowed opposite-side reversal (after minimum 40m cooldown)
     if (want && pos?.side !== want) {
       const isReversal = Boolean(pos && pos.side !== want);
-      if (isReversal && (!rp.allowReversal || (i - pos.idx) < MIN_REVERSAL_COOLDOWN_BARS)) continue;
+      if (isReversal && (!activeRp.allowReversal || (i - pos.idx) < MIN_REVERSAL_COOLDOWN_BARS)) continue;
       if (isReversal) {
         closeOpenPos(b.c, b, i, 'REVERSED');
       }
-      const { stopLoss, target } = buildLevels(want, b.c, atr, customSl, customTgt, rp);
+      const { stopLoss, target } = buildLevels(want, b.c, atr, customSl, customTgt, activeRp);
       const sigObj = {
         idx: i,
         ts: b.ts,
@@ -652,6 +745,7 @@ export function evaluateIntradayStrategy(rawCandles, strategyId = DEFAULT_INTRAD
         trailActive: false,
         peak: b.c,
         entryAtr: atr,
+        riskProfile: activeRp,
         idx: i,
         ts: b.ts,
         istDate: b.istDate,
@@ -660,24 +754,36 @@ export function evaluateIntradayStrategy(rawCandles, strategyId = DEFAULT_INTRAD
     }
   }
 
-  // Mark-to-market any final active position against the latest candle (only OPEN if latest bar < 15:15 IST)
+  // Auto-settle any still-open trade when wall-clock IST has reached 15:20 (10 mins before 15:30 close)
+  // or moved past the candle's trading date; otherwise mark-to-market the active OPEN leg cleanly.
+  const nowDate = opts?.nowDate instanceof Date && !Number.isNaN(opts.nowDate.getTime()) ? opts.nowDate : null;
   const lastIdx = candles.length - 1;
   const lastBar = lastIdx >= 0 ? candles[lastIdx] : null;
   let openMtmPct = null;
   if (pos && lastBar) {
-    const rawPct = pos.price > 0
-      ? (pos.side === 'BUY'
-          ? ((lastBar.c - pos.price) / pos.price) * 100
-          : ((pos.price - lastBar.c) / pos.price) * 100)
-      : 0;
-    openMtmPct = Number(rawPct.toFixed(2)) || 0;
-    pos.sigObj.status = 'OPEN';
-    pos.sigObj.exitPrice = round2(lastBar.c);
-    pos.sigObj.exitIdx = lastIdx;
-    pos.sigObj.exitTs = lastBar.ts;
-    pos.sigObj.exitTimeIst = lastBar.istTime;
-    pos.sigObj.pnlPct = openMtmPct;
-    pos.sigObj.trailActivated = pos.trailActive;
+    const nowParts = nowDate ? getIstDateAndHhmm(nowDate) : null;
+    const shouldClockAutoSettle = Boolean(
+      nowParts &&
+      (lastBar.istDate < nowParts.day || (lastBar.istDate === nowParts.day && nowParts.hhmm >= MIS_SQUARE_OFF_HHMM))
+    );
+    if (shouldClockAutoSettle) {
+      const isSameDayClock = lastBar.istDate === nowParts.day;
+      const settleTime = isSameDayClock
+        ? (nowParts.hhmm > INTRADAY_CLOSE_TICK_HHMM ? MIS_SQUARE_OFF_HHMM : nowParts.hhmm)
+        : lastBar.istTime;
+      const closeTag = isSameDayClock || settleTime >= MIS_SQUARE_OFF_HHMM ? 'AUTO_SETTLE_1520' : '';
+      closeOpenPos(lastBar.c, lastBar, lastIdx, 'CLOSED', closeTag, settleTime);
+    } else {
+      openMtmPct = calcIntradayPnlPct(pos.side, pos.price, lastBar.c);
+      pos.sigObj.status = 'OPEN';
+      pos.sigObj.exitPrice = round2(lastBar.c);
+      pos.sigObj.exitIdx = lastIdx;
+      pos.sigObj.exitTs = lastBar.ts;
+      pos.sigObj.exitTimeIst = lastBar.istTime;
+      pos.sigObj.pnlPct = openMtmPct;
+      pos.sigObj.trailActivated = pos.trailActive;
+      pos.sigObj.exitReason = `Open · Auto-settles at ${MIS_SQUARE_OFF_HHMM} IST (10m pre-close) if Target/SL not hit`;
+    }
   }
 
   const allEvalTrades = [
@@ -710,9 +816,14 @@ export function evaluateIntradayStrategy(rawCandles, strategyId = DEFAULT_INTRAD
   const targetHits = allEvalTrades.filter((t) => t.exitType === 'TARGET').length;
   const trailHits = allEvalTrades.filter((t) => t.exitType === 'TRAIL').length;
   const stopHits = allEvalTrades.filter((t) => t.exitType === 'STOP').length;
+  const autoSettledHits = allEvalTrades.filter((t) => t.exitType === 'CLOSED').length;
 
   const latestDay = days.length ? days[days.length - 1] : '';
-  const todaySignals = latestDay ? signals.filter((s) => s.istDate === latestDay) : [];
+  // Respect the 08:30 IST morning reset boundary whenever wall-clock nowDate is supplied so prior-day
+  // signals never bleed into Today's scanner menu, BUY/SELL bias counts, or Today filter before NSE open.
+  const sessionCutoffDay = nowDate ? getPurgeCutoffDate(nowDate).cutoffExclusive : latestDay;
+  const activeSessionDay = latestDay && latestDay >= sessionCutoffDay ? latestDay : '';
+  const todaySignals = activeSessionDay ? signals.filter((s) => s.istDate === activeSessionDay) : [];
   const latestSignal = signals.length ? signals[signals.length - 1] : null;
   const latestTodaySignal = todaySignals.length ? todaySignals[todaySignals.length - 1] : null;
   const sessionBias = pos ? pos.side : (latestTodaySignal ? latestTodaySignal.signal : 'FLAT');
@@ -730,6 +841,13 @@ export function evaluateIntradayStrategy(rawCandles, strategyId = DEFAULT_INTRAD
         vwap: round2(ind.vwap[lastIdx]),
         ema9: round2(ind.ema9[lastIdx]),
         ema21: round2(ind.ema21[lastIdx]),
+        ema200: ind.ema200 ? round2(ind.ema200[lastIdx]) : null,
+        dailyEma5: ind.dailyEma5 ? round2(ind.dailyEma5[lastIdx]) : null,
+        cprTc: ind.cprTc ? round2(ind.cprTc[lastIdx]) : null,
+        cprBc: ind.cprBc ? round2(ind.cprBc[lastIdx]) : null,
+        cprWidthPct: ind.cprWidthPct ? round2(ind.cprWidthPct[lastIdx]) : null,
+        adr5Pct: ind.adr5Pct ? round2(ind.adr5Pct[lastIdx]) : null,
+        slotRvol: ind.slotRvol ? round2(ind.slotRvol[lastIdx]) : null,
         rsi14: round2(ind.rsi14[lastIdx]),
         adx14: ind.adx14 ? round2(ind.adx14[lastIdx]) : null,
         atr14: round2(ind.atr14[lastIdx] ?? ind.atr10[lastIdx]),
@@ -787,6 +905,7 @@ export function evaluateIntradayStrategy(rawCandles, strategyId = DEFAULT_INTRAD
       targetHits,
       trailHits,
       stopHits,
+      autoSettledHits,
     },
   };
 }
@@ -796,9 +915,18 @@ export function evaluateIntradayStrategy(rawCandles, strategyId = DEFAULT_INTRAD
  * preserving exact causal execution outcomes (TARGET, TRAIL, STOP, REVERSED, CLOSED, OPEN)
  * scoped strictly to `targetIstDate`.
  */
-export function buildTradeBookEntriesForDay(symbol, candles, strategyId, targetIstDate, precomputedIndicators = null, precomputedEval = null) {
+export function buildTradeBookEntriesForDay(
+  symbol,
+  candles,
+  strategyId,
+  targetIstDate,
+  precomputedIndicators = null,
+  precomputedEval = null,
+  marketBreadthByTs = null,
+  opts = null
+) {
   if (!symbol || !targetIstDate || !Array.isArray(candles) || !candles.length) return [];
-  const evalRes = precomputedEval || evaluateIntradayStrategy(candles, strategyId, precomputedIndicators);
+  const evalRes = precomputedEval || evaluateIntradayStrategy(candles, strategyId, precomputedIndicators, marketBreadthByTs, opts);
   const daySigs = evalRes.signals.filter((s) => s.istDate === targetIstDate);
   if (!daySigs.length) return [];
 
@@ -809,7 +937,6 @@ export function buildTradeBookEntriesForDay(symbol, candles, strategyId, targetI
   const strategy = evalRes.strategy;
 
   return daySigs.map((sig) => {
-    // Map engine exitType ('REVERSAL' -> 'REVERSED' for trade book consistency)
     let status = sig.status === 'REVERSAL' ? 'REVERSED' : (sig.status || 'OPEN');
     if (status === 'OPEN' && isHistoricalDay) status = 'CLOSED';
     if (!isValidIntradayTradeStatus(status)) status = 'OPEN';
@@ -819,11 +946,7 @@ export function buildTradeBookEntriesForDay(symbol, candles, strategyId, targetI
       : (lastDayBar && lastDayBar.c > 0 ? lastDayBar.c : sig.price);
     const pnlPct = sig.pnlPct != null
       ? (sig.pnlPct || 0)
-      : (Number((sig.price > 0
-          ? (sig.signal === 'BUY'
-              ? ((refExit - sig.price) / sig.price) * 100
-              : ((sig.price - refExit) / sig.price) * 100)
-          : 0).toFixed(2)) || 0);
+      : calcIntradayPnlPct(sig.signal, sig.price, refExit);
 
     return {
       tradeDate: targetIstDate,

@@ -1,4 +1,5 @@
 import React from 'react';
+import { fmtIsoDayShort } from '../utils/format';
 
 export function ChartFibOverlay({ fibData, minY, maxY, yOf, pad, W, H, innerW, large, fmtAxis }) {
   if (!fibData) return null;
@@ -164,5 +165,53 @@ export function ChartCrosshairOverlay({ hovered, safeHoverIdx, activeType, lineC
         </g>
       )}
     </g>
+  );
+}
+
+export function PriceChartHoverTooltip({ hovered, hoverTipStyle, hoverChgPct, hoverHasOhlc, hoverBarUp, showSma, fpExact }) {
+  if (!hovered || !hoverTipStyle) return null;
+  return (
+    <div className="candle-hover-tooltip candle-hover-tooltip-compact candle-hover-tooltip-docked" style={hoverTipStyle} role="tooltip" aria-live="off">
+      <div className="candle-tip-head">
+        <span className="candle-tip-dt num">{fmtIsoDayShort(hovered[0])}</span>
+        {hoverChgPct != null && (
+          <span className={`candle-tip-chg num ${hoverChgPct >= 0 ? 'pos' : 'neg'}`}>
+            {hoverChgPct >= 0 ? '+' : ''}{hoverChgPct.toFixed(2)}%
+          </span>
+        )}
+      </div>
+      {hoverHasOhlc ? (
+        <div className="candle-tip-grid num">
+          <div className="candle-tip-kv">
+            <span>Open</span>
+            <strong>{fpExact(hovered[5])}</strong>
+          </div>
+          <div className="candle-tip-kv">
+            <span>High</span>
+            <strong className="pos">{fpExact(hovered[6])}</strong>
+          </div>
+          <div className="candle-tip-kv">
+            <span>Low</span>
+            <strong className="neg">{fpExact(hovered[7])}</strong>
+          </div>
+          <div className="candle-tip-kv">
+            <span>Close</span>
+            <strong className={hoverBarUp ? 'pos' : 'neg'}>{fpExact(hovered[1])}</strong>
+          </div>
+        </div>
+      ) : (
+        <div className="candle-tip-grid num">
+          <div className="candle-tip-kv" style={{ gridColumn: '1 / -1' }}>
+            <span>Close</span>
+            <strong className={hoverBarUp ? 'pos' : 'neg'}>{fpExact(hovered[1])}</strong>
+          </div>
+        </div>
+      )}
+      {showSma && Number.isFinite(hovered[2]) && (
+        <div className="candle-tip-foot num">
+          <span>SMA 50 <strong>{fpExact(hovered[2])}</strong></span>
+        </div>
+      )}
+    </div>
   );
 }

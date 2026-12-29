@@ -2,7 +2,7 @@ import * as store from '../../db.mjs';
 import { optNum } from '../../src/utils/safePrimitives.js';
 import { computeMarketSplit, isUsHolding } from '../config.mjs';
 import { checkRateLimit, getClientIp, readBody, sanitizeSym } from '../security.mjs';
-import { handleCrud, isNonEmptyInput, isPlainObject, parseOptionalIsoDate, parseOptionalMarket, sendJson, validateOptionalEnum, validateOptionalNum, validatePublicHttpsUrl } from '../utils/http.mjs';
+import { handleCrud, isNonEmptyInput, isPlainObject, parseOptionalIsoDate, parseOptionalMarket, parseRouteMarketSym, sendJson, validateOptionalEnum, validateOptionalNum, validatePublicHttpsUrl } from '../utils/http.mjs';
 import {
   deliverChannels,
   encryptChannelSecret,
@@ -16,16 +16,6 @@ import { validateWhatsappConfig } from '../utils/whatsappDelivery.mjs';
 
 const VALID_SIP_FREQS = new Set(['monthly', 'weekly', 'quarterly']);
 const VALID_SENTIMENTS = new Set(['bullish', 'neutral', 'bearish']);
-
-function parseHttpsUrl(raw) {
-  if (!raw) return '';
-  try {
-    const u = new URL(String(raw).trim());
-    return u.protocol === 'https:' && !u.username && !u.password ? u.toString() : '';
-  } catch {
-    return '';
-  }
-}
 
 const n2 = (v, d = 2) => {
   const n = optNum(v);
@@ -67,25 +57,17 @@ function buildRedactedSnapshot(sub) {
   };
 }
 
-const isPosNum = (v) => { const n = optNum(v); return n != null && n > 0; };
-const isNonNegNum = (v) => { const n = optNum(v); return n != null && n >= 0; };
-const isStrictIsoDate = (raw) => {
-  const s = String(raw || '').trim();
-  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!m) return false;
-  const [, y, mo, d] = m.map(Number);
-  const dt = new Date(Date.UTC(y, mo - 1, d));
-  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
-};
-
 const CRUD_RESOURCES = [
   {
     path: '/api/wealth/trades', key: 'trades', rateKey: 'wt', rateLimit: 60,
+    etagVersion: store.getDbVersionToken,
     list: store.listClosedTrades, create: store.createClosedTrade, remove: store.deleteClosedTrade,
     parse: (b) => {
-      const sym = sanitizeSym(b?.sym);
+      const symMkt = parseRouteMarketSym(b?.sym, b?.market, { invalidSymError: 'Valid symbol and quantity between 0.000001 and 1e9 required' });
       const q = optNum(b?.qty);
-      if (!sym || q == null || q < 1e-6 || q > 1e9) return { error: 'Valid symbol and quantity between 0.000001 and 1e9 required' };
+      if (symMkt.error || q == null || q < 1e-6 || q > 1e9) {
+        return { error: symMkt.error && symMkt.error.includes('Market') ? symMkt.error : 'Valid symbol and quantity between 0.000001 and 1e9 required' };
+      }
       const bp = optNum(b?.buyPrice);
       const sp = optNum(b?.sellPrice);
       if (bp == null || bp < 0 || bp > 1e8 || sp == null || sp < 0 || sp > 1e8) return { error: 'Valid buy and sell prices between 0 and 1e8 required' };
@@ -101,18 +83,12 @@ const CRUD_RESOURCES = [
       const sellDate = sellDateRes.value;
       const effBuyDate = buyDate || store.getIstDay();
       if (sellDate && sellDate < effBuyDate) return { error: 'Sell date cannot be earlier than buy date' };
-      const mktRes = parseOptionalMarket(b?.market);
-      if (mktRes.error) return { error: mktRes.error };
-      const hasUs = /\.US$/i.test(sym);
-      const hasIn = /\.(?:IN|NS|BO)$/i.test(sym);
-      const market = hasUs ? 'US' : (hasIn ? 'IN' : mktRes.value);
-      const normSym = hasIn ? sym.replace(/\.(?:IN|NS|BO)$/i, '') : sym;
-      if (!normSym) return { error: 'Valid symbol and positive quantity required' };
-      return { data: { ...b, sym: normSym, market } };
+      return { data: { ...b, sym: symMkt.sym, market: symMkt.market } };
     },
   },
   {
     path: '/api/wealth/cashflows', key: 'cashflows', rateKey: 'wc', rateLimit: 60,
+    etagVersion: store.getDbVersionToken,
     list: store.listCashflows, create: store.createCashflow, remove: store.deleteCashflow,
     parse: (b) => {
       const n = optNum(b?.amount);
@@ -121,23 +97,18 @@ const CRUD_RESOURCES = [
           return { error: 'kind must be deposit, withdrawal, or dividend' };
         }
       }
-      const mktRes = parseOptionalMarket(b?.market);
-      if (mktRes.error) return { error: mktRes.error };
+      const symMkt = parseRouteMarketSym(b?.sym, b?.market, { required: false, invalidSymError: 'Invalid stock symbol' });
+      if (symMkt.error) return { error: symMkt.error };
       const flowDateRes = parseOptionalIsoDate(b?.flowDate, 'Flow date');
       if (flowDateRes.error) return { error: flowDateRes.error };
-      const cfSym = isNonEmptyInput(b?.sym) ? sanitizeSym(b.sym) : '';
-      if (isNonEmptyInput(b?.sym) && !cfSym) return { error: 'Invalid stock symbol' };
-      const hasUs = /\.US$/i.test(cfSym);
-      const hasIn = /\.(?:IN|NS|BO)$/i.test(cfSym);
-      const market = hasUs ? 'US' : (hasIn ? 'IN' : mktRes.value);
-      const normCfSym = hasIn ? cfSym.replace(/\.(?:IN|NS|BO)$/i, '') : cfSym;
       return n == null || n === 0 || Math.abs(n) > 1e13
         ? { error: 'Valid non-zero amount (up to 1e13) required' }
-        : { data: { ...b, amount: n, sym: normCfSym, market } };
+        : { data: { ...b, amount: n, sym: symMkt.sym, market: symMkt.market } };
     },
   },
   {
     path: '/api/wealth/goals', key: 'goals', rateKey: 'wg', rateLimit: 40,
+    etagVersion: store.getDbVersionToken,
     list: store.listGoals, create: store.createGoal, remove: store.deleteGoal,
     parse: (b) => {
       const tgt = optNum(b?.targetAmount);
@@ -154,6 +125,7 @@ const CRUD_RESOURCES = [
   },
   {
     path: '/api/wealth/sips', key: 'sips', rateKey: 'ws', rateLimit: 40,
+    etagVersion: store.getDbVersionToken,
     list: store.listSips, create: store.createSip, remove: store.deleteSip,
     parse: (b) => {
       const amt = optNum(b?.amount);
@@ -174,6 +146,7 @@ const CRUD_RESOURCES = [
   },
   {
     path: '/api/wealth/family', key: 'members', rateKey: 'wf', rateLimit: 30,
+    etagVersion: store.getDbVersionToken,
     list: store.listFamilyMembers, create: store.createFamilyMember, remove: store.deleteFamilyMember,
     parse: (b) => {
       if (typeof b?.name !== 'string' || !b.name.trim()) return { error: 'Member name required' };
@@ -186,13 +159,14 @@ const CRUD_RESOURCES = [
   },
   {
     path: '/api/wealth/news', key: 'items', rateKey: 'wn', rateLimit: 40,
+    etagVersion: store.getDbVersionToken,
     list: store.listNews, create: store.createNewsItem, remove: store.deleteNewsItem,
     parse: (b) => {
       const sym = sanitizeSym(b?.sym);
       if (!sym || typeof b?.title !== 'string' || !b.title.trim()) return { error: 'Symbol and headline required' };
       if (b.url != null && typeof b.url !== 'string') return { error: 'News link must be a valid https:// URL' };
       const rawUrl = typeof b.url === 'string' ? b.url.trim() : '';
-      const safeUrl = rawUrl ? parseHttpsUrl(rawUrl) : '';
+      const safeUrl = rawUrl ? store.sanitizeHttpsUrl(rawUrl, 400) : '';
       if (rawUrl && !safeUrl) return { error: 'News link must be a valid https:// URL' };
       if (b.highImpact !== undefined && typeof b.highImpact !== 'boolean') {
         return { error: 'highImpact must be a boolean' };
@@ -206,6 +180,7 @@ const CRUD_RESOURCES = [
   },
   {
     path: '/api/wealth/deals', key: 'deals', rateKey: 'wd', rateLimit: 40,
+    etagVersion: store.getDbVersionToken,
     list: store.listInsiderDeals, create: store.createInsiderDeal, remove: store.deleteInsiderDeal,
     parse: (b) => {
       const sym = sanitizeSym(b?.sym);

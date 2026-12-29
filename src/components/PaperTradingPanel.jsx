@@ -1,16 +1,8 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Briefcase,
-  CalendarClock,
-  CheckCircle2,
-  ClipboardCheck,
-  Plus,
-  Sparkles,
-  Trash2,
-} from 'lucide-react';
+import { Briefcase, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { apiDelete, apiGet, apiPost } from '../utils/api';
 import LoadErrorBanner from './LoadErrorBanner';
-import { fmtInr, fmtInrExact, fmtPct, fmtUsd, isUsHolding, resolveUsdPrice, signalClass } from '../utils/format';
+import { fmtInrExact, fmtPct, fmtUsd, isUsHolding, resolveUsdPrice } from '../utils/format';
 import { getIstToday, safePositiveFx } from '../utils/planningMath';
 import { optNum } from '../utils/safePrimitives';
 import {
@@ -20,7 +12,7 @@ import {
   PaperOrderEntryForm,
   PaperSandboxKpis,
 } from './PaperTradeForms';
-import { CheckpointPills, SidePill, VerdictPill } from './PaperTradePills';
+import PaperPositionsTable from './PaperPositionsTable';
 
 const SignalPickerStrip = lazy(() => import('./PaperSignalAuditViews').then((m) => ({ default: m.SignalPickerStrip })));
 const WeeklyMonthlyFollowUpView = lazy(() => import('./PaperSignalAuditViews').then((m) => ({ default: m.WeeklyMonthlyFollowUpView })));
@@ -35,17 +27,6 @@ const STRATEGIES = [
   ['value', 'Deep Value'],
   ['us_growth', 'US Growth'],
   ['dividend', 'Dividend Income'],
-];
-
-const TRADE_FILTERS = [
-  ['ALL', 'All'],
-  ['OPEN', 'Open'],
-  ['CLOSED', 'Closed'],
-  ['BUY', 'BUY'],
-  ['SELL', 'SELL'],
-  ['RIGHT', 'Right ✓'],
-  ['WRONG', 'Wrong ✗'],
-  ['DUE', 'Due Review'],
 ];
 
 const EMPTY_PF = { name: '', strategy: 'signals', initialCash: '1000000', notes: '' };
@@ -95,7 +76,16 @@ export default function PaperTradingPanel({ holdings = [], fxRate = 86, refreshE
   const [closeForm, setCloseForm] = useState({ exitDate: '', exitPrice: '' });
 
   const qtyInputRef = useRef(null);
+  const focusTimerRef = useRef(null);
+  const autoFilledSymRef = useRef('');
   const mountedRef = useRef(true);
+
+  useEffect(() => () => {
+    if (focusTimerRef.current) {
+      clearTimeout(focusTimerRef.current);
+      focusTimerRef.current = null;
+    }
+  }, []);
 
   const safeFx = safePositiveFx(fxRate, 86);
 
@@ -391,7 +381,11 @@ export default function PaperTradingPanel({ holdings = [], fxRate = 86, refreshE
       target: c.target != null ? String(c.target) : '',
       note: `${c.signal}${c.score != null ? ` (${c.score}/100)` : ''} · ${c.source}`,
     });
-    setTimeout(() => qtyInputRef.current?.focus(), 20);
+    if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
+    focusTimerRef.current = setTimeout(() => {
+      focusTimerRef.current = null;
+      qtyInputRef.current?.focus();
+    }, 20);
   };
 
   const applyResolvedStock = (sym, preferredMarket = null) => {
@@ -406,19 +400,20 @@ export default function PaperTradingPanel({ holdings = [], fxRate = 86, refreshE
         || (holdings || []).find(symMatches));
     if (match) {
       const isUs = isUsHolding(match);
-      const rawLtp = Number(match.ltp);
+      const rawLtp = optNum(match.ltp);
       const px = isUs
         ? resolveUsdPrice(match.ltpUsd, match.ltp, safeFx)
-        : (Number.isFinite(rawLtp) && rawLtp > 0 ? rawLtp : null);
+        : (rawLtp != null && rawLtp > 0 ? rawLtp : null);
       const sig = match.signal && SIGNALS.includes(match.signal) ? match.signal : 'Manual';
       const suggestedSide = sig === 'Sell' || sig === 'Strong Sell' ? 'SELL' : 'BUY';
-      const rawSl = Number(match.tech?.sl ?? match.sl);
-      const rawS1 = Number(match.tech?.s1 ?? match.s1);
-      const rawR1 = Number(match.tech?.r1 ?? match.r1);
-      const toNat = (v) => (Number.isFinite(v) && v > 0 ? Number((isUs ? v / safeFx : v).toFixed(2)) : null);
-      const slNat = toNat(rawSl);
-      const s1Nat = toNat(rawS1);
-      const r1Nat = toNat(rawR1);
+      const toNat = (raw) => {
+        const v = optNum(raw);
+        return v != null && v > 0 ? Number((isUs ? v / safeFx : v).toFixed(2)) : null;
+      };
+      const slNat = toNat(match.tech?.sl ?? match.sl);
+      const s1Nat = toNat(match.tech?.s1 ?? match.s1);
+      const r1Nat = toNat(match.tech?.r1 ?? match.r1);
+      autoFilledSymRef.current = isUs ? clean : rawUp;
       setOrdForm((f) => ({
         ...f,
         sym: isUs ? clean : rawUp,
@@ -444,6 +439,7 @@ export default function PaperTradingPanel({ holdings = [], fxRate = 86, refreshE
         || signalCandidates.find((c) => c.sym === clean));
     if (cand) {
       const candPx = optNum(cand.price);
+      autoFilledSymRef.current = cand.market === 'US' ? clean : rawUp;
       setOrdForm((f) => ({
         ...f,
         sym: cand.market === 'US' ? clean : rawUp,
@@ -466,10 +462,14 @@ export default function PaperTradingPanel({ holdings = [], fxRate = 86, refreshE
     const sym = val.toUpperCase();
     if (!applyResolvedStock(sym, null)) {
       const suffixedUs = /\.US$/i.test(sym.trim());
+      const wasAutoFilled = Boolean(autoFilledSymRef.current && autoFilledSymRef.current !== sym.trim());
+      if (wasAutoFilled) autoFilledSymRef.current = '';
       setOrdForm((f) => ({
         ...f,
         sym,
-        ...(suffixedUs && f.market !== 'US' ? { market: 'US', entryPrice: '', sl: '', target: '' } : {}),
+        ...(suffixedUs && f.market !== 'US'
+          ? { market: 'US', entryPrice: '', sl: '', target: '' }
+          : (wasAutoFilled ? { entryPrice: '', sl: '', target: '' } : {})),
         scoreAtEntry: '',
         fundScoreAtEntry: '',
         techScoreAtEntry: '',
@@ -624,7 +624,15 @@ export default function PaperTradingPanel({ holdings = [], fxRate = 86, refreshE
               {/* Signal Paper Order Entry Form */}
               <PaperOrderEntryForm
                 ordForm={ordForm}
-                setOrdForm={setOrdForm}
+                setOrdForm={(updater) => {
+                  setOrdForm((prev) => {
+                    const next = typeof updater === 'function' ? updater(prev) : updater;
+                    if (next && (next.entryPrice !== prev.entryPrice || next.sl !== prev.sl || next.target !== prev.target)) {
+                      autoFilledSymRef.current = '';
+                    }
+                    return next;
+                  });
+                }}
                 todayIso={todayIso}
                 busy={busy}
                 slTargetHint={slTargetHint}
@@ -634,156 +642,17 @@ export default function PaperTradingPanel({ holdings = [], fxRate = 86, refreshE
                 onSubmit={placeOrder}
               />
 
-              {/* Positions Filter Strip */}
-              {pfTrades.length > 0 && (
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                  {TRADE_FILTERS.map(([k, lbl]) => (
-                    <button
-                      key={k}
-                      type="button"
-                      className={`btn ${tradeFilter === k ? 'btn-primary' : 'btn-ghost'}`}
-                      aria-pressed={tradeFilter === k}
-                      style={{ padding: '3px 9px', fontSize: '0.72rem' }}
-                      onClick={() => setTradeFilter(k)}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {/* Positions Table */}
-              {pfTrades.length === 0 ? (
-                <div className="empty-state">
-                  No paper trades in &ldquo;{activePf.name}&rdquo; yet. Pick a live BUY or SELL signal above (or backdate an entry date) to track automatic 1W / 2W / 1M / 3M checkpoints and whether the signal was Right or Wrong.
-                </div>
-              ) : filteredTrades.length === 0 ? (
-                <div className="empty-state">No paper trades match the current filter.</div>
-              ) : (
-                <div className="table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Stock &amp; Side</th>
-                        <th>Signal @ Entry</th>
-                        <th className="r">Entry → Live / Exit</th>
-                        <th>1W / 2W / 1M / 3M Checkpoints</th>
-                        <th className="r">Directional P&amp;L</th>
-                        <th>Verdict &amp; Review</th>
-                        <th className="r">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredTrades.map((t) => {
-                        const fp = (v) => (v == null ? '-' : t.market === 'US' ? fmtUsd(v) : fmtInrExact(v));
-                        const alertBadge =
-                          t.alertState === 'sl_hit'
-                            ? <span className="pat-pill pat-bear" style={{ fontSize: '0.64rem' }}>SL Hit</span>
-                            : t.alertState === 'target_hit'
-                            ? <span className="pat-pill pat-bull" style={{ fontSize: '0.64rem' }}>Target Hit</span>
-                            : t.status === 'closed'
-                            ? <span className="pat-pill pat-neut" style={{ fontSize: '0.64rem' }}>Closed {t.exitDate || ''}</span>
-                            : null;
-                        return (
-                          <tr key={t.id}>
-                            <td>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-                                <SidePill side={t.side} />
-                                <strong>{t.sym}</strong>
-                                {t.market === 'US' && <span className="mkt-tag mkt-tag-us" style={{ fontSize: '0.54rem' }}>US</span>}
-                              </div>
-                              <div className="muted num" style={{ fontSize: '0.68rem', marginTop: 2 }}>
-                                {t.entryDate} · {t.daysHeld}d · Qty {t.qty}
-                              </div>
-                            </td>
-                            <td>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-                                <span className={`sig-pill ${signalClass(t.signalAtEntry)}`} style={{ fontSize: '0.66rem', padding: '1px 6px' }}>
-                                  {t.signalAtEntry}{t.scoreAtEntry != null ? ` · ${t.scoreAtEntry}` : ''}
-                                </span>
-                              </div>
-                              {t.currentSignal && t.currentSignal !== t.signalAtEntry && (
-                                <div className="muted" style={{ fontSize: '0.66rem', marginTop: 2 }}>
-                                  Now: {t.currentSignal}{t.currentScore != null ? ` (${t.currentScore})` : ''}
-                                </div>
-                              )}
-                              {t.note && (
-                                <div className="muted" style={{ fontSize: '0.66rem', marginTop: 2, maxWidth: 165, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={t.note}>
-                                  {t.note}
-                                </div>
-                              )}
-                            </td>
-                            <td className="r num">
-                              <div>{fp(t.entryPrice)} → <strong>{fp(t.livePrice)}</strong></div>
-                              <div className="muted" style={{ fontSize: '0.66rem' }}>
-                                SL {fp(t.sl)} / Tgt {fp(t.target)}
-                              </div>
-                            </td>
-                            <td style={{ minWidth: 210 }}>
-                              <CheckpointPills checkpoints={t.checkpoints} compact />
-                              {Array.isArray(t.checkins) && t.checkins.length > 0 && (
-                                <div className="muted" style={{ fontSize: '0.64rem', marginTop: 3 }}>
-                                  {t.checkins.length} check-in{t.checkins.length > 1 ? 's' : ''} (last {t.checkins[t.checkins.length - 1].date})
-                                </div>
-                              )}
-                            </td>
-                            <td className={`r num ${optNum(t.pnlInr) == null ? 'muted' : optNum(t.pnlInr) >= 0 ? 'pos' : 'neg'}`}>
-                              <strong>{fmtInr(t.pnlInr, true)}</strong>
-                              <div style={{ fontSize: '0.68rem' }}>{fmtPct(t.pnlPct, true)}</div>
-                            </td>
-                            <td>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-                                <VerdictPill verdict={t.verdict} compact />
-                                {alertBadge}
-                              </div>
-                              {t.status === 'open' && (
-                                <div style={{ fontSize: '0.66rem', marginTop: 3 }} className={t.reviewDue ? 'warn-text' : 'muted'}>
-                                  {t.reviewDue ? (
-                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}>
-                                      <CalendarClock size={11} /> Due ({t.reviewCadence})
-                                    </span>
-                                  ) : (
-                                    <span>Next {t.reviewCadence}: {t.nextReviewDate || '—'}</span>
-                                  )}
-                                </div>
-                              )}
-                            </td>
-                            <td className="r" style={{ whiteSpace: 'nowrap' }}>
-                              {t.status === 'open' && (
-                                <>
-                                  <button
-                                    type="button"
-                                    className="btn"
-                                    style={{ padding: '3px 7px', fontSize: '0.68rem', marginRight: 4 }}
-                                    disabled={busy}
-                                    onClick={() => openCheckinPrompt(t)}
-                                    title="Record weekly or monthly follow-up check-in"
-                                  >
-                                    <ClipboardCheck size={11} /> Check-in
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="btn"
-                                    style={{ padding: '3px 7px', fontSize: '0.68rem', marginRight: 4 }}
-                                    disabled={busy}
-                                    onClick={() => openClosePrompt(t)}
-                                    title="Close trade with exit date & price"
-                                  >
-                                    <CheckCircle2 size={11} /> Close
-                                  </button>
-                                </>
-                              )}
-                              <button type="button" className="btn btn-ghost" style={{ padding: 4 }} disabled={busy} onClick={() => removeTrade(t.id)} aria-label="Delete paper trade">
-                                <Trash2 size={12} />
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
+              <PaperPositionsTable
+                activePfName={activePf.name}
+                pfTrades={pfTrades}
+                filteredTrades={filteredTrades}
+                tradeFilter={tradeFilter}
+                setTradeFilter={setTradeFilter}
+                busy={busy}
+                onOpenCheckin={openCheckinPrompt}
+                onOpenClose={openClosePrompt}
+                onRemoveTrade={removeTrade}
+              />
             </>
           )}
 

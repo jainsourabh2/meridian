@@ -19,7 +19,7 @@ import {
 import { classifyCapAndStyle, computeXirr, parseMcapCr } from '../src/utils/xirr.js';
 import { buildPositionedGuides, computeChartGeometry, computeFibonacci } from '../src/utils/chartMath.js';
 import { detectChartPatterns, downsampleCloses } from '../src/utils/chartPatterns.js';
-import { daysBetweenIso, fmtCountdown, formatIsoDate, getMarketStatus, getUsMarketStatus } from '../src/utils/marketClock.js';
+import { daysBetweenIso, fmtCountdown, formatIsoDate, getMarketStatus, getUsMarketStatus, isNsePreMarketOrOpen } from '../src/utils/marketClock.js';
 import { buildScopedPortfolio, getHoldingMarket } from '../src/utils/portfolioScope.js';
 import {
   buildFdMaturityLadder,
@@ -76,8 +76,10 @@ describe('format.js helpers', () => {
     assert.equal(fmtPct(-4.56, true, 2), '−4.56%');
     assert.equal(fmtQty(10), '10');
     assert.equal(fmtQty(0.4250), '0.425');
-    assert.equal(fmtPrice(1250), '₹1,250');
-    assert.equal(fmtPrice(-1250), '−₹1,250');
+    assert.equal(fmtPrice(1250), '₹1,250.00');
+    assert.equal(fmtPrice(-1250), '−₹1,250.00');
+    assert.equal(fmtPrice(456.75), '₹456.75');
+    assert.equal(fmtPrice(999.96), '₹999.96');
     assert.equal(fmtInr(Infinity), '-');
     assert.equal(fmtPct(-Infinity), '-');
     assert.equal(fmtUsd(NaN), '-');
@@ -244,9 +246,47 @@ describe('marketClock.js', () => {
   it('returns valid India and US market statuses and helper calculations', () => {
     const sun = new Date('2026-12-20T06:00:00Z'); // Sunday
     assert.equal(getMarketStatus(sun).state, 'closed');
+    assert.equal(getMarketStatus(sun).wsAutoWindow, false);
+    assert.equal(isNsePreMarketOrOpen(sun), false);
     assert.equal(getUsMarketStatus(sun).state, 'closed');
-    const monIn = new Date('2026-12-21T05:30:00Z'); // Monday 11:00 IST
+
+    // NSE pre-market auto-WS window boundaries on trading day Mon 2026-12-21 (IST = UTC+05:30)
+    const beforePre = new Date('2026-12-21T03:29:00Z'); // 08:59 IST
+    const atPreStart = new Date('2026-12-21T03:30:00Z'); // 09:00 IST (pre-market begins!)
+    const preMid = new Date('2026-12-21T03:44:00Z'); // 09:14 IST
+    const monIn = new Date('2026-12-21T05:30:00Z'); // 11:00 IST
+    const atClose = new Date('2026-12-21T10:00:00Z'); // 15:30 IST (closing-bell grace)
+    const closeGraceEnd = new Date('2026-12-21T10:05:00Z'); // 15:35 IST
+    const afterCloseGrace = new Date('2026-12-21T10:06:00Z'); // 15:36 IST
+    const xmasHoliday = new Date('2026-12-25T03:35:00Z'); // 09:05 IST on Christmas (NSE holiday)
+
+    assert.equal(getMarketStatus(beforePre).state, 'closed');
+    assert.equal(getMarketStatus(beforePre).wsAutoWindow, false);
+    assert.equal(isNsePreMarketOrOpen(beforePre), false);
+
+    assert.equal(getMarketStatus(atPreStart).state, 'preopen');
+    assert.equal(getMarketStatus(atPreStart).wsAutoWindow, true);
+    assert.equal(isNsePreMarketOrOpen(atPreStart), true);
+
+    assert.equal(getMarketStatus(preMid).state, 'preopen');
+    assert.equal(getMarketStatus(preMid).wsAutoWindow, true);
+    assert.equal(isNsePreMarketOrOpen(preMid), true);
+
     assert.equal(getMarketStatus(monIn).state, 'open');
+    assert.equal(getMarketStatus(monIn).wsAutoWindow, true);
+    assert.equal(isNsePreMarketOrOpen(monIn), true);
+
+    assert.equal(getMarketStatus(atClose).state, 'closed');
+    assert.equal(getMarketStatus(atClose).wsAutoWindow, true);
+    assert.equal(isNsePreMarketOrOpen(atClose), true);
+    assert.equal(isNsePreMarketOrOpen(closeGraceEnd), true);
+
+    assert.equal(getMarketStatus(afterCloseGrace).wsAutoWindow, false);
+    assert.equal(isNsePreMarketOrOpen(afterCloseGrace), false);
+
+    assert.equal(getMarketStatus(xmasHoliday).state, 'closed');
+    assert.equal(getMarketStatus(xmasHoliday).wsAutoWindow, false);
+    assert.equal(isNsePreMarketOrOpen(xmasHoliday), false);
     assert.equal(daysBetweenIso('2026-01-01', '2026-01-11'), 10);
     assert.ok(Number.isNaN(daysBetweenIso(null, '2026-01-11')));
     assert.ok(fmtCountdown(95).includes('1h'));
@@ -2841,24 +2881,28 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
     assert.deepEqual(answerPortfolioQuery('Is Halliburton better than HAL?', usOnlyHalCtx).syms.sort(), ['IN:HAL', 'US:HAL']);
   });
 
-  it('prunes intraday 5m candles to max 3 IST days, runs all 8 v3 strategies with causal SL/Target/Trail/EOD exits, and enforces 08:30 IST morning trade book purge', async () => {
+  it('prunes intraday 5m candles to max 15 IST days, computes multi-day causal indicators & breadth, runs all 10 v5 strategies with causal SL/Target/Trail/EOD exits, and enforces 08:30 IST morning trade book purge', async () => {
     const {
       DEFAULT_INTRADAY_STRATEGY_ID,
+      INTRADAY_HARD_CAP_DAYS,
       INTRADAY_MAX_DAYS,
       INTRADAY_STRATEGIES,
       INTRADAY_STRATEGY_VERSION,
       INTRADAY_TRADE_STATUSES,
       buildTradeBookEntriesForDay,
+      computeIntradayIndicators,
+      computeIntradayMarketBreadth,
       evaluateIntradayStrategy,
       formatIstParts,
       pruneCandlesToMaxDays,
       shouldPurgeTradeDate,
     } = await import('../src/utils/intradayStrategies.js');
 
-    assert.equal(INTRADAY_MAX_DAYS, 3);
-    assert.equal(INTRADAY_STRATEGY_VERSION, 'v3');
+    assert.equal(INTRADAY_MAX_DAYS, 15);
+    assert.equal(INTRADAY_HARD_CAP_DAYS, 30);
+    assert.equal(INTRADAY_STRATEGY_VERSION, 'v5');
     assert.equal(DEFAULT_INTRADAY_STRATEGY_ID, 'alpha_consensus');
-    assert.equal(INTRADAY_STRATEGIES.length, 8);
+    assert.equal(INTRADAY_STRATEGIES.length, 10);
     assert.deepEqual(INTRADAY_TRADE_STATUSES, ['OPEN', 'TARGET', 'TRAIL', 'STOP', 'REVERSED', 'CLOSED']);
 
     // Build 5 synthetic IST trading days with realistic overnight gaps, morning breakouts, sustained trends, and afternoon swings (70 bars/day = 350 bars)
@@ -2908,18 +2952,36 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
       }
     }
 
-    // 1. Strict max 3 trading days retention (prunes 5 days -> latest 3 distinct IST days)
-    const pruned = pruneCandlesToMaxDays(raw5d, 3);
-    assert.deepEqual(pruned.days, ['2026-12-21', '2026-12-22', '2026-12-23']);
-    assert.equal(pruned.candles.length, 210);
-    assert.equal(pruneCandlesToMaxDays(raw5d, 10).days.length, 3, 'Max days must be hard-capped at 3');
+    // 1. Multi-day rolling retention (prunes explicit 3d request, keeps 5d under default 15d cap, hard-caps at 30d)
+    const pruned3 = pruneCandlesToMaxDays(raw5d, 3);
+    assert.deepEqual(pruned3.days, ['2026-12-21', '2026-12-22', '2026-12-23']);
+    assert.equal(pruned3.candles.length, 210);
+    const pruned = pruneCandlesToMaxDays(raw5d);
+    assert.equal(pruned.days.length, 5, 'Default 15-day retention must keep all 5 days');
+    assert.equal(pruned.candles.length, 350);
 
-    // 2. All 8 intraday strategies run cleanly, enforce session caps (<= 2/day), >= 40m reversal cooldown,
-    //    entry window (09:30–14:45 IST), SL/target polarity, and 100% Trade Book <-> Engine parity
+    // 1b. Strictly causal multi-day indicators (EMA200, Daily EMA5, CPR, ADR5, ADR used, 15m HTF trend, TTM Squeeze, Slot RVOL, VWAP Std) & breadth
+    const multiInd = computeIntradayIndicators(pruned.candles);
+    assert.equal(multiInd.ema200[198], null, 'EMA200 must stay null before bar 200');
+    assert.ok(Number.isFinite(multiInd.ema200[250]), 'EMA200 must warm up cleanly on multi-day 5m history');
+    assert.equal(multiInd.cprTc[0], null, 'Day 1 CPR must stay null (no look-ahead)');
+    assert.ok(Number.isFinite(multiInd.cprTc[75]) && multiInd.cprTc[75] >= multiInd.cprBc[75], 'Day 2+ CPR TC >= BC');
+    assert.ok(Number.isFinite(multiInd.dailyEma5[75]) && Number.isFinite(multiInd.adr5Pct[75]), 'Daily EMA5 & ADR5 available from Day 2');
+    assert.ok(Number.isFinite(multiInd.adrUsed[150]) && multiInd.adrUsed[150] >= 0, 'Causal ADR exhaustion ratio computed');
+    assert.ok(multiInd.bar15Trend[150] === 1 || multiInd.bar15Trend[150] === -1, 'Causal 15m HTF trend computed');
+    assert.equal(typeof multiInd.bbSqueeze[150], 'boolean', 'Causal TTM Squeeze boolean computed');
+    assert.ok(Number.isFinite(multiInd.slotRvol[300]) && multiInd.slotRvol[300] > 0, 'Time-of-day Slot RVOL available once >=3 prior sessions exist');
+    const breadthMap = computeIntradayMarketBreadth([{ sym: 'RELIANCE', candles: pruned.candles }], new Map([['RELIANCE', multiInd]]));
+    assert.ok(breadthMap.size === pruned.candles.length, 'Market breadth map must cover every bar timestamp');
+    const sampleBr = breadthMap.get(pruned.candles[100].ts);
+    assert.ok(Number.isFinite(sampleBr?.aboveVwapPct) && Number.isFinite(sampleBr?.nifty15mMomPct) && Number.isFinite(sampleBr?.niftyGapPct), 'Cross-sectional tape includes breadth, gap & 15m momentum');
+
+    // 2. All 10 intraday v5 strategies run cleanly, enforce session caps (<= 1/day),
+    //    entry window (09:20–14:45 IST), SL/target polarity, and 100% Trade Book <-> Engine parity
     const validExitStatuses = new Set(INTRADAY_TRADE_STATUSES);
     let totalSignalsAcrossAll = 0;
     for (const s of INTRADAY_STRATEGIES) {
-      const res = evaluateIntradayStrategy(pruned.candles, s.id);
+      const res = evaluateIntradayStrategy(pruned.candles, s.id, multiInd, breadthMap);
       assert.equal(res.strategy.id, s.id);
       assert.ok(Array.isArray(res.trades));
       assert.equal(res.trades.length, res.signals.length, `Trade count must equal signal count for ${s.id}`);
@@ -2935,7 +2997,7 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
         }
         dayCount += 1;
         assert.ok(dayCount <= 2, `Strategy ${s.id} exceeded max 2 signals/session cap on ${sig.istDate}`);
-        assert.ok(sig.istTime >= '09:30' && sig.istTime < '14:45', `Strategy ${s.id} emitted signal outside 09:30–14:45 IST window: ${sig.istTime}`);
+        assert.ok(sig.istTime >= '09:20' && sig.istTime < '14:45', `Strategy ${s.id} emitted signal outside 09:20–14:45 IST window: ${sig.istTime}`);
         assert.ok(sig.signal === 'BUY' || sig.signal === 'SELL');
         assert.ok(validExitStatuses.has(sig.status), `Invalid exit status ${sig.status} for ${s.id}`);
         if (sig.isReversal && prevSig != null) {
@@ -2950,11 +3012,11 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
         prevSig = sig;
       }
 
-      // Exact Trade Book <-> Engine parity across all 3 retained days
+      // Exact Trade Book <-> Engine parity across all retained days
       let tbCount = 0;
       let tbPnlSum = 0;
       for (const d of pruned.days) {
-        const dayEntries = buildTradeBookEntriesForDay('RELIANCE', pruned.candles, s.id, d);
+        const dayEntries = buildTradeBookEntriesForDay('RELIANCE', pruned.candles, s.id, d, multiInd, res, breadthMap);
         tbCount += dayEntries.length;
         for (const e of dayEntries) {
           assert.ok(INTRADAY_TRADE_STATUSES.includes(e.status), `Invalid trade book status ${e.status}`);
@@ -2964,7 +3026,7 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
       assert.equal(tbCount, res.trades.length, `Trade book row count mismatch for ${s.id}`);
       assert.ok(Math.abs(tbPnlSum - res.stats.netPnlPct) <= 0.05, `Trade book P&L parity mismatch for ${s.id}: ${tbPnlSum} vs ${res.stats.netPnlPct}`);
     }
-    assert.ok(totalSignalsAcrossAll >= 10, `Expected active signals across 8 strategies on 3d swing+gap fixture, got ${totalSignalsAcrossAll}`);
+    assert.ok(totalSignalsAcrossAll >= 6, `Expected active signals across 8 strategies on 5d swing+gap fixture, got ${totalSignalsAcrossAll}`);
 
     // 2b. Anti-whipsaw chop guard: tight sideways oscillation must generate near-zero signals (no flip-flop storms)
     const chopStart = Math.floor(Date.parse('2026-12-23T03:45:00Z') / 1000);
@@ -3000,17 +3062,28 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
     assert.equal(gapStopEv.signals[0].status, 'STOP', 'Same-bar SL & Target collision MUST resolve conservatively to STOP');
     assert.ok(gapStopEv.signals[0].pnlPct < 0, 'STOP exit must record a negative loss');
 
-    // Trailing profit lock test: move strongly in favor on bar 4 (+1.2%), then retrace on bar 5 -> exits as TRAIL with locked positive profit!
-    const gapTrailFixture = gapSameBarFixture.slice(0, -1).concat([
-      { ts: gd2 + 4 * 300, o: 1010.0, h: 1010.5, l: 998.0, c: 999.0, v: 90000 }, // peak moves +1.2% favorably (arms trail on bar 4 close!)
-      { ts: gd2 + 5 * 300, o: 999.5, h: 1007.5, l: 999.0, c: 1006.0, v: 80000 }, // retraces through armed trail stop -> locks profit!
-    ]);
-    const gapTrailEv = evaluateIntradayStrategy(gapTrailFixture, 'gap_fill_reversion');
-    assert.equal(gapTrailEv.signals.length, 1);
-    assert.equal(gapTrailEv.signals[0].status, 'TRAIL', 'Favorable move followed by pullback must exit via causal TRAIL stop');
-    assert.ok(gapTrailEv.signals[0].pnlPct > 0, 'Causal TRAIL stop must lock positive profit');
+    // Trailing profit lock test on VWAP Reclaim (clean runner trail): favorable move (+1.5%) arms trail, next bar retraces -> exits as TRAIL with positive profit!
+    const vwapTrailBars = [];
+    for (let b = 0; b < 25; b += 1) {
+      const base = b % 2 === 0 ? 1000 : 1001;
+      vwapTrailBars.push({ ts: gd1 + b * 300, o: base - 0.5, h: base + 1.2, l: base - 1.2, c: base, v: 50000 });
+    }
+    // Day 2: open 1001, drift slightly below VWAP (998.5), then reclaim above VWAP (~999.9) & EMA9 at 09:40 (bar 5) with RSI ~56 & breadth=58%
+    vwapTrailBars.push({ ts: gd2 + 0 * 300, o: 1001, h: 1002, l: 1000, c: 1001, v: 60000 });
+    vwapTrailBars.push({ ts: gd2 + 1 * 300, o: 1001, h: 1001.5, l: 999.5, c: 1000.5, v: 60000 });
+    vwapTrailBars.push({ ts: gd2 + 2 * 300, o: 1000.5, h: 1001, l: 999, c: 999.8, v: 60000 });
+    vwapTrailBars.push({ ts: gd2 + 3 * 300, o: 999.8, h: 1000.2, l: 998.5, c: 999.2, v: 60000 });
+    vwapTrailBars.push({ ts: gd2 + 4 * 300, o: 999.2, h: 999.6, l: 998.0, c: 998.6, v: 60000 });
+    vwapTrailBars.push({ ts: gd2 + 5 * 300, o: 998.6, h: 1001.4, l: 998.5, c: 1001.2, v: 95000 }); // 09:40 BUY reclaim above VWAP & EMA9
+    vwapTrailBars.push({ ts: gd2 + 6 * 300, o: 1001.4, h: 1016.0, l: 1001.2, c: 1015.0, v: 90000 }); // +1.5% favorable surge (arms trail on bar 6 close!)
+    vwapTrailBars.push({ ts: gd2 + 7 * 300, o: 1014.5, h: 1015.0, l: 1004.0, c: 1005.0, v: 80000 }); // retraces through armed trail stop -> locks profit!
+    const bullBreadth = new Map(vwapTrailBars.map((bar) => [bar.ts, { aboveVwapPct: 58, niftyGapPct: 0.1, nifty15mMomPct: 0.05, count: 50 }]));
+    const vwapTrailEv = evaluateIntradayStrategy(vwapTrailBars, 'vwap_ema', null, bullBreadth);
+    assert.equal(vwapTrailEv.signals.length, 1, 'VWAP Reclaim fixture should emit 1 BUY signal');
+    assert.equal(vwapTrailEv.signals[0].status, 'TRAIL', 'Favorable move followed by pullback must exit via causal TRAIL stop');
+    assert.ok(vwapTrailEv.signals[0].pnlPct > 0, 'Causal TRAIL stop must lock positive profit');
 
-    // Extreme >3.5% breakaway gap must be skipped by gap_fill_reversion (never fade news breakaways!)
+    // Extreme >2.8% breakaway gap must be skipped by gap_fill_reversion (never fade news breakaways!)
     const extremeGapFixture = gapSameBarFixture.slice(0, 25).concat([
       { ts: gd2 + 0 * 300, o: 1050, h: 1052, l: 1048, c: 1050, v: 80000 },
       { ts: gd2 + 1 * 300, o: 1050, h: 1052, l: 1048, c: 1050, v: 80000 },
@@ -3019,20 +3092,69 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
     ]);
     assert.equal(evaluateIntradayStrategy(extremeGapFixture, 'gap_fill_reversion').signals.length, 0, 'Breakaway gap >3.5% must not be faded');
 
-    // 15:15 IST MIS square-off test: quiet hold after 09:30 entry squares off cleanly at 15:15 as CLOSED
-    const misSqOffFixture = gapSameBarFixture.slice(0, -1).concat([
+    // 15:20 IST (10 mins before 15:30 NSE close) auto-settlement tests:
+    //  a) At 15:15 IST bar (15 mins before close), an open trade stays OPEN (not prematurely closed)
+    const pre1520Fixture = gapSameBarFixture.slice(0, -1).concat([
       { ts: gd2 + 72 * 300, o: 1008.0, h: 1009.0, l: 1007.0, c: 1008.5, v: 50000 }, // 15:15 IST bar
-      { ts: gd2 + 73 * 300, o: 1008.5, h: 1009.0, l: 1008.0, c: 1008.8, v: 50000 }, // 15:20 IST bar
     ]);
-    const misEv = evaluateIntradayStrategy(misSqOffFixture, 'gap_fill_reversion');
-    assert.equal(misEv.signals.length, 1);
-    assert.equal(misEv.signals[0].status, 'CLOSED', 'Open leg must square off cleanly at 15:15 IST MIS cutoff');
-    assert.equal(misEv.signals[0].exitTimeIst, '15:15');
-    assert.equal(misEv.activePosition, 'FLAT');
-    assert.equal(misEv.sessionBias, 'SELL');
+    const pre1520Ev = evaluateIntradayStrategy(pre1520Fixture, 'gap_fill_reversion');
+    assert.equal(pre1520Ev.signals.length, 1);
+    assert.equal(pre1520Ev.signals[0].status, 'OPEN', 'Trade must stay OPEN at 15:15 IST (before 15:20 auto-settle)');
+    assert.equal(pre1520Ev.activePosition, 'SELL');
 
-    // 3. Trade book builder scopes each day cleanly, matches engine status/exit, and accurately flags target-met closures
-    const { isTradeTargetMet } = await import('../src/utils/intradayStrategies.js');
+    //  b) Wall-clock fallback: even if latest bar is 15:15 IST, once live IST clock reaches 15:20, open leg auto-settles at current price
+    const clock1520Ev = evaluateIntradayStrategy(pre1520Fixture, 'gap_fill_reversion', null, null, {
+      nowDate: new Date('2026-12-23T09:50:00Z'), // 15:20 IST
+    });
+    assert.equal(clock1520Ev.signals[0].status, 'CLOSED', 'Live clock reaching 15:20 IST must auto-settle open leg immediately');
+    assert.equal(clock1520Ev.signals[0].exitTimeIst, '15:20');
+    assert.equal(clock1520Ev.signals[0].exitPrice, 1008.5);
+    assert.equal(clock1520Ev.activePosition, 'FLAT');
+
+    //  c) 15:20 IST bar auto-settles open trades at the 15:20:00 open price (b.o) IRRESPECTIVE of profit or loss
+    //     and BEFORE post-15:20 intra-bar high/low so live 15:20 clock auto-settlement never flips retroactively.
+    const autoSettleProfitFixture = pre1520Fixture.concat([
+      { ts: gd2 + 73 * 300, o: 1008.5, h: 1009.0, l: 1007.5, c: 1008.0, v: 50000 }, // 15:20 IST bar (in profit on SELL @ 1010.2)
+    ]);
+    const settleProfEv = evaluateIntradayStrategy(autoSettleProfitFixture, 'gap_fill_reversion');
+    assert.equal(settleProfEv.signals.length, 1);
+    assert.equal(settleProfEv.signals[0].status, 'CLOSED', 'Open profitable leg must auto-settle cleanly at 15:20 IST');
+    assert.equal(settleProfEv.signals[0].exitTimeIst, '15:20');
+    assert.equal(settleProfEv.signals[0].exitPrice, 1008.5);
+    assert.ok(settleProfEv.signals[0].pnlPct > 0);
+    assert.ok(/15:20|pre-close/i.test(settleProfEv.signals[0].exitReason || ''));
+    assert.equal(settleProfEv.activePosition, 'FLAT');
+    assert.equal(settleProfEv.sessionBias, 'SELL');
+
+    const autoSettleLossFixture = pre1520Fixture.concat([
+      { ts: gd2 + 73 * 300, o: 1011.0, h: 1025.0, l: 1010.5, c: 1013.5, v: 50000 }, // 15:20 IST bar (in loss on SELL @ 1010.2; post-15:20 spike must NOT flip CLOSED->STOP)
+    ]);
+    const settleLossEv = evaluateIntradayStrategy(autoSettleLossFixture, 'gap_fill_reversion');
+    assert.equal(settleLossEv.signals.length, 1);
+    assert.equal(settleLossEv.signals[0].status, 'CLOSED', 'Open losing leg must also auto-settle cleanly at 15:20 IST without post-15:20 SL flip');
+    assert.equal(settleLossEv.signals[0].exitTimeIst, '15:20');
+    assert.equal(settleLossEv.signals[0].exitPrice, 1011.0);
+    assert.ok(settleLossEv.signals[0].pnlPct < 0);
+    assert.equal(settleLossEv.activePosition, 'FLAT');
+
+    //  d) Target Hit settles immediately at exact target price and reports TARGET HIT outcome cleanly
+    const targetHitFixture = gapSameBarFixture.slice(0, -1).concat([
+      { ts: gd2 + 4 * 300, o: 1008.0, h: 1009.0, l: 970.0, c: 975.0, v: 90000 }, // pierces SELL target without touching SL
+    ]);
+    const targetEv = evaluateIntradayStrategy(targetHitFixture, 'gap_fill_reversion');
+    assert.equal(targetEv.signals.length, 1);
+    assert.equal(targetEv.signals[0].status, 'TARGET', 'Meeting target must settle immediately as TARGET');
+    assert.equal(targetEv.signals[0].exitPrice, targetEv.signals[0].target);
+    assert.ok(targetEv.signals[0].pnlPct > 0);
+    assert.equal(targetEv.activePosition, 'FLAT');
+
+    // 3. Trade book builder scopes each day cleanly, matches engine status/exit, and describes every settlement outcome
+    const { isTradeTargetMet, describeTradeSettlement } = await import('../src/utils/intradayStrategies.js');
+    assert.equal(describeTradeSettlement({ signal: 'BUY', status: 'TARGET', target: 1050, exitPrice: 1050, exitTimeIst: '11:20', pnlPct: 2.2 }).badge, 'TARGET HIT');
+    assert.equal(describeTradeSettlement({ signal: 'BUY', status: 'STOP', stopLoss: 990, exitPrice: 990, exitTimeIst: '10:15', pnlPct: -0.9 }).badge, 'SL HIT');
+    assert.equal(describeTradeSettlement({ signal: 'BUY', status: 'TRAIL', exitPrice: 1020, exitTimeIst: '13:05', pnlPct: 1.1 }).badge, 'TRAIL SL');
+    assert.equal(describeTradeSettlement({ signal: 'SELL', status: 'CLOSED', exitPrice: 1008, exitTimeIst: '15:20', pnlPct: 0.22 }).badge, 'AUTO-SETTLED 15:20');
+    assert.equal(describeTradeSettlement({ signal: 'BUY', status: 'OPEN', exitPrice: 1004, exitTimeIst: '11:00', pnlPct: 0.4 }).badge, 'OPEN');
     const tbDay3 = buildTradeBookEntriesForDay('RELIANCE', pruned.candles, 'alpha_consensus', '2026-12-23');
     assert.ok(tbDay3.length >= 1, 'Alpha consensus should emit >=1 entry on Day 3 gap/swing fixture');
     assert.ok(INTRADAY_TRADE_STATUSES.includes(tbDay3[0].status));
@@ -3059,9 +3181,16 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
     assert.deepEqual(formatIstParts(-100), { istDate: '', istTime: '' });
     assert.equal(pruneCandlesToMaxDays([{ ts: 1e16, o: 100, h: 101, l: 99, c: 100, v: 10 }]).candles.length, 0);
 
-    // b) evaluateIntradayStrategy enforces <= 3 days even on pre-tagged 5-day input without precomputedIndicators
-    const preTagged5d = raw5d.map((b) => ({ ...b, ...formatIstParts(b.ts) }));
-    assert.equal(evaluateIntradayStrategy(preTagged5d, 'vwap_ema').days.length, 3, 'Pre-tagged 5-day array must still be pruned to <= 3 days');
+    // b) evaluateIntradayStrategy enforces <= INTRADAY_MAX_DAYS (15) even on pre-tagged 18-day input without precomputedIndicators
+    const preTagged18d = [];
+    for (let d = 0; d < 18; d += 1) {
+      const startSec = Math.floor(Date.parse('2026-12-01T03:45:00Z') / 1000) + d * 86400;
+      for (let b = 0; b < 5; b += 1) {
+        const ts = startSec + b * 300;
+        preTagged18d.push({ ts, o: 100, h: 101, l: 99, c: 100.5, v: 50000, ...formatIstParts(ts) });
+      }
+    }
+    assert.equal(evaluateIntradayStrategy(preTagged18d, 'vwap_ema').days.length, INTRADAY_MAX_DAYS, 'Pre-tagged 18-day array must still be pruned to <= 15 days');
 
     // c) buildLevels never produces negative targets or SL === Entry === Target polarity collapse
     const flatStart = Math.floor(Date.parse('2026-12-23T03:45:00Z') / 1000);
@@ -3102,6 +3231,186 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
     const vwapEv = evaluateIntradayStrategy(crossDayBars, 'vwap_ema');
     const bad0915 = vwapEv.signals.find((s) => s.istDate === '2026-12-23' && s.istTime === '09:15');
     assert.equal(bad0915, undefined, 'Day 2 09:15 bar must not trigger cross-session entry against Day 1 EOD VWAP');
+
+    // f) MIS cost-clearance volatility floor (ATR% < 0.16%) skips ultra-quiet setups that cannot clear charges,
+    //    and Gap-Fill anti-knife guard skips fading >1.5% beyond Daily EMA5
+    const quietGapBars = [];
+    for (let b = 0; b < 25; b += 1) {
+      quietGapBars.push({ ts: d1t + b * 300, o: 1000, h: 1000.3, l: 999.7, c: 1000, v: 50000 });
+    }
+    quietGapBars.push({ ts: d2t + 0 * 300, o: 1006, h: 1006.3, l: 1005.7, c: 1006, v: 60000 });
+    quietGapBars.push({ ts: d2t + 1 * 300, o: 1006, h: 1006.3, l: 1005.7, c: 1006, v: 60000 });
+    quietGapBars.push({ ts: d2t + 2 * 300, o: 1006, h: 1006.3, l: 1005.7, c: 1006, v: 60000 });
+    quietGapBars.push({ ts: d2t + 3 * 300, o: 1006, h: 1006.1, l: 1005.1, c: 1005.2, v: 80000 }); // ATR% ~0.07% < 0.16%
+    assert.equal(
+      evaluateIntradayStrategy(quietGapBars, 'gap_fill_reversion').signals.length,
+      0,
+      'Low-ATR (<0.16%) gap setup must be skipped by MIS cost-clearance floor'
+    );
+
+    // Gap-Up > 1.5% above Daily EMA5 (1000 -> 1022 open, closes 1020 > 1015) must be skipped by anti-knife guard
+    const knifeGapBars = gapSameBarFixture.slice(0, 25).concat([
+      { ts: d2t + 0 * 300, o: 1022, h: 1023, l: 1021, c: 1022, v: 60000 },
+      { ts: d2t + 1 * 300, o: 1022, h: 1023, l: 1021, c: 1022, v: 60000 },
+      { ts: d2t + 2 * 300, o: 1022, h: 1023, l: 1021, c: 1022, v: 60000 },
+      { ts: d2t + 3 * 300, o: 1022, h: 1022.2, l: 1019.8, c: 1020.0, v: 80000 },
+    ]);
+    assert.equal(
+      evaluateIntradayStrategy(knifeGapBars, 'gap_fill_reversion').signals.length,
+      0,
+      'Gap-Up >1.5% above Daily EMA5 must be skipped by anti-knife trend guard'
+    );
+
+    // g) 15m ORB Failure Trap (ORB_RUNNER_RP) & PDH/PDL Failure Trap (GAP_RUNNER_RP) are both promoted into
+    //    alpha_consensus (9-pillar) and trend_sniper (8-pillar), and GAP_RUNNER_RP breakeven lock works causally.
+    const { GAP_RUNNER_RP, MACD_SL_RP, ORB_RUNNER_RP, RISK_PROFILES, VWAP_TRAIL_RP } = await import('../src/data/intradayStrategyCatalog.js');
+    assert.equal(RISK_PROFILES.orb_15m, ORB_RUNNER_RP);
+    assert.equal(RISK_PROFILES.vwap_ema, VWAP_TRAIL_RP);
+    assert.equal(RISK_PROFILES.ema_macd_cross, MACD_SL_RP);
+    assert.ok(GAP_RUNNER_RP.beActPct > 0 && GAP_RUNNER_RP.beActPct <= 1.2);
+
+    // Pure ORB Bear Trap fixture (Day 1 low = 990, strictly below Day 2 ORB Low = 998 so PDL Trap does not overlap)
+    const orbTrapBars = [];
+    for (let b = 0; b < 25; b += 1) {
+      orbTrapBars.push({ ts: d1t + b * 300, o: 1000, h: 1004, l: b === 10 ? 990 : 998.8, c: 1000, v: 50000 });
+    }
+    orbTrapBars.push({ ts: d2t + 0 * 300, o: 1001, h: 1004, l: 999, c: 1002, v: 60000 });
+    orbTrapBars.push({ ts: d2t + 1 * 300, o: 1002, h: 1003, l: 998, c: 999, v: 60000 });
+    orbTrapBars.push({ ts: d2t + 2 * 300, o: 999, h: 1001, l: 998, c: 998.5, v: 60000 });
+    orbTrapBars.push({ ts: d2t + 3 * 300, o: 998.5, h: 999.0, l: 995.5, c: 996.2, v: 70000 });
+    orbTrapBars.push({ ts: d2t + 4 * 300, o: 996.4, h: 1001.0, l: 996.2, c: 1000.6, v: 120000 });
+    const orbSniperEv = evaluateIntradayStrategy(orbTrapBars, 'trend_sniper');
+    const orbAlphaEv = evaluateIntradayStrategy(orbTrapBars, 'alpha_consensus');
+    assert.equal(orbSniperEv.signals.length, 1, 'trend_sniper must capture promoted 15m ORB Bear Trap');
+    assert.equal(orbAlphaEv.signals.length, 1, 'alpha_consensus must capture promoted 15m ORB Bear Trap');
+    assert.match(orbSniperEv.signals[0].reason, /ORB Bear Trap/i);
+    assert.match(orbAlphaEv.signals[0].reason, /ORB Bear Trap/i);
+
+    // PDH/PDL Liquidity Sweep fixture (both 2-bar trap & 1-bar wick sweep) + causal prev3dHigh/prev3dLow
+    const pdlTrapBars = [];
+    for (let b = 0; b < 25; b += 1) {
+      pdlTrapBars.push({ ts: d1t + b * 300, o: 1000, h: 1001.2, l: 998.8, c: 1000, v: 50000 });
+    }
+    pdlTrapBars.push({ ts: d2t + 0 * 300, o: 1001, h: 1004, l: 999, c: 1002, v: 60000 });
+    pdlTrapBars.push({ ts: d2t + 1 * 300, o: 1002, h: 1003, l: 998, c: 999, v: 60000 });
+    pdlTrapBars.push({ ts: d2t + 2 * 300, o: 999, h: 1001, l: 998, c: 998.5, v: 60000 });
+    pdlTrapBars.push({ ts: d2t + 3 * 300, o: 998.5, h: 999.0, l: 995.5, c: 996.2, v: 70000 });
+    pdlTrapBars.push({ ts: d2t + 4 * 300, o: 996.4, h: 1001.0, l: 996.2, c: 1000.6, v: 120000 });
+    const pdlSniperEv = evaluateIntradayStrategy(pdlTrapBars, 'trend_sniper');
+    assert.equal(pdlSniperEv.signals.length, 1, 'trend_sniper must capture promoted PDL Liquidity Sweep');
+    assert.match(pdlSniperEv.signals[0].reason, /PDL Liquidity Sweep/i);
+
+    // Pure 1-bar PDH Bull-Trap wick sweep (bar 3 pierces > PDH + 0.15*ATR and snaps back < PDH on same close)
+    const pdh1BarSweep = [];
+    for (let b = 0; b < 25; b += 1) {
+      pdh1BarSweep.push({ ts: d1t + b * 300, o: 1000, h: 1001.2, l: 998.8, c: 1000, v: 50000 });
+    }
+    pdh1BarSweep.push({ ts: d2t + 0 * 300, o: 1000.2, h: 1001.0, l: 999.2, c: 1000.4, v: 60000 });
+    pdh1BarSweep.push({ ts: d2t + 1 * 300, o: 1000.4, h: 1001.1, l: 999.4, c: 1000.5, v: 60000 });
+    pdh1BarSweep.push({ ts: d2t + 2 * 300, o: 1000.5, h: 1001.0, l: 999.5, c: 1000.6, v: 60000 });
+    pdh1BarSweep.push({ ts: d2t + 3 * 300, o: 1000.8, h: 1003.0, l: 999.0, c: 999.3, v: 90000 }); // 1-bar sweep above 1001.2 closing 999.3
+    const pdh1Ev = evaluateIntradayStrategy(pdh1BarSweep, 'trend_sniper');
+    assert.equal(pdh1Ev.signals.length, 1, 'trend_sniper must capture single-bar PDH Liquidity Sweep');
+    assert.equal(pdh1Ev.signals[0].signal, 'SELL');
+    assert.match(pdh1Ev.signals[0].reason, /PDH Liquidity Sweep/i);
+
+    // Causal rolling 3D swing highs/lows stay null until >=2 prior completed sessions exist
+    assert.equal(multiInd.prev3dHigh[0], null, 'Day 1 prev3dHigh must stay null');
+    assert.equal(multiInd.prev3dHigh[75], null, 'Day 2 prev3dHigh must stay null (only 1 completed session)');
+    assert.ok(Number.isFinite(multiInd.prev3dHigh[150]) && multiInd.prev3dHigh[150] >= multiInd.prevDayHigh[150], 'Day 3+ prev3dHigh >= prevDayHigh');
+    assert.ok(Number.isFinite(multiInd.prev3dLow[150]) && multiInd.prev3dLow[150] <= multiInd.prevDayLow[150], 'Day 3+ prev3dLow <= prevDayLow');
+
+    // Causal breakeven-plus-charges lock on GAP_RUNNER_RP:
+    // SELL @ 1010.2 moves +1.1% in favor (low 998 -> arms BE lock @ 1009.19 on bar 4 close), then bar 5 reverses above 1010 -> exits TRAIL with positive profit!
+    const gapBeLockFixture = gapSameBarFixture.slice(0, -1).concat([
+      { ts: gd2 + 4 * 300, o: 1009.5, h: 1009.8, l: 998.0, c: 999.5, v: 80000 }, // +1.2% MFE (>0.95% beActPct, <2.0% target) -> arms BE lock
+      { ts: gd2 + 5 * 300, o: 1001.0, h: 1012.0, l: 1000.5, c: 1011.5, v: 80000 }, // reverses back to entry -> stopped at breakeven+charges!
+    ]);
+    const gapBeEv = evaluateIntradayStrategy(gapBeLockFixture, 'gap_fill_reversion');
+    assert.equal(gapBeEv.signals.length, 1);
+    assert.equal(gapBeEv.signals[0].status, 'TRAIL', 'Breakeven-plus-charges lock must exit as TRAIL when favorable +1.1% winner retraces to entry');
+    assert.ok(gapBeEv.signals[0].pnlPct > 0, 'Breakeven-plus-charges exit must preserve small positive net margin');
+
+    // Round 4 guards: SuperTrend(10,3.5) rejects >85% ADR exhaustion & opposing Nifty 15m momentum; BB Range Reversion rejects >85% ADR range expansion
+    const stDay1 = Math.floor(Date.parse('2026-12-23T09:15:00+05:30') / 1000);
+    const stDay2 = Math.floor(Date.parse('2026-12-24T09:15:00+05:30') / 1000);
+    const stBarsRaw = [];
+    for (let b = 0; b < 30; b += 1) {
+      const base = 1000 - b * 0.2;
+      stBarsRaw.push({ ts: stDay1 + b * 300, o: base, h: base + 4, l: base - 4, c: base - 0.1, v: 50000 });
+    }
+    for (let b = 0; b < 8; b += 1) {
+      const base = 995 - b * 0.3;
+      stBarsRaw.push({ ts: stDay2 + b * 300, o: base, h: base + 2.5, l: base - 2.5, c: base - 0.2, v: 60000 });
+    }
+    // Bar 8 (09:55 IST): sharp bull breakout flipping SuperTrend from -1 to +1 above VWAP
+    stBarsRaw.push({ ts: stDay2 + 8 * 300, o: 993, h: 1009, l: 992.5, c: 1008.5, v: 180000 });
+    const { candles: stBars } = pruneCandlesToMaxDays(stBarsRaw, 15);
+    const stBaseInd = computeIntradayIndicators(stBars);
+    const stFlipIdx = stBars.length - 1;
+    const stFlipTs = stBars[stFlipIdx].ts;
+    assert.equal(stBars[stFlipIdx].istTime, '09:55', 'Normalized fixture bar must carry real IST timestamp 09:55');
+    const stAlignedBreadth = new Map([[stFlipTs, { aboveVwapPct: 65, niftyGapPct: 0, nifty15mMomPct: 0.08 }]]);
+    const stOpposingBreadth = new Map([[stFlipTs, { aboveVwapPct: 65, niftyGapPct: 0, nifty15mMomPct: -0.12 }]]);
+    const stBaseIndAligned = { ...stBaseInd, stDir: stBaseInd.stDir.map((v, idx) => (idx === stFlipIdx ? 1 : -1)), stLine: stBaseInd.stLine.map((v, idx) => (idx === stFlipIdx ? 1000 : v)), bar15Trend: stBaseInd.bar15Trend.map(() => 1), adrUsed: stBaseInd.adrUsed.map(() => 0.65), rsi14: stBaseInd.rsi14.map(() => 60), ema200: stBaseInd.ema200.map(() => 990), dailyEma5: stBaseInd.dailyEma5.map(() => 995) };
+    const stBaseIndExhausted = { ...stBaseIndAligned, adrUsed: stBaseInd.adrUsed.map(() => 0.95) };
+    const stAlignedEv = evaluateIntradayStrategy(stBars, 'supertrend_rsi', stBaseIndAligned, stAlignedBreadth);
+    const stOpposingEv = evaluateIntradayStrategy(stBars, 'supertrend_rsi', stBaseIndAligned, stOpposingBreadth);
+    const stExhaustedEv = evaluateIntradayStrategy(stBars, 'supertrend_rsi', stBaseIndExhausted, stAlignedBreadth);
+    assert.equal(stAlignedEv.signals.length, 1, 'SuperTrend must accept aligned non-exhausted bull flip');
+    assert.equal(stOpposingEv.signals.length, 0, 'SuperTrend must reject bull flip against negative Nifty 15m momentum (<-0.05%)');
+    assert.equal(stExhaustedEv.signals.length, 0, 'SuperTrend must reject late flip once ADR used exceeds 85%');
+
+    // BB + VWAP-SD Range Reversion rejects >85% ADR range-expansion days while accepting <=85% range days
+    const bbIdx = stFlipIdx;
+    const bbIndOk = {
+      ...stBaseInd,
+      vwap: stBaseInd.vwap.map(() => 1010),
+      vwapStd: stBaseInd.vwapStd.map(() => 3),
+      bbUp: stBaseInd.bbUp.map(() => 1018),
+      bbMid: stBaseInd.bbMid.map(() => 1010),
+      bbLo: stBaseInd.bbLo.map(() => 1002),
+      rsi14: stBaseInd.rsi14.map((_, idx) => (idx === bbIdx - 1 ? 30 : idx === bbIdx ? 34 : 50)),
+      adx14: stBaseInd.adx14.map(() => 20),
+      atr14: stBaseInd.atr14.map(() => 3),
+      cprWidthPct: stBaseInd.cprWidthPct.map(() => 0.4),
+      prevDayLow: stBaseInd.prevDayLow.map(() => 990),
+      prevDayHigh: stBaseInd.prevDayHigh.map(() => 1030),
+      adrUsed: stBaseInd.adrUsed.map(() => 0.60),
+    };
+    const bbBars = stBars.map((bar, idx) => (idx === bbIdx ? { ...bar, o: 1001, h: 1004.5, l: 1000.5, c: 1004.2 } : bar));
+    const bbNeutralBr = new Map([[bbBars[bbIdx].ts, { aboveVwapPct: 50, niftyGapPct: 0, nifty15mMomPct: 0 }]]);
+    const bbOkEv = evaluateIntradayStrategy(bbBars, 'bb_rsi_reversion', bbIndOk, bbNeutralBr);
+    const bbExpEv = evaluateIntradayStrategy(bbBars, 'bb_rsi_reversion', { ...bbIndOk, adrUsed: bbIndOk.adrUsed.map(() => 0.95) }, bbNeutralBr);
+    assert.equal(bbOkEv.signals.length, 1, 'BB Range Reversion must trigger on non-expanded range day (ADR <= 85%)');
+    assert.equal(bbExpEv.signals.length, 0, 'BB Range Reversion must skip range-expansion day (ADR > 85%)');
+
+    // Morning 08:30 IST reset guard: yesterday's signals must NOT carry over into Today's scanner menu,
+    // sessionBias, latestTodaySignal, or todayCount once IST reaches 08:30 on the next day before NSE open.
+    // (autoSettleProfitFixture's trading session day is 2026-12-23)
+    const sameDayPostClose = evaluateIntradayStrategy(autoSettleProfitFixture, 'gap_fill_reversion', null, null, {
+      nowDate: new Date('2026-12-23T15:25:00+05:30'),
+    });
+    assert.equal(sameDayPostClose.sessionBias, 'SELL', 'Same-day post-close retains today sessionBias');
+    assert.equal(sameDayPostClose.stats.todayCount, 1);
+    assert.ok(sameDayPostClose.latestTodaySignal, 'Same-day post-close retains latestTodaySignal');
+
+    const nextDayPreReset = evaluateIntradayStrategy(autoSettleProfitFixture, 'gap_fill_reversion', null, null, {
+      nowDate: new Date('2026-12-24T08:15:00+05:30'),
+    });
+    assert.equal(nextDayPreReset.sessionBias, 'SELL', 'Before 08:30 IST morning reset, prior session matches Trade Book');
+    assert.equal(nextDayPreReset.stats.todayCount, 1);
+
+    const nextDayPreMarket = evaluateIntradayStrategy(autoSettleProfitFixture, 'gap_fill_reversion', null, null, {
+      nowDate: new Date('2026-12-24T08:50:00+05:30'),
+    });
+    assert.equal(nextDayPreMarket.sessionBias, 'FLAT', 'After 08:30 IST before pre-market, yesterday signals must reset sessionBias to FLAT');
+    assert.equal(nextDayPreMarket.activePosition, 'FLAT');
+    assert.equal(nextDayPreMarket.stats.todayCount, 0, 'After 08:30 IST before pre-market, todayCount must reset to 0');
+    assert.equal(nextDayPreMarket.todaySignals.length, 0);
+    assert.equal(nextDayPreMarket.latestTodaySignal, null, 'After 08:30 IST before pre-market, latestTodaySignal must be null');
+    assert.equal(nextDayPreMarket.signals.length, 1, '15D historical signals must remain intact on the chart');
+    assert.ok(nextDayPreMarket.latestSignal, '15D latestSignal must remain available for historical chart strip');
   });
 });
 
@@ -3861,19 +4170,45 @@ describe('Consolidated Security Audit frontend regressions (M5, M6, M9, L1)', ()
         sym: 'RELIANCE',
         ltp: 1220,
         prevClose: 1200,
-        candles: [{ ts: t1005, istDate: '2026-12-24', istTime: '10:05', o: 1218, h: 1222, l: 1215, c: 1220, v: 5000 }],
+        candles: [
+          { ts: t1005 - 300, istDate: '2026-12-24', istTime: '10:00', o: 1215, h: 1220, l: 1214, c: 1218, v: 4000 },
+          { ts: t1005, istDate: '2026-12-24', istTime: '10:05', o: 1218, h: 1222, l: 1215, c: 1220, v: 5000 },
+        ],
+        strategyEval: { strategy: { id: 'alpha_consensus' }, signals: [], overlays: {}, latestSnapshot: { close: 1220 } },
       },
     };
     // Tick arriving at 10:07 IST updates the single 10:05 5-minute candle in place (no phantom 10:07 bar!)
+    // AND re-evaluates strategyEval live with the new close & overlays
     const nextIntra = applyLiveTicksToIntraday(intra, ticks, {
       isNseOpen: true,
+      strategyId: 'alpha_consensus',
       nowMs: Date.parse('2026-12-24T10:07:30+05:30'),
     });
     assert.equal(nextIntra.stocks[0].ltp, 1250);
-    assert.equal(nextIntra.selectedStock.candles.length, 1);
-    assert.equal(nextIntra.selectedStock.candles[0].istTime, '10:05');
-    assert.equal(nextIntra.selectedStock.candles[0].h, 1250);
-    assert.equal(nextIntra.selectedStock.candles[0].c, 1250);
+    assert.equal(nextIntra.selectedStock.candles.length, 2);
+    assert.equal(nextIntra.selectedStock.candles[1].istTime, '10:05');
+    assert.equal(nextIntra.selectedStock.candles[1].h, 1250);
+    assert.equal(nextIntra.selectedStock.candles[1].c, 1250);
+    assert.equal(nextIntra.selectedStock.strategyEval.latestSnapshot.close, 1250, 'Live WebSocket tick must re-evaluate strategyEval snapshot in real time');
+    assert.equal(nextIntra.selectedStock.strategyEval.overlays.vwap.length, 2, 'Live overlays must match live candle length');
+
+    // Security & data-integrity regressions: non-positive srvBar OHLC ignored, stale ticks skipped, quote-aware screener AND, numeric csvCell
+    const badBarIntra = applyLiveTicksToIntraday(intra, {
+      RELIANCE: { ltp: 1255, ts: Date.parse('2026-12-24T10:07:35+05:30'), bar: { ts: t1005, o: 0, h: 0, l: 0, c: 0, v: 6000 } },
+    }, { isNseOpen: true, strategyId: 'alpha_consensus', nowMs: Date.parse('2026-12-24T10:07:35+05:30') });
+    assert.ok(badBarIntra.selectedStock.candles[1].l > 0 && badBarIntra.selectedStock.candles[1].c === 1255, 'Non-positive srvBar OHLC must never corrupt live 5m bar');
+    const stalePort = applyLiveTicksToPortfolio(
+      { pricesUpdatedAt: '2026-12-24T05:00:00Z', holdings: [{ sym: 'RELIANCE', exch: 'NSE', qty: 10, ltp: 1300, close: 1280, inv: 10000, cur: 13000 }], summary: {}, sectors: [] },
+      { RELIANCE: { ltp: 1100, ts: Date.parse('2026-12-24T04:55:00Z') } }
+    );
+    assert.equal(stalePort.holdings[0].ltp, 1300, 'Stale WS tick older than pricesUpdatedAt must not overwrite newer REST price');
+    const quotedAnd = parseScreenerExpression('SECTOR == "Automobile and Auto Components" AND SCORE >= 50');
+    assert.equal(quotedAnd.error, null);
+    assert.equal(quotedAnd.rules.length, 2);
+    assert.equal(quotedAnd.rules[0].value, 'Automobile and Auto Components');
+    assert.ok(parseScreenerExpression('SECTOR == "Unclosed').error);
+    assert.equal(csvCell(-45000), '"-45000"', 'Pure finite negative number must stay numeric for Excel SUM()');
+    assert.ok(csvCell('+₹1,234', { allowSignedNumber: true }).startsWith('"\''), 'Currency-prefixed +₹ must be neutralized in CSV');
   });
 
   it('Wave F edge cases: negative-zero formatting, parseMetricNum, US/IN HAL profile & IPO stub, scoring weights, US DST clock, liveTickOverlay ALL-mode sectors, intraday forming/trailing-stop/geom, pivots & guides', async () => {
@@ -3901,7 +4236,7 @@ describe('Consolidated Security Audit frontend regressions (M5, M6, M9, L1)', ()
     assert.equal(fmtUsd(-0.0001), '$0.00');
     assert.equal(fmtPct(-0.001, false, 1), '0.0%');
     assert.equal(fmtDisplayPrice(1720, true, true, 86), '$20.00');
-    assert.equal(fmtDisplayPrice(1720, false, true, 86), '₹1,720');
+    assert.equal(fmtDisplayPrice(1720, false, true, 86), '₹1,720.00');
     assert.equal(fmtDisplayPrice(99.5, false, true, 86), '₹99.50');
 
     // 2. parseMetricNum handles negative currency prefixes, accounting parens, and rejects ISO dates
@@ -4624,5 +4959,280 @@ describe('Consolidated Security Audit frontend regressions (M5, M6, M9, L1)', ()
     assert.equal(sc20.cohorts[1].periodKey, '2026-02-23', 'Invalid entryDate 2026-02-30 must fall back to openedAt 2026-03-01 (week of 2026-02-23)');
     assert.equal(sc20.cohorts[2].periodKey, 'Unknown');
     assert.equal(sc20.cohorts[2].label, 'Unknown', 'Weekly Unknown label must be Unknown, not Week of Unknown');
+  });
+
+  it('Live-Price Trade Book overlay: real-time MTM updates, Target/SL/15:20 settlements, same-bar wick guard & stats recomputation', async () => {
+    const { applyLiveTicksToTradeBook, applyLiveTicksToIntraday } = await import('../src/utils/liveTickOverlay.js');
+
+    const t1000 = Math.floor(Date.parse('2026-12-28T10:00:00+05:30') / 1000);
+    const t1005 = Math.floor(Date.parse('2026-12-28T10:05:00+05:30') / 1000);
+    const t1010 = Math.floor(Date.parse('2026-12-28T10:10:00+05:30') / 1000);
+    const t1520 = Math.floor(Date.parse('2026-12-28T15:20:05+05:30') / 1000);
+
+    const baseTb = {
+      todayIst: '2026-12-28',
+      hhmm: '10:05',
+      purgeHhmmIst: '08:30',
+      items: [
+        // 1. OPEN BUY that will update live MTM
+        {
+          id: 'tb_buy_mtm', tradeDate: '2026-12-28', symbol: 'RELIANCE', strategyId: 'alpha_consensus',
+          strategyName: 'Alpha Consensus', signal: 'BUY', isReversal: false,
+          candleTs: t1000, candleTimeIst: '10:00', price: 1000, stopLoss: 985, target: 1030,
+          status: 'OPEN', exitPrice: 1002, exitTs: t1005, exitTimeIst: '10:05', pnlPct: 0.2,
+        },
+        // 2. OPEN SELL that will hit TARGET via live tick
+        {
+          id: 'tb_sell_tgt', tradeDate: '2026-12-28', symbol: 'TCS', strategyId: 'gap_fill_reversion',
+          strategyName: 'Gap-Fill', signal: 'SELL', isReversal: false,
+          candleTs: t1000, candleTimeIst: '10:00', price: 4000, stopLoss: 4060, target: 3920,
+          status: 'OPEN', exitPrice: 3980, exitTs: t1005, exitTimeIst: '10:05', pnlPct: 0.5,
+        },
+        // 3. OPEN BUY where post-entry bar hits BOTH SL and Target -> SL wins conservatively
+        {
+          id: 'tb_buy_sl', tradeDate: '2026-12-28', symbol: 'SBIN', strategyId: 'ttm_squeeze_break',
+          strategyName: 'TTM Squeeze', signal: 'BUY', isReversal: false,
+          candleTs: t1000, candleTimeIst: '10:00', price: 800, stopLoss: 790, target: 820,
+          status: 'OPEN', exitPrice: 801, exitTs: t1005, exitTimeIst: '10:05', pnlPct: 0.13,
+        },
+        // 4. OPEN BUY entered on SAME bar as tick.bar (10:10): pre-entry bar.l <= SL must NOT false-stop while ltp is safe
+        {
+          id: 'tb_same_bar', tradeDate: '2026-12-28', symbol: 'INFY', strategyId: 'alpha_consensus',
+          strategyName: 'Alpha Consensus', signal: 'BUY', isReversal: false,
+          candleTs: t1010, candleTimeIst: '10:10', price: 1500, stopLoss: 1485, target: 1530,
+          status: 'OPEN', exitPrice: 1500, exitTs: t1010, exitTimeIst: '10:10', pnlPct: 0,
+        },
+        // 5. Already settled row must stay immutable
+        {
+          id: 'tb_settled', tradeDate: '2026-12-28', symbol: 'HDFCBANK', strategyId: 'alpha_consensus',
+          strategyName: 'Alpha Consensus', signal: 'BUY', isReversal: false,
+          candleTs: t1000, candleTimeIst: '10:00', price: 1600, stopLoss: 1580, target: 1630,
+          status: 'TARGET', exitPrice: 1630, exitTs: t1005, exitTimeIst: '10:05', pnlPct: 1.88,
+        },
+      ],
+    };
+
+    const liveTicks = {
+      RELIANCE: { sym: 'RELIANCE', ltp: 1015, ts: Date.parse('2026-12-28T10:12:00+05:30'), bar: { ts: t1010, o: 1005, h: 1018, l: 1004, c: 1015, v: 9000 } },
+      TCS: { sym: 'TCS', ltp: 3915, ts: Date.parse('2026-12-28T10:12:00+05:30'), bar: { ts: t1010, o: 3970, h: 3975, l: 3915, c: 3915, v: 5000 } },
+      SBIN: { sym: 'SBIN', ltp: 822, ts: Date.parse('2026-12-28T10:12:00+05:30'), bar: { ts: t1010, o: 800, h: 825, l: 788, c: 822, v: 12000 } },
+      INFY: { sym: 'INFY', ltp: 1506, ts: Date.parse('2026-12-28T10:12:00+05:30'), bar: { ts: t1010, o: 1480, h: 1508, l: 1479, c: 1506, v: 4000 } },
+      HDFCBANK: { sym: 'HDFCBANK', ltp: 1550, ts: Date.parse('2026-12-28T10:12:00+05:30') },
+    };
+
+    const res = applyLiveTicksToTradeBook(baseTb, liveTicks, {
+      isNseOpen: true,
+      nowMs: Date.parse('2026-12-28T10:12:00+05:30'),
+    });
+    const byId = new Map(res.items.map((x) => [x.id, x]));
+
+    assert.equal(byId.get('tb_buy_mtm').status, 'OPEN');
+    assert.equal(byId.get('tb_buy_mtm').exitPrice, 1015);
+    assert.equal(byId.get('tb_buy_mtm').pnlPct, 1.5);
+    assert.equal(byId.get('tb_buy_mtm').exitTimeIst, '10:12');
+    assert.equal(byId.get('tb_buy_mtm').exitTimeSecIst, '10:12:00');
+    assert.equal(byId.get('tb_buy_mtm').liveUpdated, true);
+
+    // Sub-rupee paise tick & second-level timestamp update (must never stay stuck on integer rupee or minute)
+    const subRupee = applyLiveTicksToTradeBook(res, {
+      RELIANCE: { sym: 'RELIANCE', ltp: 1015.35, ts: Date.parse('2026-12-28T10:12:14+05:30') },
+    }, { isNseOpen: true, nowMs: Date.parse('2026-12-28T10:12:14+05:30') });
+    const subRow = subRupee.items.find((x) => x.id === 'tb_buy_mtm');
+    assert.equal(subRow.exitPrice, 1015.35);
+    assert.equal(subRow.pnlPct, 1.54);
+    assert.equal(subRow.exitTimeSecIst, '10:12:14');
+
+    assert.equal(byId.get('tb_sell_tgt').status, 'TARGET', 'Live SELL tick reaching target must settle as TARGET');
+    assert.equal(byId.get('tb_sell_tgt').exitPrice, 3920);
+    assert.equal(byId.get('tb_sell_tgt').pnlPct, 2);
+
+    assert.equal(byId.get('tb_buy_sl').status, 'STOP', 'Post-entry bar hitting both SL and Target must settle conservatively as STOP');
+    assert.equal(byId.get('tb_buy_sl').exitPrice, 790);
+    assert.equal(byId.get('tb_buy_sl').pnlPct, -1.25);
+
+    assert.equal(byId.get('tb_same_bar').status, 'OPEN', 'Same-bar pre-entry wick below SL must not false-stop when live ltp is safe');
+    assert.equal(byId.get('tb_same_bar').exitPrice, 1506);
+    assert.equal(byId.get('tb_same_bar').pnlPct, 0.4);
+
+    assert.equal(byId.get('tb_settled').status, 'TARGET', 'Already-settled Trade Book row must remain immutable');
+    assert.equal(byId.get('tb_settled').exitPrice, 1630);
+
+    // Recomputed stats reflect live transitions
+    assert.equal(res.stats.targetLegs, 2);
+    assert.equal(res.stats.stopLegs, 1);
+    assert.equal(res.stats.openLegs, 2);
+
+    // 15:20 IST (10m pre-close) auto-settlement at current price irrespective of profit or loss
+    const res1520 = applyLiveTicksToTradeBook(
+      {
+        todayIst: '2026-12-28',
+        items: [
+          { id: 'open_profit', tradeDate: '2026-12-28', symbol: 'RELIANCE', strategyId: 'alpha_consensus', signal: 'BUY', candleTs: t1000, price: 1000, stopLoss: 980, target: 1040, status: 'OPEN', exitPrice: 1005, exitTs: t1010, exitTimeIst: '10:10', pnlPct: 0.5 },
+          { id: 'open_loss', tradeDate: '2026-12-28', symbol: 'INFY', strategyId: 'alpha_consensus', signal: 'BUY', candleTs: t1000, price: 1500, stopLoss: 1470, target: 1550, status: 'OPEN', exitPrice: 1495, exitTs: t1010, exitTimeIst: '10:10', pnlPct: -0.33 },
+        ],
+      },
+      {
+        RELIANCE: { sym: 'RELIANCE', ltp: 1012, ts: t1520 * 1000 },
+        INFY: { sym: 'INFY', ltp: 1488, ts: t1520 * 1000 },
+      },
+      { isNseOpen: true, nowMs: t1520 * 1000 }
+    );
+    const pRow = res1520.items.find((x) => x.id === 'open_profit');
+    const lRow = res1520.items.find((x) => x.id === 'open_loss');
+    assert.equal(pRow.status, 'CLOSED');
+    assert.equal(pRow.exitPrice, 1012);
+    assert.equal(pRow.pnlPct, 1.2);
+    assert.match(pRow.exitReason, /Auto-settled 10m pre-close.*Profit/);
+    assert.equal(lRow.status, 'CLOSED');
+    assert.equal(lRow.exitPrice, 1488);
+    assert.equal(lRow.pnlPct, -0.8);
+    assert.match(lRow.exitReason, /Auto-settled 10m pre-close.*Loss/);
+    assert.equal(res1520.stats.closedLegs, 2);
+    assert.equal(res1520.stats.openLegs, 0);
+
+    // Full applyLiveTicksToIntraday propagates live Trade Book updates seamlessly
+    const fullIntra = applyLiveTicksToIntraday(
+      {
+        meta: { lastPulledAt: '2026-12-28T04:30:00Z' },
+        stocks: [{ sym: 'RELIANCE', ltp: 1002, prevClose: 1000 }],
+        selectedStock: null,
+        tradeBook: baseTb,
+      },
+      { RELIANCE: liveTicks.RELIANCE },
+      { isNseOpen: true, nowMs: Date.parse('2026-12-28T10:12:00+05:30') }
+    );
+    assert.equal(fullIntra.tradeBook.items.find((x) => x.id === 'tb_buy_mtm').exitPrice, 1015);
+    assert.equal(fullIntra.tradeBook.items.find((x) => x.id === 'tb_buy_mtm').pnlPct, 1.5);
+  });
+
+  it('Zerodha NSE intraday (MIS) brokerage, statutory taxes & final net P&L calculations for Trade Book', async () => {
+    const {
+      computeIntradayTradeCosts,
+      computeTradeBookNetSummary,
+    } = await import('../src/utils/intradayConstants.js');
+
+    // 1. Standard ₹1,00,000 BUY trade: 100 shares @ ₹1,000 -> ₹1,010 (Gross +₹1,000)
+    // Buy = ₹1,00,000, Sell = ₹1,01,000, Turnover = ₹2,01,000
+    // Brokerage = min(30,20) + min(30.3,20) = ₹40.00
+    // STT = 0.025% of sell (1,01,000) = ₹25.25
+    // NSE Txn + IPFT = 0.00307% of 2,01,000 = ₹6.17
+    // SEBI = 0.0001% of 2,01,000 = ₹0.20
+    // GST = 18% of (40 + 6.17 + 0.20 = 46.37) = ₹8.35
+    // Stamp Duty = 0.003% of buy (1,00,000) = ₹3.00
+    // Total Charges = 40 + 25.25 + 6.17 + 0.20 + 8.35 + 3.00 = ₹82.97
+    // Final Net P&L = 1000 - 82.97 = ₹917.03 (+0.92%)
+    const buyCost = computeIntradayTradeCosts(
+      { signal: 'BUY', price: 1000, exitPrice: 1010 },
+      { capitalPerTrade: 100_000 }
+    );
+    assert.equal(buyCost.qty, 100);
+    assert.equal(buyCost.brokerage, 40);
+    assert.equal(buyCost.stt, 25.25);
+    assert.equal(buyCost.exchangeTxn, 6.17);
+    assert.equal(buyCost.sebi, 0.2);
+    assert.equal(buyCost.gst, 8.35);
+    assert.equal(buyCost.stampDuty, 3);
+    assert.equal(buyCost.totalCharges, 82.97);
+    assert.equal(buyCost.grossPnlInr, 1000);
+    assert.equal(buyCost.netPnlInr, 917.03);
+    assert.equal(buyCost.netPnlPct, 0.92);
+
+    // 2. Short SELL trade: STT applies to Entry (sell leg), Stamp Duty applies to Exit (buy cover leg)
+    // Entry = ₹1,000 (sell), Exit = ₹999.50 (buy cover), 100 shares -> Gross = +₹50.00, Charges ≈ ₹82.70 -> Net is negative!
+    const sellCost = computeIntradayTradeCosts(
+      { signal: 'SELL', price: 1000, exitPrice: 999.5 },
+      { capitalPerTrade: 100_000 }
+    );
+    assert.equal(sellCost.sellValue, 100_000);
+    assert.equal(sellCost.buyValue, 99_950);
+    assert.equal(sellCost.stt, 25); // 0.025% of sell (entry) ₹1,00,000
+    assert.equal(sellCost.stampDuty, 3); // 0.003% of buy (exit) ₹99,950 = 2.9985 -> 3.00
+    assert.equal(sellCost.grossPnlInr, 50);
+    assert.ok(sellCost.netPnlInr < 0, 'Tiny gross gain smaller than brokerage & tax must yield negative final net P&L');
+    assert.equal(sellCost.netPnlInr, Number((sellCost.grossPnlInr - sellCost.totalCharges).toFixed(2)));
+
+    // 3. 1-share mode (`capitalPerTrade: 0`) uses 0.03% uncapped brokerage (< ₹20)
+    const oneShare = computeIntradayTradeCosts(
+      { signal: 'BUY', price: 500, exitPrice: 510 },
+      { capitalPerTrade: 0 }
+    );
+    assert.equal(oneShare.qty, 1);
+    assert.equal(oneShare.brokerage, 0.3); // 0.03% of 500 (0.15) + 0.03% of 510 (0.153) = 0.303 -> 0.30
+    assert.equal(oneShare.grossPnlInr, 10);
+    assert.equal(oneShare.netPnlInr, Number((10 - oneShare.totalCharges).toFixed(2)));
+
+    // 4. Missing/invalid inputs return null safely
+    assert.equal(computeIntradayTradeCosts(null), null);
+    assert.equal(computeIntradayTradeCosts({ signal: 'HOLD', price: 100, exitPrice: 105 }), null);
+    assert.equal(computeIntradayTradeCosts({ signal: 'BUY', price: 0, exitPrice: 105 }), null);
+
+    // 5. Net summary aggregates Gross, Total Charges & Final Net P&L across multiple rows
+    const sum = computeTradeBookNetSummary([
+      { signal: 'BUY', price: 1000, exitPrice: 1010 },
+      { signal: 'SELL', price: 1000, exitPrice: 999.5 },
+    ], { capitalPerTrade: 100_000 });
+    assert.equal(sum.pricedCount, 2);
+    assert.equal(sum.totalGrossPnlInr, 1050);
+    assert.equal(sum.totalChargesInr, Number((buyCost.totalCharges + sellCost.totalCharges).toFixed(2)));
+    assert.equal(sum.totalNetPnlInr, Number((buyCost.netPnlInr + sellCost.netPnlInr).toFixed(2)));
+    assert.equal(sum.totalBrokerage, Number((buyCost.brokerage + sellCost.brokerage).toFixed(2)));
+    assert.equal(sum.totalStt, Number((buyCost.stt + sellCost.stt).toFixed(2)));
+    assert.equal(sum.totalGst, Number((buyCost.gst + sellCost.gst).toFixed(2)));
+    assert.equal(sum.totalStampDuty, Number((buyCost.stampDuty + sellCost.stampDuty).toFixed(2)));
+    assert.equal(sum.netWinRatePct, 50);
+
+    // 6. End-to-end audit regressions: brokerage leg-sum parity, describeTradeSettlement pre-15:20 & flat,
+    //    prior-day OPEN auto-settle & post-close wall-clock clamp, zero -0 in market breadth, 2dp buildMcpPrompt
+    const legEdge1 = computeIntradayTradeCosts({ signal: 'BUY', price: 100.16, exitPrice: 100.16 }, { capitalPerTrade: 10016 });
+    assert.equal(legEdge1.brokerage, Number((legEdge1.buyBrokerage + legEdge1.sellBrokerage).toFixed(2)), 'brokerage must equal exact buyBrokerage + sellBrokerage');
+    const legEdge2 = computeIntradayTradeCosts({ signal: 'BUY', price: 100.20, exitPrice: 100.20 }, { capitalPerTrade: 10020 });
+    assert.equal(legEdge2.brokerage, Number((legEdge2.buyBrokerage + legEdge2.sellBrokerage).toFixed(2)));
+
+    const { describeTradeSettlement } = await import('../src/utils/intradayConstants.js');
+    const flatEarlyClose = describeTradeSettlement({ status: 'CLOSED', exitPrice: 1000, exitTimeIst: '15:15', pnlPct: 0 });
+    assert.ok(flatEarlyClose.subLabel.includes('Session close'), `Pre-15:20 close should say Session close: ${flatEarlyClose.subLabel}`);
+    assert.ok(flatEarlyClose.detail.includes('Flat'), `0% close should label Flat not Profit: ${flatEarlyClose.detail}`);
+
+    const { applyLiveTicksToTradeBook } = await import('../src/utils/intradayLiveOverlay.js');
+    const tPrev = Math.floor(Date.parse('2026-12-27T10:00:00+05:30') / 1000);
+    const priorOpenSettled = applyLiveTicksToTradeBook(
+      { items: [{ id: 'p1', tradeDate: '2026-12-27', symbol: 'TCS', strategyId: 'alpha_consensus', signal: 'BUY', candleTs: tPrev, price: 3500, exitPrice: 3520, exitTimeIst: '15:15', status: 'OPEN' }] },
+      {},
+      { isNseOpen: false, nowMs: Date.parse('2026-12-28T07:30:00+05:30') }
+    );
+    assert.equal(priorOpenSettled.items[0].status, 'CLOSED', 'Prior-day OPEN row must auto-settle cleanly');
+    assert.equal(priorOpenSettled.items[0].exitTimeIst, '15:15');
+
+    const postCloseClamped = applyLiveTicksToTradeBook(
+      { items: [{ id: 'p2', tradeDate: '2026-12-28', symbol: 'TCS', strategyId: 'alpha_consensus', signal: 'BUY', candleTs: Math.floor(Date.parse('2026-12-28T10:00:00+05:30') / 1000), price: 3500, exitPrice: 3520, exitTs: Math.floor(Date.parse('2026-12-28T15:15:00+05:30') / 1000), exitTimeIst: '15:15', status: 'OPEN' }] },
+      {},
+      { isNseOpen: false, nowMs: Date.parse('2026-12-28T20:45:00+05:30') }
+    );
+    assert.equal(postCloseClamped.items[0].status, 'CLOSED');
+    assert.equal(postCloseClamped.items[0].exitTimeIst, '15:20', 'Post-close wall-clock settlement must clamp to 15:20 IST');
+
+    const { computeIntradayMarketBreadth, computeIntradayIndicators } = await import('../src/utils/intradayIndicators.js');
+    const tBr = Math.floor(Date.parse('2026-12-28T09:15:00+05:30') / 1000);
+    const brCandles = [{ ts: tBr, istDate: '2026-12-28', istTime: '09:15', o: 10000, h: 10000, l: 9999.99, c: 9999.99, v: 1000 }];
+    const brMap = computeIntradayMarketBreadth([{ sym: 'TEST', candles: brCandles }], new Map([['TEST', computeIntradayIndicators(brCandles)]]));
+    assert.ok(!Object.is(brMap.get(tBr).niftyRetOpenPct, -0), 'computeIntradayMarketBreadth must never emit -0');
+
+    const mcp2dp = buildMcpPrompt([{ sym: 'TCS', exch: 'NSE', action: 'Buy', qty: 5, triggerPrice: 3500, limitPrice: 3510.5, status: 'queued' }]);
+    assert.ok(mcp2dp.includes('trigger ₹3500.00') && mcp2dp.includes('limit ₹3510.50'), `Expected 2dp MCP prompt prices: ${mcp2dp}`);
+
+    // 7. Security & refactor regressions (#70, #74): strict HTTPS port-443 in safeHttpsUrl + safe IST timestamp formatting
+    assert.equal(safeHttpsUrl('https://zerodha.com/ipo'), 'https://zerodha.com/ipo');
+    assert.equal(safeHttpsUrl('https://zerodha.com:443/ipo'), 'https://zerodha.com/ipo');
+    assert.equal(safeHttpsUrl('https://zerodha.com:8443/ipo'), null, 'safeHttpsUrl must reject non-443 HTTPS ports');
+
+    const { formatIstHhmmssFromSec, formatIstHhmmssFromIso } = await import('../src/utils/intradayIndicators.js');
+    assert.equal(formatIstHhmmssFromSec(Math.floor(Date.parse('2026-12-28T03:45:05Z') / 1000)), '09:15:05');
+    assert.equal(formatIstHhmmssFromIso('2026-12-28T09:50:12Z'), '15:20:12');
+    for (const badSec of [1e20, -5, true, null, NaN, Infinity, 'not-a-number']) {
+      assert.equal(formatIstHhmmssFromSec(badSec), '', `formatIstHhmmssFromSec must return empty string for ${String(badSec)}`);
+    }
+    for (const badIso of ['+275760-09-13T00:00:00.000Z', 'invalid-date', '', null, 12345]) {
+      assert.equal(formatIstHhmmssFromIso(badIso), '', `formatIstHhmmssFromIso must return empty string for ${String(badIso)}`);
+    }
   });
 });

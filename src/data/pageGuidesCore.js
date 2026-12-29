@@ -435,19 +435,19 @@ export const CORE_PAGE_GUIDES = {
     group: 'Getting Started',
     tagline: 'Unified dual-market portfolio workbench for India (NSE/BSE) and US (NASDAQ/NYSE) investors.',
     summary:
-      'Meridian brings multi-broker holdings (including official Zerodha Kite Connect API & opt-in live WebSocket ticks), 1,050+ verified India & US stocks backed by a 7-Gate Integrity Audit, 49 customizable indicators, Nifty 50 5-minute Intraday Desk, 08:15 IST WhatsApp Global Cues, Signal Paper Trading, institutional risk & attribution labs, Indian tax compliance, and Market Academy into one calm local-first workspace.',
+      'Meridian brings multi-broker holdings (including official Zerodha Kite Connect API & auto 09:00 IST pre-market WebSocket live ticks), exact 2-decimal stock prices across 1,050+ verified India & US stocks backed by a 7-Gate Integrity Audit, 49 customizable indicators, Nifty 50 5-minute Intraday Desk (10 strategies, live Trade Book, 15:20 auto-settlement & Zerodha MIS Brokerage/Tax Net P&L), 08:15 IST WhatsApp Global Cues, 08:20 IST YouTube IPO Video Analysis, Signal Paper Trading, institutional risk & attribution labs, Indian tax compliance, and Market Academy into one calm local-first workspace.',
     benefits: [
-      { title: 'One verified view for India + US wealth', detail: 'Track Indian stocks (with optional Kite Connect live WebSocket ticks), US equities (USD/INR with 08:00 IST FX sync), mutual funds, FDs, and cash with live 7-Gate Integrity Audit provenance.' },
-      { title: 'Intraday desk & institutional analytics', detail: 'Run zoomable 5m Nifty 50 intraday strategies with a Target-Met Trade Book, 08:15 IST WhatsApp Global Cues, Signal Paper Trading, VaR crisis stress tests, 5-Factor & Brinson attribution, DCF valuation, and 1,000-path FIRE simulations.' },
+      { title: 'One verified view for India + US wealth', detail: 'Track Indian stocks (with automatic 09:00 IST Kite Connect WebSocket live ticks), US equities (USD/INR with 08:00 IST FX sync), mutual funds, FDs, and cash with 2-decimal precision and 7-Gate Integrity Audit provenance.' },
+      { title: 'Intraday desk, IPO video scanner & quant labs', detail: 'Run zoomable 15D 5m Nifty 50 strategies with a live-tick Trade Book (15:20 auto-settle & MIS Brokerage/Tax hover breakdown), 08:15 IST WhatsApp Global Cues, 08:20 IST Vibhor Varshney IPO Video Analysis, Signal Paper Trading, VaR crisis stress tests, 5-Factor & Brinson attribution, DCF valuation, and 1,000-path FIRE simulations.' },
       { title: 'Tax & execution discipline', detail: 'Plan ₹1.25L LTCG harvesting, export ITR Schedule 112A & Schedule FA packs, and stage orders calmly before broker execution.' },
     ],
     steps: [
       { title: 'Sign in to open your workspace', detail: 'Click Log in or Open Workbench in the top header to sign in with Google, GitHub, or LinkedIn.' },
-      { title: 'Connect Kite Connect or upload CSV', detail: 'Connect official Zerodha Kite Connect for live WebSocket & official 1D/5m feeds, sync INDmoney/Groww/Upstox/Dhan/Angel One/ICICI Direct, or upload a holdings CSV.' },
+      { title: 'Connect Kite Connect or upload CSV', detail: 'Connect official Zerodha Kite Connect for auto 09:00 IST WebSocket live ticks & official 1D/5m feeds, sync INDmoney/Groww/Upstox/Dhan/Angel One/ICICI Direct, or upload a holdings CSV.' },
       { title: 'Use Guidebook (?) & Data Sources inside', detail: 'Once inside the workbench, click the Guidebook icon (?) for a step-by-step walkthrough on any screen, or open Data Sources to inspect live feed provenance and the 7-Gate Integrity Audit.' },
     ],
     proTips: [
-      'Explore the interactive preview tabs (including 08:15 Open and Intraday 5m), Capabilities directory, and How It Works sections below — cleanly responsive on desktop, tablet, and mobile.',
+      'Explore the interactive preview tabs (including 08:15 Open, Intraday 5m, and IPOs · Video), Capabilities directory, and How It Works sections below — cleanly responsive on desktop, tablet, and mobile.',
     ],
     relatedTabs: ['overview'],
   },

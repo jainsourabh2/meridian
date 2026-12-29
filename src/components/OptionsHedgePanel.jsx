@@ -182,11 +182,11 @@ export default function OptionsHedgePanel({ portfolio }) {
               <input className="input num" type="number" min="1" value={qty} onChange={(e) => { hydratedRef.current = true; setQty(e.target.value); }} />
             </label>
             <label style={{ fontSize: 'var(--text-xs)' }}>
-              Call OTM: <strong>+{callOtmPct}% (₹{callStrike})</strong>
+              Call OTM: <strong>+{callOtmPct}% ({fmtInrExact(callStrike)})</strong>
               <input type="range" min="1" max="20" value={callOtmPct} onChange={(e) => setCallOtmPct(Number(e.target.value))} style={{ width: '100%' }} />
             </label>
             <label style={{ fontSize: 'var(--text-xs)' }}>
-              Put OTM: <strong>-{putOtmPct}% (₹{putStrike})</strong>
+              Put OTM: <strong>-{putOtmPct}% ({fmtInrExact(putStrike)})</strong>
               <input type="range" min="1" max="20" value={putOtmPct} onChange={(e) => setPutOtmPct(Number(e.target.value))} style={{ width: '100%' }} />
             </label>
             <label style={{ fontSize: 'var(--text-xs)' }}>
@@ -207,8 +207,8 @@ export default function OptionsHedgePanel({ portfolio }) {
             </div>
             <div className="admin-kpi">
               <span>Breakeven Price</span>
-              <strong>₹{stockSim.breakeven}</strong>
-              <small>{stockSim.annualizedYieldPct != null ? `Ann. call yield ${stockSim.annualizedYieldPct}%` : `Spot ₹${safeSpot}`}</small>
+              <strong>{fmtInrExact(stockSim.breakeven)}</strong>
+              <small>{stockSim.annualizedYieldPct != null ? `Ann. call yield ${stockSim.annualizedYieldPct}%` : `Spot ${fmtInrExact(safeSpot)}`}</small>
             </div>
             <div className="admin-kpi">
               <span>Max Profit / Max Loss</span>
@@ -273,7 +273,7 @@ export default function OptionsHedgePanel({ portfolio }) {
 
           <div className="admin-kpis num">
             <div className="admin-kpi"><span>Hedged Portfolio{isDemoVal ? ' (Sample)' : ''}</span><strong>{fmtLakh(portHedge.portfolioValue)}</strong><small>Beta {portHedge.portfolioBeta}</small></div>
-            <div className="admin-kpi"><span>Nifty Put Hedge Sizing</span><strong>{portHedge.lotsNeeded} lot{portHedge.lotsNeeded === 1 ? '' : 's'} ({portHedge.strike} PE)</strong><small>Est. ₹{portHedge.putPrice}/unit · Δ {portHedge.putDelta}</small></div>
+            <div className="admin-kpi"><span>Nifty Put Hedge Sizing</span><strong>{portHedge.lotsNeeded} lot{portHedge.lotsNeeded === 1 ? '' : 's'} ({portHedge.strike} PE)</strong><small>Est. {fmtInrExact(portHedge.putPrice)}/unit · Δ {portHedge.putDelta}</small></div>
             <div className="admin-kpi"><span>Insurance Cost</span><strong className="warn-text">{fmtInr(portHedge.totalPremium)}</strong><small>{portHedge.premiumPct}% of portfolio ({portHedge.annualizedCostPct}% ann.)</small></div>
           </div>
 

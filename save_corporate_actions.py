@@ -2,22 +2,20 @@
 """Save or merge upcoming corporate actions JSON into SQLite (data/meridian.db)."""
 import argparse
 import os
-import re
 import sys
-from datetime import datetime, timezone
 
 PROJ = os.path.dirname(os.path.abspath(__file__))
 if PROJ not in sys.path:
     sys.path.insert(0, PROJ)
 import db
-from index_sync_common import load_json, opt_float as _opt_float
+from index_sync_common import clean_str, load_json, opt_float as _opt_float
+
+
+MAX_CA_ITEMS = 2000
 
 
 def _opt_str(v, default=None, max_len=500):
-    if v is None or isinstance(v, (dict, list, bool)):
-        return default
-    s = re.sub(r"[\x00-\x1f\x7f]+", " ", str(v)).strip()
-    return s[:max_len] if s else default
+    return clean_str(v, default=default, max_len=max_len)
 
 
 def build_ca_row(it):
@@ -64,16 +62,20 @@ def main():
     ap.add_argument("--db", default="", help="Optional path to meridian.db")
     args = ap.parse_args()
 
-    payload = load_json(args.file, {})
+    try:
+        payload = load_json(args.file, {}, missing_ok=False)
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        raise SystemExit(f"Failed to read --file: {exc}") from exc
     if isinstance(payload, list):
         payload = {"items": payload}
     elif not isinstance(payload, dict):
         payload = {}
 
-    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    now = db.utc_now_iso()
     updated_at = _opt_str(payload.get("updatedAt"), now, max_len=64)
     source = _opt_str(payload.get("source"), "NSE India & company filings", max_len=300)
-    items = payload.get("items") if isinstance(payload.get("items"), list) else []
+    raw_items = payload.get("items")
+    items = raw_items[:MAX_CA_ITEMS] if isinstance(raw_items, list) else []
 
     conn = db.get_conn(args.db or None)
     try:

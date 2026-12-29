@@ -230,7 +230,7 @@ export function saveKiteCredentials({ apiKey, apiSecret, clearSecret = false, cl
   return { ok: true, status: getKiteStatus({ isAdmin: true }) };
 }
 
-export function clearKiteSession({ clearCredentials = false, expectedAccessToken = '' } = {}) {
+export function clearKiteSession({ clearCredentials = false, expectedAccessToken = '', reason = 'Kite Connect session ended.' } = {}) {
   if (typeof clearCredentials !== 'boolean') {
     return { ok: false, error: 'clearCredentials must be a boolean.' };
   }
@@ -248,8 +248,21 @@ export function clearKiteSession({ clearCredentials = false, expectedAccessToken
   delete next.userName;
   next.updatedAt = new Date().toISOString();
   store.saveKiteConnectMeta(next);
-  notifySessionCleared('Kite Connect session ended.');
+  notifySessionCleared(String(reason || 'Kite Connect session ended.'));
   return { ok: true, status: getKiteStatus({ isAdmin: true }) };
+}
+
+/**
+ * Lightweight authenticated probe to detect revoked/expired Kite access tokens when
+ * WebSocket HTTP 403 upgrade failures surface generically as close code 1006.
+ */
+export async function probeKiteSessionHealth() {
+  return kiteApiRequest('/user/profile', {
+    method: 'GET',
+    requireSession: true,
+    timeoutMs: 8_000,
+    maxBytes: 64 * 1024,
+  });
 }
 
 async function resolveKiteApiTarget(pathWithQuery) {

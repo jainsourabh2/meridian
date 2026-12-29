@@ -4,9 +4,7 @@ import argparse
 import json
 import math
 import os
-import re
 import sys
-from datetime import datetime, timezone
 
 PROJ = os.path.dirname(os.path.abspath(__file__))
 if PROJ not in sys.path:
@@ -14,7 +12,7 @@ if PROJ not in sys.path:
 import db
 import canonical_indicators as ci
 import metrics
-from index_sync_common import MAX_JSON_BYTES, load_json, read_regular_bytes_nofollow, safe_float
+from index_sync_common import MAX_JSON_BYTES, clean_str, clean_sub, load_json, read_regular_bytes_nofollow, safe_float, sanitize_sym
 from portfolio_enrichment import compute_tech_from_candles, derive_implied_us_fx, detect_split_ratio, scale_series_prices, scale_tech_prices, sync_tech_with_live_ltp
 
 FUND_KEYS = (
@@ -27,28 +25,34 @@ def _is_admin_sub(conn, sub):
     return db.is_admin_sub(conn, sub)
 
 
+def _clean_fund_scalar(val, max_len=600):
+    return clean_str(val, default=None, max_len=max_len)
+
+
 def _normalize_fund_dict(fund, name, tier):
     if not isinstance(fund, dict):
-        fund = {}
+        src = {}
     else:
-        fund = dict(fund)
-    if not str(fund.get("name") or "").strip():
-        fund["name"] = name
-    if not str(fund.get("tier") or "").strip():
-        fund["tier"] = tier
+        src = fund
+    out = {
+        "name": _clean_fund_scalar(src.get("name"), 160) or name,
+        "tier": _clean_fund_scalar(src.get("tier"), 8) or tier,
+    }
     for k in FUND_KEYS:
-        val = fund.get(k)
-        if val is None or (isinstance(val, str) and not val.strip()):
-            fund[k] = "N/A"
-    return fund
+        cleaned = _clean_fund_scalar(src.get(k), 600 if k in ("summary", "bull", "bear") else 80)
+        out[k] = cleaned if cleaned is not None else "N/A"
+    return out
 
 
-def load_fund_json(raw_arg, name, tier):
-    """Parse fundamentals JSON string or @file path with bounded byte size, no-symlink open, and default fields."""
+def load_fund_json(raw_arg, name, tier, allow_file_ref=False):
+    """Parse fundamentals JSON string or CLI @file path with bounded byte size, no-symlink open, and scalar validation."""
+    is_file_ref = isinstance(raw_arg, str) and raw_arg.startswith("@")
     try:
         if isinstance(raw_arg, dict):
             fund = raw_arg
-        elif isinstance(raw_arg, str) and raw_arg.startswith("@"):
+        elif is_file_ref:
+            if not allow_file_ref:
+                raise ValueError("File reference (@path) is only allowed via --fund-json CLI argument.")
             raw_bytes = read_regular_bytes_nofollow(raw_arg[1:], MAX_JSON_BYTES)
             fund = json.loads(raw_bytes.decode(encoding="utf-8"))
         elif isinstance(raw_arg, str) and raw_arg.strip():
@@ -57,7 +61,11 @@ def load_fund_json(raw_arg, name, tier):
             fund = json.loads(raw_arg)
         else:
             fund = {}
-    except (ValueError, TypeError, OSError):
+        if not isinstance(fund, dict):
+            raise ValueError("Fund JSON must decode to a JSON object.")
+    except (ValueError, TypeError, OSError) as exc:
+        if is_file_ref:
+            raise SystemExit(f"Invalid --fund-json file: {exc}") from exc
         fund = {}
     return _normalize_fund_dict(fund, name, tier)
 
@@ -206,52 +214,40 @@ def upsert_watchlist_stock(conn, sub, sym, exch, mkt, payload, series, cache_ent
             ck = f"{mkt}:{sym}"
             ex_row = conn.execute("SELECT data_json FROM enrichment_cache WHERE cache_key = ?", (ck,)).fetchone()
             ex_obj = db._safe_json(ex_row["data_json"], None) if ex_row else None
-            ex_t = ex_obj.get("tech") if isinstance(ex_obj, dict) and isinstance(ex_obj.get("tech"), dict) else {}
-            new_t = cache_entry.get("tech") if isinstance(cache_entry.get("tech"), dict) else {}
-            ex_bars = ex_t.get("bars") or 0
-            new_bars = new_t.get("bars") or 0
-            block_short = (ex_bars >= 150 and new_bars < 50) or (ex_bars >= 35 and new_bars == 0)
-            is_in_ck = mkt == "IN"
-            ex_is_kite = is_in_ck and ex_t.get("techSource") == "kite"
-            new_is_kite = is_in_ck and new_t.get("techSource") == "kite"
-            ex_ser = ex_obj.get("series") if isinstance(ex_obj, dict) else None
-            ex_dt = str(ex_t.get("lastDate") or "").strip()[:10] or (
-                ex_ser[-1][0].strip()[:10]
-                if isinstance(ex_ser, list) and ex_ser and isinstance(ex_ser[-1], (list, tuple)) and ex_ser[-1] and isinstance(ex_ser[-1][0], str)
-                else ""
-            )
-            new_dt = str(new_t.get("lastDate") or "").strip()[:10]
-            block_stale = bool(ex_dt and (ex_bars >= 200 or ex_is_kite) and (not new_dt or new_dt < ex_dt))
-            block_non_kite_shorter = (
-                (not new_is_kite)
-                and ex_bars > 0
-                and new_bars < ex_bars
-                and not (new_bars >= 200 and new_dt and (not ex_dt or new_dt > ex_dt))
-            )
-            kite_downgrade = bool(
-                ex_is_kite
-                and ex_bars >= 200
-                and new_bars < ex_bars
-                and (new_bars < 200 or not (new_dt and (not ex_dt or new_dt > ex_dt)))
-            )
-            block_kite = (
-                (ex_is_kite and ex_bars >= 200 and not new_is_kite)
-                or block_stale
-                or block_non_kite_shorter
-                or (new_is_kite and ((new_bars < ex_bars and new_bars < 200) or kite_downgrade))
-            )
-            ex_f = ex_obj.get("fundamentals") if isinstance(ex_obj, dict) and isinstance(ex_obj.get("fundamentals"), dict) else {}
-            new_f = cache_entry.get("fundamentals") if isinstance(cache_entry.get("fundamentals"), dict) else {}
-            is_etf_ec = cache_entry.get("tier") == "D" or str(new_f.get("pe") or "").strip().lower() == "etf"
-            ex_fc = ci._count_populated_core(ex_f)
-            new_fc = ci._count_populated_core(new_f)
-            block_na_fund = (not is_etf_ec) and ((ex_fc >= 5 and new_fc <= 1) or (ex_fc >= 6 and new_fc <= 2))
-            if not block_short and not block_kite and not block_na_fund:
+            if ci.should_write_enrichment_cache(ex_obj, cache_entry, is_in_market=(mkt == "IN")):
                 conn.execute(
                     """INSERT INTO enrichment_cache (cache_key, data_json, updated_at) VALUES (?, ?, ?)
                        ON CONFLICT(cache_key) DO UPDATE SET data_json = excluded.data_json, updated_at = excluded.updated_at""",
                     (ck, db.safe_json_dumps(cache_entry, separators=(",", ":")), now),
                 )
+
+
+def _preserve_watchlist_tech(prev_wl_obj, prev_wl_t, prev_wl_ltp, prev_wl_close, new_wl_close, ltp, mkt, fx, keep_kite=False):
+    """Preserve prior verified watchlist technicals with FX & split rescaling and live-LTP resync."""
+    base_prev_t = prev_wl_t
+    adj_prev_close = prev_wl_close
+    fx_ratio_wl = 1.0
+    wl_split_ratio = None
+    if mkt == "US" and fx > 0 and ltp > 0:
+        prev_wl_usd = safe_float(prev_wl_obj.get("ltpUsd")) if isinstance(prev_wl_obj, dict) else None
+        old_fx_wl = derive_implied_us_fx(prev_wl_ltp, prev_wl_usd, fx)
+        if old_fx_wl and old_fx_wl > 0 and abs(fx / old_fx_wl - 1.0) >= 1e-4:
+            fx_ratio_wl = fx / old_fx_wl
+            base_prev_t = scale_tech_prices(prev_wl_t, fx_ratio_wl, px_hint=ltp)
+            adj_prev_close = (prev_wl_close * fx_ratio_wl) if (prev_wl_close and prev_wl_close > 0) else None
+    if ltp > 0:
+        sp_r_wl = detect_split_ratio(ltp, adj_prev_close, new_wl_close)
+        comb_r_wl = fx_ratio_wl * (sp_r_wl if sp_r_wl is not None else 1.0)
+        if abs(comb_r_wl - 1.0) >= 1e-4:
+            wl_split_ratio = comb_r_wl
+        tech_obj = sync_tech_with_live_ltp(
+            base_prev_t, ltp, old_close=adj_prev_close, new_prev_close=new_wl_close, allow_52w_stretch=False
+        )
+    else:
+        tech_obj = dict(base_prev_t)
+    if keep_kite:
+        tech_obj["techSource"] = "kite"
+    return tech_obj, wl_split_ratio
 
 
 def main():
@@ -288,11 +284,11 @@ def main():
         raw_exch if (is_us_pre and raw_exch in db.US_EXCH)
         else ("NASDAQ" if is_us_pre else (in_exch_hint or ("BSE" if raw_exch == "BSE" else "NSE")))
     )
-    sym = re.sub(r"^[^A-Z0-9]+", "", re.sub(r"[^A-Z0-9._&-]+", "", raw_sym))[:24]
+    sym = sanitize_sym(raw_sym, max_len=24)
     if not sym:
         raise SystemExit("--sym (or sym in --meta-file) is required.")
-    name_val = str(args.name or meta.get("name") or sym).strip()[:160] or sym
-    sector_val = str(args.sector or meta.get("sector") or "Other").strip()[:80] or "Other"
+    name_val = clean_str(args.name or meta.get("name"), sym, max_len=160) or sym
+    sector_val = clean_str(args.sector or meta.get("sector"), "Other", max_len=80) or "Other"
     raw_tier = str(args.tier or meta.get("tier") or "A").upper().strip()
     tier_val = raw_tier if raw_tier in ("A", "B", "C", "D") else "A"
 
@@ -315,13 +311,14 @@ def main():
             raise SystemExit("--prev-close is required.")
         prev_arg = 0.0
 
-    sub = (args.user_sub or "").strip()
+    sub = clean_sub(args.user_sub)
     if not sub and args.data_dir:
-        sub = os.path.basename(os.path.normpath(os.path.abspath(args.data_dir)))
+        sub = clean_sub(os.path.basename(os.path.normpath(os.path.abspath(args.data_dir))))
     if not sub or sub == "data":
         raise SystemExit("Either --user-sub or --data-dir (pointing to a user folder) is required.")
 
     raw_fund_src = args.fund_json
+    from_cli_fund = bool(raw_fund_src)
     if not raw_fund_src:
         if meta.get("fundamentals") is not None:
             raw_fund_src = meta.get("fundamentals")
@@ -329,15 +326,16 @@ def main():
             raw_fund_src = meta.get("fund")
         elif not args.meta_file:
             raise SystemExit("--fund-json is required.")
-    fund = load_fund_json(raw_fund_src, name_val, tier_val)
+    fund = load_fund_json(raw_fund_src, name_val, tier_val, allow_file_ref=from_cli_fund)
 
-    candles_path = args.candles_file or str(meta.get("candlesFile") or meta.get("candles_file") or "").strip()
+    # Never read arbitrary filesystem paths embedded in untrusted --meta-file JSON
+    candles_path = args.candles_file
     if candles_path:
         candles = load_candles_file(candles_path)
     elif isinstance(meta.get("candles"), list):
         candles = metrics.clean_candles(meta.get("candles"))
     else:
-        raise SystemExit("--candles-file (or candlesFile/candles in --meta-file) is required.")
+        raise SystemExit("--candles-file (or inline candles array in --meta-file) is required.")
 
     exch = exch_pre
     is_us = exch in db.US_EXCH
@@ -407,28 +405,9 @@ def main():
                 and ((prev_wl_bars >= 150 and cand_wl_bars < 50) or (prev_wl_bars >= 35 and cand_wl_bars == 0))
             )
             if wl_tech_preserved:
-                base_prev_t = prev_wl_t
-                adj_prev_close = prev_wl_close
-                fx_ratio_wl = 1.0
-                if mkt == "US" and fx > 0 and ltp > 0:
-                    prev_wl_usd = safe_float(prev_wl_obj.get("ltpUsd")) if isinstance(prev_wl_obj, dict) else None
-                    old_fx_wl = derive_implied_us_fx(prev_wl_ltp, prev_wl_usd, fx)
-                    if old_fx_wl and old_fx_wl > 0 and abs(fx / old_fx_wl - 1.0) >= 1e-4:
-                        fx_ratio_wl = fx / old_fx_wl
-                        base_prev_t = scale_tech_prices(prev_wl_t, fx_ratio_wl, px_hint=ltp)
-                        adj_prev_close = (prev_wl_close * fx_ratio_wl) if (prev_wl_close and prev_wl_close > 0) else None
-                if ltp > 0:
-                    sp_r_wl = detect_split_ratio(ltp, adj_prev_close, new_wl_close)
-                    comb_r_wl = fx_ratio_wl * (sp_r_wl if sp_r_wl is not None else 1.0)
-                    if abs(comb_r_wl - 1.0) >= 1e-4:
-                        wl_split_ratio = comb_r_wl
-                tech_obj = (
-                    sync_tech_with_live_ltp(base_prev_t, ltp, old_close=adj_prev_close, new_prev_close=new_wl_close, allow_52w_stretch=False)
-                    if ltp > 0
-                    else dict(base_prev_t)
+                tech_obj, wl_split_ratio = _preserve_watchlist_tech(
+                    prev_wl_obj, prev_wl_t, prev_wl_ltp, prev_wl_close, new_wl_close, ltp, mkt, fx, keep_kite=prev_wl_is_kite
                 )
-                if prev_wl_is_kite:
-                    tech_obj["techSource"] = "kite"
                 series = None
             safe_fund, tech_obj, q_flags = ci.validate_candidate_update(
                 prev_wl_f, prev_wl_t, fund, tech_obj, tier=tier_val, prev_ltp=prev_wl_ltp, next_ltp=ltp, market=mkt
@@ -436,23 +415,9 @@ def main():
             fund_quarantined = any(fl in ("QUARANTINED_NA_WIPEOUT", "QUARANTINED_SCALE_JUMP") for fl in q_flags)
             if "QUARANTINED_SHORT_SERIES" in q_flags:
                 if isinstance(prev_wl_t, dict) and ltp > 0:
-                    fx_ratio_wl = 1.0
-                    base_prev_t = prev_wl_t
-                    adj_prev_close = prev_wl_close
-                    if mkt == "US" and fx > 0:
-                        prev_wl_usd = safe_float(prev_wl_obj.get("ltpUsd")) if isinstance(prev_wl_obj, dict) else None
-                        old_fx_wl = derive_implied_us_fx(prev_wl_ltp, prev_wl_usd, fx)
-                        if old_fx_wl and old_fx_wl > 0 and abs(fx / old_fx_wl - 1.0) >= 1e-4:
-                            fx_ratio_wl = fx / old_fx_wl
-                            base_prev_t = scale_tech_prices(prev_wl_t, fx_ratio_wl, px_hint=ltp)
-                            adj_prev_close = (prev_wl_close * fx_ratio_wl) if (prev_wl_close and prev_wl_close > 0) else None
-                    sp_r_wl = detect_split_ratio(ltp, adj_prev_close, new_wl_close)
-                    comb_r_wl = fx_ratio_wl * (sp_r_wl if sp_r_wl is not None else 1.0)
-                    if abs(comb_r_wl - 1.0) >= 1e-4:
-                        wl_split_ratio = comb_r_wl
-                    tech_obj = sync_tech_with_live_ltp(base_prev_t, ltp, old_close=adj_prev_close, new_prev_close=new_wl_close, allow_52w_stretch=False)
-                    if kite_wl_protected:
-                        tech_obj["techSource"] = "kite"
+                    tech_obj, wl_split_ratio = _preserve_watchlist_tech(
+                        prev_wl_obj, prev_wl_t, prev_wl_ltp, prev_wl_close, new_wl_close, ltp, mkt, fx, keep_kite=kite_wl_protected
+                    )
                 series = None
             is_etf_wl = tier_val == "D" or str(safe_fund.get("pe") or "").strip().lower() == "etf"
             eff_f_src_wl = (str(prev_typed_wl.get("fundSource") or "") if fund_quarantined else "") or ("" if fund_quarantined else ("etf" if is_etf_wl else "watchlist"))
@@ -480,7 +445,7 @@ def main():
                 {"sym": sym, "market": mkt, "tier": tier_val, "sector": sector_val, "name": name_val}, tech_obj, fund
             )
 
-            now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            now = db.utc_now_iso()
             payload = {
                 "sym": sym, "market": mkt, "exch": exch, "currency": "USD" if is_us else "INR", "token": token_val,
                 "name": name_val, "sector": sector_val,

@@ -93,23 +93,33 @@ export function upgradeChannelSecretIfLegacy(stored, context = '') {
   return encryptChannelSecret(value, context);
 }
 
-export function migrateUserChannelSecrets(sub, cfg = null) {
-  if (!sub) return false;
-  const cur = cfg || store.getNotificationChannels(sub, false);
+function buildChannelUpgradePatch(sub, cur, decs) {
   const patch = {};
-  const nextTg = upgradeChannelSecretIfLegacy(cur.telegramBotToken, `${sub}:telegramBotToken`);
-  if (nextTg) patch.telegramBotToken = nextTg;
-  const whDec = decryptChannelSecretWithMeta(cur.webhookUrl, `${sub}:webhookUrl`);
-  if (whDec.needsUpgrade && whDec.value) {
-    patch.webhookUrl = encryptChannelSecret(whDec.value, `${sub}:webhookUrl`);
+  if (decs.tg.needsUpgrade && decs.tg.value) {
+    patch.telegramBotToken = encryptChannelSecret(decs.tg.value, `${sub}:telegramBotToken`);
+  }
+  if (decs.wh.needsUpgrade && decs.wh.value) {
+    patch.webhookUrl = encryptChannelSecret(decs.wh.value, `${sub}:webhookUrl`);
     if (cur.webhookHost) {
       patch.webhookHost = cur.webhookHost;
     } else {
-      try { patch.webhookHost = new URL(whDec.value).origin; } catch {}
+      try { patch.webhookHost = new URL(decs.wh.value).origin; } catch {}
     }
   }
-  const nextWa = upgradeChannelSecretIfLegacy(cur.whatsappSecret, `${sub}:whatsappSecret`);
-  if (nextWa) patch.whatsappSecret = nextWa;
+  if (decs.wa.needsUpgrade && decs.wa.value) {
+    patch.whatsappSecret = encryptChannelSecret(decs.wa.value, `${sub}:whatsappSecret`);
+  }
+  return patch;
+}
+
+export function migrateUserChannelSecrets(sub, cfg = null) {
+  if (!sub) return false;
+  const cur = cfg || store.getNotificationChannels(sub, false);
+  const patch = buildChannelUpgradePatch(sub, cur, {
+    tg: decryptChannelSecretWithMeta(cur.telegramBotToken, `${sub}:telegramBotToken`),
+    wh: decryptChannelSecretWithMeta(cur.webhookUrl, `${sub}:webhookUrl`),
+    wa: decryptChannelSecretWithMeta(cur.whatsappSecret, `${sub}:whatsappSecret`),
+  });
   if (!Object.keys(patch).length) return false;
   try {
     store.saveNotificationChannels(sub, patch);
@@ -155,17 +165,7 @@ export async function deliverNotificationText(
   const webhookUrl = whDec.value;
   const waSecret = waDec.value;
 
-  const upgradePatch = {};
-  if (tgDec.needsUpgrade && tgToken) upgradePatch.telegramBotToken = encryptChannelSecret(tgToken, `${sub}:telegramBotToken`);
-  if (whDec.needsUpgrade && webhookUrl) {
-    upgradePatch.webhookUrl = encryptChannelSecret(webhookUrl, `${sub}:webhookUrl`);
-    if (cfg.webhookHost) {
-      upgradePatch.webhookHost = cfg.webhookHost;
-    } else {
-      try { upgradePatch.webhookHost = new URL(webhookUrl).origin; } catch {}
-    }
-  }
-  if (waDec.needsUpgrade && waSecret) upgradePatch.whatsappSecret = encryptChannelSecret(waSecret, `${sub}:whatsappSecret`);
+  const upgradePatch = buildChannelUpgradePatch(sub, cfg, { tg: tgDec, wh: whDec, wa: waDec });
   if (Object.keys(upgradePatch).length > 0) {
     try { store.saveNotificationChannels(sub, upgradePatch); } catch {}
   }

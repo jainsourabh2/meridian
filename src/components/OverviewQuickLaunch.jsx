@@ -13,7 +13,7 @@ const QUICK_LAUNCH_GROUPS = [
       ['alerts', null, 'Alerts & Trailing Stops'],
     ],
     actions: [
-      { key: 'brokers', label: 'Brokers, Kite Connect & Live WS', kind: 'brokers' },
+      { key: 'brokers', label: 'Brokers, Kite Connect & Auto 09:00 WS', kind: 'brokers' },
       { key: 'sources', label: 'Data Sources & 7-Gate Audit', kind: 'sources' },
     ],
   },
@@ -21,7 +21,7 @@ const QUICK_LAUNCH_GROUPS = [
     label: 'Markets, Intraday & Scanners',
     items: [
       ['globalcues', null, 'Global Cues (08:15 IST + WhatsApp)'],
-      ['intraday', null, 'Intraday 5m Desk (8 Strategies · Zoom · Trade Book)'],
+      ['intraday', null, 'Intraday 5m Desk (10 Strategies · MIS Tax & 15:20 Auto-Settle)'],
       ['indices', 'india', 'Nifty 50 / 100 / 500'],
       ['indices', 'us', 'Nasdaq 100 & S&P 500'],
       ['indices', 'breadth', 'Market Breadth & Regime'],
@@ -29,7 +29,7 @@ const QUICK_LAUNCH_GROUPS = [
       ['indices', 'scanner', 'Nifty 500 Pattern Scanner'],
       ['indices', 'rotation', 'Sector Rotation (RRG)'],
       ['indices', 'backtest', '1Y Strategy Backtester'],
-      ['ipos', null, 'IPO Calendar'],
+      ['ipos', null, 'IPO Calendar & YouTube Video Analysis (08:20 IST Scan)'],
       ['actions', null, 'Corporate Actions'],
       ['earnings', null, 'Earnings Log'],
       ['holidays', null, 'Market Holidays & Hours'],
@@ -67,7 +67,7 @@ const QUICK_LAUNCH_GROUPS = [
       ['wealth', 'goals', 'Goals, SIPs & Household'],
       ['wealth', 'montecarlo', 'Monte Carlo & FIRE'],
       ['learn', null, 'Market Academy (30 Lessons)'],
-      ['profile', null, 'Scoring, IST Scheduler & Backup'],
+      ['profile', null, 'Scoring, IST Scheduler (08:00–09:00) & Backup'],
     ],
   },
 ];

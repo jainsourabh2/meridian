@@ -373,6 +373,8 @@ export async function runIndicatorSync({
 
     try {
       // Atomic dependency order: 1) Canonical index universes first -> 2) Portfolio/watchlist delta -> 3) Live DB Integrity Gate
+      let inIdxOk = true;
+      let usIdxOk = true;
       if (!isUserScoped && includeIndices && (safeMkt === 'IN' || safeMkt === 'ALL')) {
         const nRes = await runNiftyRefresh('full').catch((err) => {
           console.error('[indicators:nifty]', err?.message || err);
@@ -380,6 +382,7 @@ export async function runIndicatorSync({
         });
         if (nRes?.ok) niftyUpdated = Number(nRes.totalStocks || nRes.nifty500 || 0);
         else {
+          inIdxOk = false;
           ok = false;
           errors.push('Nifty 500 rebuild failed');
         }
@@ -392,25 +395,39 @@ export async function runIndicatorSync({
         });
         if (uRes?.ok) usUpdated = Number(uRes.totalStocks || 0);
         else {
+          usIdxOk = false;
           ok = false;
           errors.push('US indices rebuild failed');
         }
       }
 
-      try {
-        const pyRes = await runPortfolioIndicatorsPy({ userSub: cleanUserSub, market: safeMkt });
-        holdingsUpdated = pyRes.holdingsUpdated;
-        screenerTiebreaks = pyRes.screenerTiebreaks;
-        if (!pyRes.ok) {
+      // Guard against session drift: if a full canonical index rebuild failed for a market, skip advancing
+      // non-index portfolio holdings for that market so holdings never jump a session ahead of index tables.
+      let portfolioMkt = safeMkt;
+      if (!isUserScoped && includeIndices) {
+        if (safeMkt === 'IN') portfolioMkt = inIdxOk ? 'IN' : '';
+        else if (safeMkt === 'US') portfolioMkt = usIdxOk ? 'US' : '';
+        else portfolioMkt = (inIdxOk && usIdxOk) ? 'ALL' : (inIdxOk ? 'IN' : (usIdxOk ? 'US' : ''));
+      }
+
+      if (portfolioMkt) {
+        try {
+          const pyRes = await runPortfolioIndicatorsPy({ userSub: cleanUserSub, market: portfolioMkt });
+          holdingsUpdated = pyRes.holdingsUpdated;
+          screenerTiebreaks = pyRes.screenerTiebreaks;
+          if (!pyRes.ok) {
+            ok = false;
+            errors.push('Holdings indicator sync returned incomplete status');
+          }
+        } catch (err) {
           ok = false;
-          errors.push('Holdings indicator sync returned incomplete status');
+          errors.push('Holdings indicator refresh failed');
+          console.error(`[indicators:${portfolioMkt}]`, err?.message || err);
+        } finally {
+          invalidateUserCaches(isUserScoped ? cleanUserSub : undefined);
         }
-      } catch (err) {
-        ok = false;
-        errors.push('Holdings indicator refresh failed');
-        console.error(`[indicators:${safeMkt}]`, err?.message || err);
-      } finally {
-        invalidateUserCaches(isUserScoped ? cleanUserSub : undefined);
+      } else {
+        invalidateUserCaches();
       }
 
       let healthAudit = null;

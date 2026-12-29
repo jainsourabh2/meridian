@@ -1,7 +1,7 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { Calculator, Cpu, Plus, Trash2 } from 'lucide-react';
 import { apiDelete, apiGet, apiPost } from '../utils/api';
-import { fmtInr, fmtLakh, fmtUsd } from '../utils/format';
+import { fmtInr, fmtInrExact, fmtLakh, fmtUsd } from '../utils/format';
 import { computeXirr } from '../utils/xirr';
 import { getIstToday, safePositiveFx } from '../utils/planningMath';
 import IntelligenceWhatIfSection from './IntelligenceWhatIfSection';
@@ -198,7 +198,7 @@ export default function IntelligenceTab({ portfolio, marketFilter = 'ALL', fxRat
                           </td>
                           <td className="num" style={{ fontSize: 'var(--text-xs)' }}>{t.buyDate} → {t.sellDate}</td>
                           <td className="r num">{t.qty}</td>
-                          <td className="r num">{isUsT ? `${fmtUsd(t.buyPrice)} / ${fmtUsd(t.sellPrice)}` : `${t.buyPrice} / ${t.sellPrice}`}</td>
+                          <td className="r num">{isUsT ? `${fmtUsd(t.buyPrice)} / ${fmtUsd(t.sellPrice)}` : `${fmtInrExact(t.buyPrice)} / ${fmtInrExact(t.sellPrice)}`}</td>
                           <td className="r num muted">{isUsT ? fmtUsd(t.charges) : fmtInr(t.charges)}</td>
                           <td className={`r num ${net >= 0 ? 'pos' : 'neg'}`}><strong>{isUsT ? fmtUsd(net, true) : fmtInr(net, true)}</strong></td>
                           <td className="muted" style={{ fontSize: 'var(--text-xs)' }}>{t.setup || '-'}</td>

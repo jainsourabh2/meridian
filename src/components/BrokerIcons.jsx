@@ -50,7 +50,7 @@ export default function BrokerIcons({ brokers, size = 16, showLabel = false }) {
           style={{ width: size, height: size }}
         >
           {m.logo ? (
-            <img src={m.logo} alt="" className="broker-icon-img" loading="lazy" />
+            <img src={m.logo} alt="" className="broker-icon-img" loading="lazy" decoding="async" />
           ) : (
             <FileSpreadsheet size={Math.max(10, Math.round(size * 0.65))} aria-hidden="true" />
           )}

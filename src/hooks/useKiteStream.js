@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiGet } from '../utils/api';
+import { optNum } from '../utils/safePrimitives';
 import { useSessionAbort } from './useSessionAbort';
 
 const EMPTY_STREAM = {
@@ -11,31 +12,64 @@ const EMPTY_STREAM = {
 };
 
 /**
- * Opt-in real-time NSE/BSE live quote stream backed by Zerodha Kite Ticker WebSocket
+ * Real-time NSE/BSE live quote stream backed by Zerodha Kite Ticker WebSocket
  * multiplexed over Server-Sent Events (GET /api/kite/stream).
- * Defaults to OFF so Auto: Off preferences are strictly respected.
+ * Automatically turns ON when NSE pre-market begins (09:00 IST) through closing-bell flush
+ * (15:35 IST) whenever a Kite Connect daily session is active, while respecting manual
+ * user toggles (turning WS off manually stays off for the rest of the current IST session).
  */
-export function useKiteStream({ authenticated = false, sessionEpochRef = null, onToast } = {}) {
+export function useKiteStream({ authenticated = false, marketStatus = null, sessionEpochRef = null, onToast } = {}) {
   const [kiteSessionActive, setKiteSessionActive] = useState(false);
   const [liveEnabled, setLiveEnabled] = useState(false);
   const [streamStatus, setStreamStatus] = useState(EMPTY_STREAM);
   const [liveTicks, setLiveTicks] = useState(() => ({}));
+  const [reconnectSeq, setReconnectSeq] = useState(0);
   const esRef = useRef(null);
+  const reconnectTimerRef = useRef(null);
+  const reconnectAttemptsRef = useRef(0);
   const liveEnabledRef = useRef(false);
   liveEnabledRef.current = liveEnabled;
+  const streamStateRef = useRef(EMPTY_STREAM.state);
+  streamStateRef.current = streamStatus.state;
+  const wsAutoWindowRef = useRef(false);
+  const manualOffDayRef = useRef('');
+  const autoActivatedRef = useRef(false);
+  const prevWsAutoWindowRef = useRef(null);
+  const prevMarketDayRef = useRef('');
   const onToastRef = useRef(onToast);
   onToastRef.current = onToast;
   const statusSeqRef = useRef(0);
+  const wsAutoWindow = Boolean(
+    marketStatus?.wsAutoWindow ||
+    marketStatus?.state === 'preopen' ||
+    marketStatus?.state === 'open'
+  );
+  wsAutoWindowRef.current = wsAutoWindow;
+  const marketDayIst = marketStatus?.istDate || '';
+  const marketState = marketStatus?.state || 'closed';
   const { mountedRef, authRef, getEpoch, makeTrackedController, releaseController } = useSessionAbort({
     authenticated,
     sessionEpochRef,
     onReset: () => {
       statusSeqRef.current += 1;
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      reconnectAttemptsRef.current = 0;
+      manualOffDayRef.current = '';
+      autoActivatedRef.current = false;
+      prevWsAutoWindowRef.current = null;
+      prevMarketDayRef.current = '';
     },
   });
 
   useEffect(() => () => {
     statusSeqRef.current += 1;
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
   }, []);
 
   const refreshKiteStatus = useCallback(async () => {
@@ -71,10 +105,68 @@ export function useKiteStream({ authenticated = false, sessionEpochRef = null, o
       setLiveEnabled(false);
       setLiveTicks({});
       setStreamStatus(EMPTY_STREAM);
+      manualOffDayRef.current = '';
+      autoActivatedRef.current = false;
+      prevWsAutoWindowRef.current = null;
       return;
     }
     refreshKiteStatus();
   }, [authenticated, refreshKiteStatus]);
+
+  // Automatically enable Kite WebSocket when NSE pre-market begins (09:00 IST) through 15:35 IST close buffer,
+  // and cleanly reset prior-day error/auto state across session boundaries so next morning 09:00 IST always re-arms.
+  useEffect(() => {
+    if (!authenticated) return;
+    const prevWin = prevWsAutoWindowRef.current;
+    const prevDay = prevMarketDayRef.current;
+    prevWsAutoWindowRef.current = wsAutoWindow;
+    if (marketDayIst) prevMarketDayRef.current = marketDayIst;
+
+    // Clear stale error/auto latch whenever a new IST trading day starts
+    const isNewDay = Boolean(marketDayIst && prevDay && prevDay !== marketDayIst);
+    if (isNewDay) {
+      autoActivatedRef.current = false;
+      if (streamStateRef.current === 'error') {
+        streamStateRef.current = EMPTY_STREAM.state;
+        setStreamStatus(EMPTY_STREAM);
+      }
+    }
+
+    if (wsAutoWindow) {
+      if ((prevWin === false || isNewDay) && !kiteSessionActive) {
+        // Tab stayed open or woke across 09:00 IST / new trading day — re-check if Kite session was activated elsewhere
+        refreshKiteStatus();
+        return;
+      }
+      if (!kiteSessionActive) return;
+      if (liveEnabledRef.current) return;
+      if (manualOffDayRef.current && manualOffDayRef.current === marketDayIst) return;
+      if (streamStateRef.current === 'error' && prevWin !== false) return;
+      autoActivatedRef.current = true;
+      setLiveEnabled(true);
+      if (prevWin === false) {
+        onToastRef.current?.(
+          marketState === 'preopen'
+            ? 'NSE pre-market started (09:00 IST) — Kite WebSocket auto-connected.'
+            : 'NSE market live — Kite WebSocket auto-connected.'
+        );
+      }
+      return;
+    }
+
+    if (prevWin === true) {
+      const wasAutoLive = liveEnabledRef.current && autoActivatedRef.current;
+      autoActivatedRef.current = false;
+      if (wasAutoLive) {
+        setLiveEnabled(false);
+        setLiveTicks({});
+        setStreamStatus(EMPTY_STREAM);
+      } else if (streamStateRef.current === 'error') {
+        streamStateRef.current = EMPTY_STREAM.state;
+        setStreamStatus(EMPTY_STREAM);
+      }
+    }
+  }, [authenticated, kiteSessionActive, wsAutoWindow, marketDayIst, marketState, refreshKiteStatus]);
 
   useEffect(() => {
     if (!authenticated || !liveEnabled || !kiteSessionActive) {
@@ -120,10 +212,14 @@ export function useKiteStream({ authenticated = false, sessionEpochRef = null, o
           onToastRef.current?.('Kite Connect session ended — live WebSocket stream stopped.');
           return;
         }
+        const isConn = Boolean(d.connected);
+        if (isConn) reconnectAttemptsRef.current = 0;
+        const subCnt = optNum(d.subscribedCount) ?? 0;
+        const ticksCnt = optNum(d.ticksReceived) ?? 0;
         setStreamStatus((prev) => ({
-          state: d.connected ? 'connected' : (d.state || 'connecting'),
-          subscribedCount: Number(d.subscribedCount || 0),
-          ticksReceived: Math.max(prev.ticksReceived, Number(d.ticksReceived || 0)),
+          state: isConn ? 'connected' : (d.state || 'connecting'),
+          subscribedCount: subCnt,
+          ticksReceived: Math.max(prev.ticksReceived, ticksCnt),
           lastTickAt: d.lastTickAt || prev.lastTickAt || null,
           error: d.error || null,
         }));
@@ -135,14 +231,15 @@ export function useKiteStream({ authenticated = false, sessionEpochRef = null, o
       try {
         const d = JSON.parse(ev.data || '{}');
         if (!d.ticks || typeof d.ticks !== 'object') return;
+        reconnectAttemptsRef.current = 0;
         const nowIso = new Date().toISOString();
         setLiveTicks((prev) => ({ ...prev, ...d.ticks }));
         setStreamStatus((prev) => ({
           ...prev,
           state: 'connected',
-          ticksReceived: d.ticksReceived != null
-            ? Math.max(prev.ticksReceived, Number(d.ticksReceived))
-            : prev.ticksReceived + Number(d.count || Object.keys(d.ticks).length),
+          ticksReceived: optNum(d.ticksReceived) != null
+            ? Math.max(prev.ticksReceived, optNum(d.ticksReceived))
+            : prev.ticksReceived + (optNum(d.count) ?? Object.keys(d.ticks).length),
           lastTickAt: nowIso,
           error: null,
         }));
@@ -154,6 +251,25 @@ export function useKiteStream({ authenticated = false, sessionEpochRef = null, o
       if (es.readyState === EventSourceCtor.CLOSED) {
         try { es.close(); } catch {}
         if (esRef.current === es) esRef.current = null;
+        // Self-heal transient SSE/server restarts during live market hours with bounded backoff
+        if (wsAutoWindowRef.current && liveEnabledRef.current && reconnectAttemptsRef.current < 6) {
+          const delays = [2_500, 5_000, 10_000, 15_000, 25_000, 30_000];
+          const delayMs = delays[Math.min(reconnectAttemptsRef.current, delays.length - 1)];
+          reconnectAttemptsRef.current += 1;
+          const schedEpoch = getEpoch();
+          setStreamStatus((prev) => ({ ...prev, state: 'connecting', error: null }));
+          if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+          reconnectTimerRef.current = setTimeout(() => {
+            reconnectTimerRef.current = null;
+            if (!mountedRef.current || !authRef.current || !liveEnabledRef.current || schedEpoch !== getEpoch()) return;
+            refreshKiteStatus().then((stillActive) => {
+              if (stillActive && mountedRef.current && liveEnabledRef.current && schedEpoch === getEpoch()) {
+                setReconnectSeq((n) => n + 1);
+              }
+            });
+          }, delayMs);
+          return;
+        }
         setLiveTicks({});
         setStreamStatus({ ...EMPTY_STREAM, state: 'error', error: 'Live stream disconnected.' });
         setLiveEnabled(false);
@@ -175,21 +291,32 @@ export function useKiteStream({ authenticated = false, sessionEpochRef = null, o
       try { es.close(); } catch {}
       if (esRef.current === es) esRef.current = null;
     };
-  }, [authenticated, liveEnabled, kiteSessionActive, refreshKiteStatus]);
+  }, [authenticated, liveEnabled, kiteSessionActive, reconnectSeq, refreshKiteStatus, mountedRef, authRef, getEpoch]);
 
   const toggleLiveStream = useCallback(() => {
     if (!kiteSessionActive) {
       onToast?.('Sign in to Zerodha Kite Connect in Connected brokers first to enable live WebSocket streaming.');
       return;
     }
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    reconnectAttemptsRef.current = 0;
     if (liveEnabledRef.current) {
+      if (wsAutoWindow && marketDayIst) {
+        manualOffDayRef.current = marketDayIst;
+      }
+      autoActivatedRef.current = false;
       setLiveEnabled(false);
       setLiveTicks({});
       setStreamStatus(EMPTY_STREAM);
     } else {
+      manualOffDayRef.current = '';
+      autoActivatedRef.current = false;
       setLiveEnabled(true);
     }
-  }, [kiteSessionActive, onToast]);
+  }, [kiteSessionActive, wsAutoWindow, marketDayIst, onToast]);
 
   return {
     kiteSessionActive,

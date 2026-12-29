@@ -102,6 +102,8 @@ export async function loadAmfiCatalog(force = false) {
 export async function searchAmfiSchemes(query, limit = 25) {
   const q = String(query || '').trim().slice(0, 120).toLowerCase();
   if (q.length < 2) return [];
+  const limRaw = optNum(limit);
+  const safeLimit = limRaw != null && limRaw >= 1 ? Math.min(100, Math.floor(limRaw)) : 25;
   const catalog = await loadAmfiCatalog();
   const tokens = q.split(/\s+/).filter(Boolean).slice(0, 8);
   const out = [];
@@ -111,9 +113,9 @@ export async function searchAmfiSchemes(query, limit = 25) {
     if (exact && s.code === exact.code) continue;
     const hay = `${s.code} ${s.name} ${s.amc}`.toLowerCase();
     if (tokens.every((t) => hay.includes(t))) out.push(s);
-    if (out.length >= limit * 3) break;
+    if (out.length >= safeLimit * 3) break;
   }
-  return out.slice(0, limit);
+  return out.slice(0, safeLimit);
 }
 
 /**
@@ -260,7 +262,8 @@ export function parseCasHoldingsText(rawText) {
     const units = iUnits >= 0 ? cleanN(cols[iUnits]) : 0;
     const nav = iNav >= 0 ? cleanN(cols[iNav]) : 0;
     const prod = units > 0 && nav > 0 ? units * nav : 0;
-    const cur = iCur >= 0 ? cleanN(cols[iCur]) : (Number.isFinite(prod) ? prod : 0);
+    const rawCur = iCur >= 0 ? cleanN(cols[iCur]) : 0;
+    const cur = rawCur > 0 ? rawCur : (Number.isFinite(prod) ? prod : 0);
     const inv = iInv >= 0 ? cleanN(cols[iInv]) : cur;
     if (cur <= 0 && inv <= 0) continue;
     if (cur > MAX_CAS_VAL || inv > MAX_CAS_VAL || units > MAX_CAS_UNITS || nav > MAX_CAS_NAV) continue;

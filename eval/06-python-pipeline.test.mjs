@@ -3158,9 +3158,21 @@ with tempfile.TemporaryDirectory() as td_wf:
                VALUES ('KITEIDX11', 'Kite Index 11', 'NSE', 'IT', 1, 1, 1, 1000.0, 990.0, 10.0, 1.01, 50000.0, 50, 'Hold', ?, ?, '2026-12-24T00:00:00Z', '2026-12-24T00:00:00Z')""",
             (json.dumps(prev_good_f), json.dumps({"bars": 250, "rsi": 42.0, "t_score": 12, "techSub": {"trend": 6, "momentum": 6}, "lastDate": "2026-12-24", "source": "NSE Bhavcopy"})),
         )
+        # Non-admin holding must NOT poison shared index_stocks / market_instruments when an admin exists
         p3c.execute(
             """INSERT OR REPLACE INTO holdings (sub, sym, market, exch, currency, token, isin, name, sector, tier, qty, avg, ltp, close, inv, cur, pnl, pnl_pct, day_chg, day_pct, wt, fund_score, tech_score, score, signal, fundamentals_json, tech_json)
                VALUES ('p11_kite_u', 'KITEIDX11', 'IN', 'NSE', 'INR', 0, '', 'Kite Index 11', 'IT', 'B', 10, 900.0, 1000.0, 990.0, 9000.0, 10000.0, 1000.0, 11.11, 100.0, 1.01, 100.0, 35, 28, 63, 'Buy', ?, ?)""",
+            (json.dumps(prev_good_f), json.dumps({**kite_tech11, "rsi": 99.9})),
+        )
+        p3c.commit()
+        ci.backfill_canonical_from_db(p3c)
+        idx_t11_na = json.loads(p3c.execute("SELECT tech_json FROM index_stocks WHERE sym='KITEIDX11'").fetchone()["tech_json"])
+        assert idx_t11_na.get("rsi") == 42.0, f"Non-admin holding must NOT poison index_stocks via backfill: {idx_t11_na}"
+
+        # Authoritative admin_local holding DOES promote Kite 1D holding technicals onto index_stocks & canonical
+        p3c.execute(
+            """INSERT OR REPLACE INTO holdings (sub, sym, market, exch, currency, token, isin, name, sector, tier, qty, avg, ltp, close, inv, cur, pnl, pnl_pct, day_chg, day_pct, wt, fund_score, tech_score, score, signal, fundamentals_json, tech_json)
+               VALUES ('admin_local', 'KITEIDX11', 'IN', 'NSE', 'INR', 0, '', 'Kite Index 11', 'IT', 'B', 10, 900.0, 1000.0, 990.0, 9000.0, 10000.0, 1000.0, 11.11, 100.0, 1.01, 100.0, 35, 28, 63, 'Buy', ?, ?)""",
             (json.dumps(prev_good_f), json.dumps(kite_tech11)),
         )
         p3c.commit()
@@ -3168,6 +3180,20 @@ with tempfile.TemporaryDirectory() as td_wf:
         idx_t11 = json.loads(p3c.execute("SELECT tech_json FROM index_stocks WHERE sym='KITEIDX11'").fetchone()["tech_json"])
         can_t11 = json.loads(p3c.execute("SELECT tech_json FROM market_instruments WHERE market='IN' AND sym='KITEIDX11'").fetchone()["tech_json"])
         assert idx_t11.get("rsi") == 61.5 and can_t11.get("rsi") == 61.5, f"backfill must promote authoritative Kite 1D holding technicals onto index_stocks & canonical: idx={idx_t11}, can={can_t11}"
+
+        # Security audit regressions: Screener ReDoS linear-time guard, save_watchlist_item @file/candlesFile block, missing holdings-file non-zero exit
+        import time as _tsec
+        import screener_fundamentals as _sfsec
+        t0_redos = _tsec.monotonic()
+        _sfsec._parse_top_ratios('<ul id="top-ratios"><li><span class="name">' + (" " * 5000) + 'x</li></ul>')
+        assert (_tsec.monotonic() - t0_redos) < 0.25, "Screener _parse_top_ratios regressed into catastrophic backtracking"
+        bad_meta = os.path.join(td_wf, "bad_meta_sec.json")
+        with open(bad_meta, "w", encoding="utf-8") as fbm:
+            json.dump({"sym": "SECWL", "exch": "NSE", "ltp": 100, "prevClose": 99, "fundamentals": "@/etc/hosts", "candles": [{"date": "2026-12-24", "open": 99, "high": 101, "low": 98, "close": 100, "volume": 1000}]}, fbm)
+        bad_wl_res = _sp.run([_sys.executable, "save_watchlist_item.py", "--user-sub", "p11_kite_u", "--meta-file", bad_meta, "--db", p3_db], capture_output=True, text=True)
+        assert bad_wl_res.returncode != 0, "save_watchlist_item must reject @file reference embedded inside --meta-file"
+        miss_sync = _sp.run([_sys.executable, "sync_user_portfolio.py", "--user-sub", "p11_kite_u", "--status", "ready", "--holdings-file", os.path.join(td_wf, "does_not_exist.json"), "--db", p3_db], capture_output=True, text=True)
+        assert miss_sync.returncode != 0, "sync_user_portfolio must fail non-zero on missing --holdings-file instead of wiping holdings"
 
         # 20. Pass 12 Python regressions:
         # (a) US negative-equity preserves US 'Neg. Eq.' labels in validate_candidate_update(market='US')
@@ -3623,6 +3649,83 @@ with tempfile.TemporaryDirectory() as td_wf:
         assert json.loads(p3c.execute("SELECT tech_json FROM market_instruments WHERE market='IN' AND sym='KUND26'").fetchone()["tech_json"])["hi52"] == 110.0
         # Pass 27 Layer 3 regression: legacy undated preserve_flags update keeps typed.asOfDate
         assert json.loads(p3c.execute("SELECT typed_metrics_json FROM market_instruments WHERE market='IN' AND sym='KUND26'").fetchone()["typed_metrics_json"])["asOfDate"] == "2026-12-20"
+        # End-to-end audit Python regressions: metrics.parse_num negative currencies, csv_import bsesymbol priority, zero -0.0 in willR/sanitize_for_json, portfolio_rebuild live LTP tech resync
+        import metrics as m_e2e, csv_import as ci_e2e
+        assert m_e2e.parse_num("-₹420.25") == -420.25
+        assert m_e2e.parse_num("-$12.50") == -12.5
+        assert m_e2e.parse_num("(₹420.25)") == -420.25
+        assert ci_e2e.map_headers(["Company Name", "BSE Symbol", "Qty", "Avg Price"])["sym"] == 1
+        assert pydb.safe_json_dumps(-0.0) == "0.0"
+        p3c.execute("INSERT OR REPLACE INTO holdings (sub, sym, market, exch, currency, token, isin, name, sector, tier, qty, avg, ltp, close, inv, cur, pnl, pnl_pct, day_chg, day_pct, wt, fundamentals_json, tech_json) VALUES ('p24_u', 'SYNC28', 'IN', 'NSE', 'INR', 0, '', 'Sync28', 'IT', 'B', 10, 1000, 1000, 1000, 10000, 10000, 0, 0, 0, 0, 50, ?, ?)", (json.dumps({"pe": "20x"}), json.dumps({"bars": 250, "rsi": 55.0, "s1": 960.0, "sl": 930.0, "slPct": -7.0, "sma50": 980.0, "lastDate": "2026-12-24"})))
+        p3c.execute("INSERT INTO broker_holdings (sub, broker_id, market, sym, name, exch, token, isin, currency, qty, avg, ltp, close, pnl) VALUES ('p24_u', 'zerodha', 'IN', 'SYNC28', 'Sync28', 'NSE', 0, '', 'INR', 10, 1000, 900, 950, -1000)")
+        p3c.commit()
+        port_s28 = pr24.rebuild_user_portfolio(p3c, "p24_u", {})
+        s28_t = next(h for h in port_s28["holdings"] if h["sym"] == "SYNC28")["tech"]
+        assert s28_t.get("sl") is not None and s28_t["sl"] < 900.0, f"Broker sync LTP drop must resync tech.sl below live LTP: {s28_t}"
+
+        # save_ipo_video_analysis.py validation & temp DB CLI persistence
+        import subprocess, sys, save_ipo_video_analysis as siva
+        assert siva.build_video_analysis_row({"ipoId": "x", "videoId": "invalid"}) is None
+        vr = siva.build_video_analysis_row({"ipoId": "in-test-ipo", "videoId": "SlfUMqgZ4S8", "verdictCode": "HACKED", "keyPositives": ["Good", 123, ""]})
+        assert vr is not None and vr[6] == "https://www.youtube.com/watch?v=SlfUMqgZ4S8" and vr[10] == "NEUTRAL" and json.loads(vr[17]) == ["Good"]
+        with tempfile.TemporaryDirectory() as _vtd:
+            _vdb = os.path.join(_vtd, "vid.db")
+            _vjson = os.path.join(_vtd, "vid.json")
+            with open(_vjson, "w", encoding="utf-8") as vf:
+                json.dump({"items": [{"ipoId": "in-test-ipo", "videoId": "SlfUMqgZ4S8", "videoTitle": "Test Review", "verdictCode": "APPLY_LONG_TERM", "summary": "Solid play"}], "scanMeta": {"matchedIpos": 1, "matchedVideos": 1}}, vf)
+            r_vid = subprocess.run([sys.executable, "save_ipo_video_analysis.py", "--file", _vjson, "--db", _vdb], capture_output=True, text=True, check=True)
+            assert json.loads(r_vid.stdout.strip())["written"] == 1
+            _vc = pydb.get_conn(_vdb)
+            try:
+                assert _vc.execute("SELECT verdict_code FROM ipo_video_analyses WHERE ipo_id='in-test-ipo' AND video_id='SlfUMqgZ4S8'").fetchone()["verdict_code"] == "APPLY_LONG_TERM"
+                # #69-1: auto_transcript must never downgrade an existing llm_transcript row, and invalid calendar date is rejected
+                w_down = siva.upsert_video_analyses(_vc, [siva.build_video_analysis_row({"ipoId": "in-test-ipo", "videoId": "SlfUMqgZ4S8", "verdictCode": "AVOID", "analysisSource": "auto_transcript"})])
+                assert w_down == 0 and _vc.execute("SELECT verdict_code FROM ipo_video_analyses WHERE ipo_id='in-test-ipo' AND video_id='SlfUMqgZ4S8'").fetchone()["verdict_code"] == "APPLY_LONG_TERM"
+                assert not siva._is_valid_iso_date("9999-99-99") and siva._is_valid_iso_date("2026-12-28")
+                # #69-2: save_ipos subscription allowlist + orphan ipo_video_analyses pruning on replace
+                import save_ipos as s_ipos
+                sub_clean = s_ipos._sanitize_subscription({"qib": "12.5x", "retail": 3.4, "evil": {"nested": 1}, "nii": True, "total": "4.2x" + chr(0) + chr(10)})
+                assert set(sub_clean.keys()) == {"qib", "retail", "total"} and chr(0) not in sub_clean["total"]
+                s_ipos.upsert_ipos(_vc, [s_ipos.build_ipo_row({"id": "keep-ipo", "name": "Keep IPO", "market": "IN", "status": "open"})], merge=False)
+                assert _vc.execute("SELECT COUNT(*) AS c FROM ipo_video_analyses WHERE ipo_id='in-test-ipo'").fetchone()["c"] == 0
+            finally:
+                _vc.close()
+        # #69-3 & #76: sanitize_sym trailing-dot truncation, valid_usd_inr bounds, and safe bars coercion
+        assert isc.sanitize_sym("A" * 23 + ".US", max_len=24) == "A" * 23
+        assert isc.valid_usd_inr(92.3) == 92.3 and isc.valid_usd_inr(5.0) is None and isc.valid_usd_inr(500.0) is None
+        assert isinstance(ci.should_write_enrichment_cache({"tech": {"bars": "bad"}}, {"tech": {"bars": float("nan")}}), bool)
+
+        # US EOD drift & Nasdaq outage regressions: _NasdaqCircuitBreaker trips after 2 failures, skips remote calls when open,
+        # and persist_us_full_sync(..., nasdaq_unavailable=True) preserves verified NASDAQ_FALLBACK ratios without quarantine
+        import sync_us_indices as sui_cb
+        cb = sui_cb._NasdaqCircuitBreaker(threshold=2)
+        assert not cb.is_open()
+        cb.record_failure()
+        assert not cb.is_open()
+        cb.record_success()
+        cb.record_failure()
+        assert not cb.is_open()
+        cb.record_failure()
+        assert cb.is_open()
+        assert sui_cb.fetch_us_screener(nasdaq_breaker=cb) == {}
+        assert sui_cb.fetch_us_benchmarks(nasdaq_breaker=cb) == {}
+        p3c.execute(
+            "INSERT OR REPLACE INTO market_instruments (market, sym, exch, name, sector, tier, ltp, close, day_chg, day_pct, fund_source, tech_source, fund_score, tech_score, score, signal, signal_reason, score_breakdown_json, fundamentals_json, tech_json, quality_flags_json, as_of_date, updated_at, prices_updated_at) VALUES ('US', 'FISV_CB', 'NYSE', 'Fiserv', 'Tech', 'A', 150, 150, 0, 0, 'nasdaq', 'yahoo', 30, 20, 50, 'Hold', '', '{}', ?, ?, ?, '2026-12-24', '2026-12-24T00:00:00Z', '2026-12-24T00:00:00Z')",
+            (json.dumps({"pe": "16.5x", "pb": "3.1x", "roe": "18.5%", "roce": "12.0%", "de": "0.90", "opm": "28.0%", "npm": "17.0%", "revGrowth": "+7.2%", "patGrowth": "+11.1%"}), json.dumps({"bars": 250, "lastDate": "2026-12-24"}), json.dumps(["NASDAQ_FALLBACK"])),
+        )
+        uss16.persist_us_full_sync(
+            p3c,
+            {"FISV_CB": {"sym": "FISV_CB", "name": "Fiserv", "exch": "NYSE", "sector": "Tech", "industry": "Payments", "in_nasdaq100": 0, "in_sp500": 1}},
+            {"FISV_CB": {"ltp": 152.0, "chg": 2.0, "pct": 1.33, "mcap": 85e9}},
+            {},
+            {"FISV_CB": ([{"date": f"2026-12-{d:02d}", "open": 150.0, "high": 153.0, "low": 149.0, "close": 152.0, "volume": 1000000} for d in range(1, 29)], {})},
+            nasdaq_unavailable=True,
+        )
+        fisv_cb = p3c.execute("SELECT fund_source, fundamentals_json, quality_flags_json FROM market_instruments WHERE market='US' AND sym='FISV_CB'").fetchone()
+        fisv_f = json.loads(fisv_cb["fundamentals_json"])
+        fisv_fl = json.loads(fisv_cb["quality_flags_json"])
+        assert fisv_cb["fund_source"] == "nasdaq" and fisv_f.get("pe") == "16.5x" and fisv_f.get("roe") == "18.5%", f"Nasdaq fallback preservation failed: {dict(fisv_cb)}"
+        assert "NASDAQ_FALLBACK" in fisv_fl and "QUARANTINED_NA_WIPEOUT" not in fisv_fl, f"Unexpected quarantine flags on Nasdaq outage: {fisv_fl}"
     finally:
         p3c.close()
 

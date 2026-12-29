@@ -20,7 +20,7 @@ export function createIndexRefresher({ scriptName, logTag, rateKey, globalPriceR
       if (safeMode === 'prices' || activeRefreshMode === 'full') return activePromise;
       await activePromise.catch(() => null);
     }
-    const timeout = safeMode === 'full' ? 180_000 : 35_000;
+    const timeout = safeMode === 'full' ? 360_000 : 35_000;
     activeRefreshMode = safeMode;
     const p = execFileAsync(
       'python3',
@@ -207,6 +207,11 @@ function projectOverviewStock(st) {
       hi52: t.hi52,
       lo52: t.lo52,
       fromHi: t.fromHi,
+      fromLo: t.fromLo,
+      cross: t.cross,
+      bbSqueeze: t.bbSqueeze,
+      kcSqueeze: t.kcSqueeze,
+      ichimokuBias: t.ichimokuBias,
       ret1M: t.ret1M,
       ret3M: t.ret3M,
       ret1Y: t.ret1Y,
@@ -215,8 +220,9 @@ function projectOverviewStock(st) {
 }
 
 function getOrComputeBaseUniverse(rawItems, cacheKey = '') {
-  if (cacheKey) {
-    const hit = baseUniverseCache.get(cacheKey);
+  const versionedKey = cacheKey ? `${store.getDbVersionToken()}|${cacheKey}` : '';
+  if (versionedKey) {
+    const hit = baseUniverseCache.get(versionedKey);
     if (hit) return hit;
   }
   let advances = 0;
@@ -289,11 +295,11 @@ function getOrComputeBaseUniverse(rawItems, cacheKey = '') {
     },
     overviewItems: null,
   };
-  if (cacheKey) {
+  if (versionedKey) {
     if (baseUniverseCache.size >= MAX_BASE_UNIVERSE_CACHE) {
       baseUniverseCache.delete(baseUniverseCache.keys().next().value);
     }
-    baseUniverseCache.set(cacheKey, base);
+    baseUniverseCache.set(versionedKey, base);
   }
   return base;
 }

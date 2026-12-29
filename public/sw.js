@@ -1,5 +1,6 @@
-const CACHE = 'meridian-v6';
-const SAFE_GET_APIS = ['/api/ipos', '/api/corporate-actions'];
+const CACHE = 'meridian-v8';
+// All /api/* endpoints in Meridian require an authenticated session — never cache authenticated API payloads offline.
+const SAFE_GET_APIS = [];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['/', '/index.html', '/favicon.svg'])).catch(() => {}));
@@ -37,6 +38,7 @@ self.addEventListener('fetch', (e) => {
     pLower.startsWith('/api/analytics/') ||
     pLower.startsWith('/api/labs/') ||
     pLower.startsWith('/api/market/intraday') ||
+    pLower.startsWith('/api/kite/') ||
     pLower === '/api/portfolio' ||
     pLower === '/api/watchlist' ||
     pLower === '/api/losers' ||
@@ -49,7 +51,7 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // Network-first with offline cache fallback for non-user public market calendars only
+  // Network-first with offline cache fallback for explicitly unauthenticated public endpoints only (currently empty)
   if (SAFE_GET_APIS.includes(url.pathname)) {
     e.respondWith(
       fetch(req)
@@ -57,9 +59,9 @@ self.addEventListener('fetch', (e) => {
           const ct = (res.headers.get('content-type') || '').toLowerCase();
           if (res.ok && !res.redirected && res.type === 'basic' && ct.includes('application/json')) {
             const copy = res.clone();
-            caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
+            e.waitUntil(caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {}));
           } else if (res.status === 401 || res.status === 403) {
-            caches.delete(CACHE).catch(() => {});
+            e.waitUntil(caches.delete(CACHE).catch(() => {}));
           }
           return res;
         })
@@ -85,7 +87,7 @@ self.addEventListener('fetch', (e) => {
           const ct = (res.headers.get('content-type') || '').toLowerCase();
           if (res.ok && !res.redirected && res.type === 'basic' && ct.includes('text/html') && (url.pathname === '/' || url.pathname === '/index.html')) {
             const copy = res.clone();
-            caches.open(CACHE).then((c) => c.put('/index.html', copy)).catch(() => {});
+            e.waitUntil(caches.open(CACHE).then((c) => c.put('/index.html', copy)).catch(() => {}));
           }
           return res;
         })
@@ -108,7 +110,7 @@ self.addEventListener('fetch', (e) => {
             const ct = (res.headers.get('content-type') || '').toLowerCase();
             if (res.ok && !res.redirected && res.type === 'basic' && !ct.includes('text/html')) {
               const copy = res.clone();
-              caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
+              e.waitUntil(caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {}));
             }
             return res;
           })

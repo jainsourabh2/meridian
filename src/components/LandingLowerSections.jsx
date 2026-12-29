@@ -64,8 +64,9 @@ export default function LandingLowerSections({ renderPrimaryCta }) {
               <h3>Official Kite Connect API or zero-fee CSV</h3>
               <p>
                 Sign in with official <strong>Zerodha Kite Connect</strong> for direct holdings
-                sync, opt-in real-time NSE/BSE WebSocket ticks (WS: Live), and official 1D/5m
-                candles, or sync and import CSVs from all 8 brokers with no paid add-ons required.
+                sync, automatic <strong>09:00 IST pre-market WebSocket live ticks</strong> (WS:
+                Live), and official 1D/5m candles, or sync and import CSVs from all 8 brokers with
+                no paid add-ons required.
               </p>
             </div>
             <div className="lp-pillar">
@@ -109,15 +110,20 @@ export default function LandingLowerSections({ renderPrimaryCta }) {
               <span className="lp-step-badge num">03</span>
               <h3>Track intraday, verify, value &amp; learn</h3>
               <p>
-                Start each morning with automatic <strong>08:00 IST USD/INR FX</strong> updates and{' '}
-                <strong>08:15 IST Global Cues</strong> delivered to <strong>WhatsApp</strong>, track
-                zoomable <strong>Nifty 50 5-minute candles</strong> (OHLCV hover, in-place 2-minute
-                live updates, 8 strategies &amp; a Target-Met daily Trade Book), verify every ratio
-                via the <strong>Data Sources &amp; 7-Gate Integrity Audit</strong> drawer, explore
-                Treemap heatmaps and 49 indicators across 1,050+ India &amp; US stocks, run DCF
-                valuation, 5-Factor &amp; Brinson attribution, VaR stress replays, Deploy Fresh
-                Cash, 3-tranche pyramids, LTCG ₹1.25L harvesting, Signal Paper Trading, Monte Carlo
-                FIRE, ITR 112A / Schedule FA packs, India/US Day-End Summaries, and built-in page
+                Start each morning with automatic <strong>08:00 IST USD/INR FX</strong> updates,{' '}
+                <strong>08:15 IST Global Cues</strong> delivered to <strong>WhatsApp</strong>, and a{' '}
+                <strong>08:20 IST YouTube IPO Video Scan</strong> (Vibhor Varshney verdicts,
+                expected listing gains &amp; listing-day plans). At <strong>09:00 IST</strong>,
+                Meridian auto-enables Kite WebSocket streaming for zoomable{' '}
+                <strong>Nifty 50 5-minute candles</strong> (15D history, 10 strategies, real-time
+                Trade Book with Target/SL/Trail &amp; <strong>15:20 IST auto-settlement</strong>,
+                and <strong>Zerodha MIS Brokerage &amp; Tax hover breakdowns</strong> with Final Net
+                P&amp;L). Verify every 2-decimal price and ratio via the{' '}
+                <strong>Data Sources &amp; 7-Gate Integrity Audit</strong> drawer, explore Treemap
+                heatmaps and 49 indicators across 1,050+ India &amp; US stocks, run DCF valuation,
+                5-Factor &amp; Brinson attribution, VaR stress replays, Deploy Fresh Cash,
+                3-tranche pyramids, LTCG ₹1.25L harvesting, Signal Paper Trading, Monte Carlo FIRE,
+                ITR 112A / Schedule FA packs, India/US Day-End Summaries, and built-in page
                 Guidebooks (<strong>?</strong>).
               </p>
             </div>

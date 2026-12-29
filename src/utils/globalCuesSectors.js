@@ -2,15 +2,7 @@
 // Pure ES module (zero external dependencies) shared across Node server and React client.
 
 import { isUsHolding } from './format.js';
-import { optNum } from './safePrimitives.js';
-
-const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-const round = (v, dp = 2) => {
-  if (!Number.isFinite(v)) return 0;
-  const f = 10 ** dp;
-  const r = Math.round(v * f) / f;
-  return Object.is(r, -0) ? 0 : r;
-};
+import { clamp, optNum, roundTo as round } from './safePrimitives.js';
 
 export function classifySectorBias(score) {
   if (score >= 32) return { label: 'Strong Tailwind', tone: 'pos' };

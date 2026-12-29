@@ -62,9 +62,15 @@ function readStorageSafe(getter) {
 export function clearUserBrowserStorage({ keepSub = '' } = {}) {
   const ls = readStorageSafe(() => (typeof localStorage !== 'undefined' ? localStorage : null));
   const ss = readStorageSafe(() => (typeof sessionStorage !== 'undefined' ? sessionStorage : null));
-  for (const key of ['meridian_compare_syms', 'meridian_learn_done', 'meridian_guidebook_progress_v1']) {
+  for (const key of ['meridian_compare_syms', 'meridian_learn_done', 'meridian_guidebook_progress_v1', 'meridian_intraday_tb_capital']) {
     try { ls?.removeItem(key); } catch {}
     try { ss?.removeItem(key); } catch {}
+  }
+  if (!keepSub) {
+    for (const key of ['kitedesk_us_ccy', 'meridian_price_interval_min', 'meridian_chart_type', 'meridian_theme', 'meridian_accent']) {
+      try { ls?.removeItem(key); } catch {}
+      try { ss?.removeItem(key); } catch {}
+    }
   }
   purgePrefixedKeys(ls, ['meridian_compare_syms']);
   purgePrefixedKeys(ss, ['meridian_compare_syms']);
@@ -74,6 +80,9 @@ export function clearUserBrowserStorage({ keepSub = '' } = {}) {
   const keepGuideKey = keepSub ? `meridian_guidebook_progress_v1:${keepSub}` : '';
   purgePrefixedKeys(ls, ['meridian_guidebook_progress_v1'], keepGuideKey);
   purgePrefixedKeys(ss, ['meridian_guidebook_progress_v1'], keepGuideKey);
+  const keepCapitalKey = keepSub ? `meridian_intraday_tb_capital:${keepSub}` : '';
+  purgePrefixedKeys(ls, ['meridian_intraday_tb_capital'], keepCapitalKey);
+  purgePrefixedKeys(ss, ['meridian_intraday_tb_capital'], keepCapitalKey);
 }
 
 /**
@@ -146,6 +155,10 @@ export function useAuthLifecycle() {
     d.resetWorkspaceData?.();
     d.setUserState?.(EMPTY_STATE);
     d.setWatchlist?.({ updatedAt: null, items: [] });
+    d.setMarketFilter?.('ALL');
+    d.setUsCurrency?.('USD');
+    d.setPriceIntervalMin?.(5);
+    d.setAutoRefreshPaused?.(false);
     d.resetStockSelection?.();
     d.resetNavState?.();
     if (reason === 'unauthorized') {

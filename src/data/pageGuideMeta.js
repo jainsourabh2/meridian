@@ -110,7 +110,7 @@ const PAGE_GUIDE_META = Object.assign(Object.create(null), {
       backtest: { label: '1Y Backtester', stepCount: 3, benefitCount: 2 },
     },
   },
-  ipos: { id: 'ipos', title: 'IPO Calendar', group: 'Markets', stepCount: 3, benefitCount: 2 },
+  ipos: { id: 'ipos', title: 'IPO Calendar', group: 'Markets', stepCount: 3, benefitCount: 3 },
   actions: { id: 'actions', title: 'Corporate Actions', group: 'Markets', stepCount: 3, benefitCount: 2 },
   earnings: { id: 'earnings', title: 'Earnings Calendar & Log', group: 'Markets', stepCount: 3, benefitCount: 2 },
   holidays: { id: 'holidays', title: 'Market Holidays & Hours', group: 'Markets', stepCount: 3, benefitCount: 2 },

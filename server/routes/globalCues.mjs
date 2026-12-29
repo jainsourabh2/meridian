@@ -5,6 +5,7 @@ import { buildUserGlobalCuesAlert, deliverNotificationText } from '../utils/chan
 import { getNextDailyFxSchedule, refreshUsdInrRate } from '../utils/fxRateSync.mjs';
 import { refreshGlobalMarketCues } from '../utils/globalCuesFetcher.mjs';
 import { isPlainObject, sendJson } from '../utils/http.mjs';
+import { sendVersionedJson } from '../utils/responseCache.mjs';
 
 function buildPersonalizedGlobalCues(sub, snap, extra = {}) {
   const holdings = store.getHoldingLightRows(sub);
@@ -43,7 +44,12 @@ export async function handleGlobalCuesRoutes(req, res, url, { session, sub }) {
       }).catch(() => null);
       if (fresh?.ok && fresh.snapshot) snap = fresh.snapshot;
     }
-    return sendJson(res, buildPersonalizedGlobalCues(sub, snap));
+    // Include minute bucket in cache key so countdown labels (nextUpdateIn / istTime) stay fresh while avoiding redundant recomputes
+    const minuteBucket = Math.floor(Date.now() / 60_000);
+    return sendVersionedJson(req, res, {
+      cacheKey: `globalcues|${sub}|${snap?.fetchedAt || ''}|${sched.phase}|${minuteBucket}`,
+      compute: () => buildPersonalizedGlobalCues(sub, snap),
+    });
   }
 
   if (req.method === 'POST' && url.pathname === '/api/market/global-cues/refresh') {

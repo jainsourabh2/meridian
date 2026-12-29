@@ -59,7 +59,7 @@ export function parseAndMatchTradebook(csvText, opts = {}) {
   const skipped = [];
 
   // Mode A: Direct Realized P&L CSV
-  if (buyDateCol !== -1 && sellDateCol !== -1 && buyPriceCol !== -1 && sellPriceCol !== -1 && qtyCol !== -1) {
+  if (symCol !== -1 && buyDateCol !== -1 && sellDateCol !== -1 && buyPriceCol !== -1 && sellPriceCol !== -1 && qtyCol !== -1) {
     const closedTrades = [];
     for (let i = 0; i < dataRows.length; i++) {
       const r = dataRows[i];
@@ -76,7 +76,9 @@ export function parseAndMatchTradebook(csvText, opts = {}) {
       const qty = parseCsvNum(r[qtyCol]);
       const buyPrice = parseCsvNum(r[buyPriceCol]);
       const sellPrice = parseCsvNum(r[sellPriceCol]);
-      const charges = chargesCol !== -1 ? Math.max(0, parseCsvNum(r[chargesCol]) || 0) : 0;
+      const rawChargesCell = chargesCol !== -1 ? String(r[chargesCol] ?? '').trim() : '';
+      const rawChargesNum = rawChargesCell ? parseCsvNum(rawChargesCell) : 0;
+      const charges = Number.isFinite(rawChargesNum) ? Math.abs(rawChargesNum) : NaN;
       if (
         !sym || !buyDate || !sellDate || sellDate < buyDate ||
         !(qty >= MIN_QTY && qty <= MAX_QTY) ||
@@ -142,7 +144,9 @@ export function parseAndMatchTradebook(csvText, opts = {}) {
     const side = BUY_SIDES.has(sideRaw) ? 'BUY' : (SELL_SIDES.has(sideRaw) ? 'SELL' : '');
     const qty = parseCsvNum(r[qtyCol]);
     const price = parseCsvNum(r[priceCol]);
-    const charges = chargesCol !== -1 ? Math.max(0, parseCsvNum(r[chargesCol]) || 0) : 0;
+    const rawChargesCell = chargesCol !== -1 ? String(r[chargesCol] ?? '').trim() : '';
+    const rawChargesNum = rawChargesCell ? parseCsvNum(rawChargesCell) : 0;
+    const charges = Number.isFinite(rawChargesNum) ? Math.abs(rawChargesNum) : NaN;
     const execTime = timeCol !== -1 ? String(r[timeCol] || '') : '';
     const execSec = parseExecSeconds(execTime);
     const note = notesCol !== -1 ? cleanNoteText(r[notesCol], 120) : '';
@@ -324,7 +328,7 @@ export function importTradebookToDb(sub, csvText, opts = {}) {
   let insertedClosed = 0;
   let insertedLots = 0;
   let insertedFlows = 0;
-  let capHit = null;
+  const capWarnings = [];
 
   const computeDiffs = () => {
     // Multiset occurrence counts preserve legitimate identical intra-CSV partial fills
@@ -332,8 +336,9 @@ export function importTradebookToDb(sub, csvText, opts = {}) {
     const closedRes = importClosed
       ? filterNewByMultiset(parsed.closedTrades, store.listClosedTrades(sub), tradeFingerprint, 1500)
       : { fresh: [], duplicatesSkipped: 0 };
+    const openExistingLots = store.listTaxLots(sub).filter((l) => !l?.soldDate);
     const lotsRes = importOpenLots
-      ? filterNewByMultiset(parsed.openLots, store.listTaxLots(sub), lotFingerprint, 1500)
+      ? filterNewByMultiset(parsed.openLots, openExistingLots, lotFingerprint, 1500)
       : { fresh: [], duplicatesSkipped: 0 };
     const flowsRes = importCashflows
       ? filterNewByMultiset(parsed.cashflows, store.listCashflows(sub), flowFingerprint, 2000)
@@ -355,25 +360,23 @@ export function importTradebookToDb(sub, csvText, opts = {}) {
       duplicatesSkipped = dup;
       for (const t of closedRes.fresh) {
         const res = store.createClosedTrade(sub, t);
-        if (res && typeof res === 'object' && res.error) { capHit = res.error; break; }
+        if (res && typeof res === 'object' && res.error) { capWarnings.push(res.error); break; }
         insertedClosed++;
       }
-      if (!capHit) {
-        for (const l of lotsRes.fresh) {
-          const res = store.createTaxLot(sub, l);
-          if (res && typeof res === 'object' && res.error) { capHit = res.error; break; }
-          insertedLots++;
-        }
+      for (const l of lotsRes.fresh) {
+        const res = store.createTaxLot(sub, l);
+        if (res && typeof res === 'object' && res.error) { capWarnings.push(res.error); break; }
+        insertedLots++;
       }
-      if (!capHit) {
-        for (const f of flowsRes.fresh) {
-          const res = store.createCashflow(sub, f);
-          if (res && typeof res === 'object' && res.error) { capHit = res.error; break; }
-          insertedFlows++;
-        }
+      for (const f of flowsRes.fresh) {
+        const res = store.createCashflow(sub, f);
+        if (res && typeof res === 'object' && res.error) { capWarnings.push(res.error); break; }
+        insertedFlows++;
       }
     });
   }
+
+  const capHit = capWarnings.length ? capWarnings.join(' · ') : null;
 
   const port = store.getPortfolio(sub);
   const fxRate = resolveFxRate(port);

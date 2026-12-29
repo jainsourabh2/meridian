@@ -155,11 +155,41 @@ export const VALID_OPS = new Set(['>', '>=', '<', '<=', '==', '!=', 'contains'])
 export const VALID_STR_OPS = new Set(['==', '!=', 'contains']);
 export const VALID_SCREENER_UNIVERSES = new Set(['ALL', 'IN', 'NIFTY50', 'NIFTY100', 'NIFTY500', 'US', 'NASDAQ100', 'SP500']);
 
+function splitScreenerAndClauses(raw) {
+  const clauses = [];
+  let quote = '';
+  let start = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (quote) {
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      const m = /^\s+AND\s+/i.exec(raw.slice(i));
+      if (m) {
+        clauses.push(raw.slice(start, i).trim());
+        i += m[0].length - 1;
+        start = i + 1;
+      }
+    }
+  }
+  if (quote) return { clauses: [], error: 'Unclosed quote in expression' };
+  clauses.push(raw.slice(start).trim());
+  return { clauses: clauses.filter(Boolean), error: null };
+}
+
 export function parseScreenerExpression(expr) {
   const raw = (typeof expr === 'string' ? expr : '').trim();
   if (!raw) return { rules: [], error: null };
   if (raw.length > 600) return { rules: [], error: 'Expression too long (max 600 chars)' };
-  const clauses = raw.split(/\s+AND\s+/i).map((c) => c.trim()).filter(Boolean);
+  const splitRes = splitScreenerAndClauses(raw);
+  if (splitRes.error) return { rules: [], error: splitRes.error };
+  const clauses = splitRes.clauses;
   if (clauses.length > 12) return { rules: [], error: 'Maximum 12 conditions allowed' };
   const rules = [];
   for (const clause of clauses) {
@@ -225,9 +255,25 @@ function evalRule(stock, rule) {
 
 export function runCustomScreener(stocks = [], rawRules = [], { sortBy = 'score', sortDir = 'desc', limit = 100 } = {}) {
   const list = Array.isArray(stocks) ? stocks.filter((s) => s && typeof s === 'object') : [];
-  const rules = (Array.isArray(rawRules) ? rawRules : [])
+  const recognized = (Array.isArray(rawRules) ? rawRules : [])
     .slice(0, 20)
     .filter((r) => r && typeof r.field === 'string' && Object.hasOwn(SCREENER_FIELDS, r.field) && VALID_OPS.has(r.op));
+  const rules = recognized.filter((r) => {
+    const spec = SCREENER_FIELDS[r.field];
+    if (spec.type === 'str') {
+      return VALID_STR_OPS.has(r.op) && typeof r.value === 'string' && r.value.trim().length > 0;
+    }
+    return r.op !== 'contains' && optNum(r.value) != null;
+  });
+  // Fail closed when a recognized field rule has a type-mismatched operator or invalid value
+  if (rules.length < recognized.length) {
+    return {
+      totalScanned: list.length,
+      matchedCount: 0,
+      rulesApplied: [],
+      items: [],
+    };
+  }
 
   const matched = [];
   for (const st of list) {

@@ -1,19 +1,8 @@
 import React, { memo, useEffect, useMemo, useState } from 'react';
-import {
-  Activity,
-  ArrowDownRight,
-  ArrowUpRight,
-  ChevronLeft,
-  ChevronRight,
-  Layers,
-  RotateCcw,
-  ShieldAlert,
-  Target,
-  ZoomIn,
-  ZoomOut,
-} from 'lucide-react';
+import { Activity } from 'lucide-react';
 import { useChartZoom } from '../hooks/useChartZoom';
-import { fmtPrice } from '../utils/format';
+import { computeChartHoverStyle } from '../utils/chartMath';
+import { INTRADAY_DEFAULT_CHART_DAYS, INTRADAY_MAX_DAYS, describeTradeSettlement } from '../utils/intradayConstants';
 import {
   CHART_H,
   CHART_INNER_W,
@@ -21,12 +10,11 @@ import {
   CHART_W,
   alignIntraday5mSeries,
   computeIntradayChartGeometry,
-  fmtCandlePx,
   fmtSigned,
-  volFmt,
 } from '../utils/intradayChartGeom';
 import { optNum } from '../utils/safePrimitives';
 import { IntradayHoverTooltip, IntradayStatsStrip } from './IntradayChartChrome';
+import IntradayChartHeader from './IntradayChartHeader';
 import IntradayChartStaticLayers from './IntradayChartStaticLayers';
 
 const IntradayChart = memo(function IntradayChart({
@@ -38,7 +26,7 @@ const IntradayChart = memo(function IntradayChart({
   isMarketLive = false,
   todayIst = '',
 }) {
-  const [dayWindow, setDayWindow] = useState(3); // Default to full rolling history (up to 3 days) so previous sessions' candles are always visible
+  const [dayWindow, setDayWindow] = useState(INTRADAY_DEFAULT_CHART_DAYS); // Default to crisp 3-day viewport while computing & allowing zoom across full 15-day history
   const [hoverIdx, setHoverIdx] = useState(null);
 
   const stratDef = useMemo(
@@ -49,6 +37,8 @@ const IntradayChart = memo(function IntradayChart({
 
   const [showVwap, setShowVwap] = useState(true);
   const [showEma, setShowEma] = useState(true);
+  const [showEma200, setShowEma200] = useState(true);
+  const [showCpr, setShowCpr] = useState(false);
   const [showSuperTrend, setShowSuperTrend] = useState(false);
   const [showBb, setShowBb] = useState(false);
   const [showOrb, setShowOrb] = useState(false);
@@ -57,11 +47,13 @@ const IntradayChart = memo(function IntradayChart({
   const [showVol, setShowVol] = useState(true);
 
   // Auto-sync chart overlays ONLY when strategy ID or its overlay signature actually changes
-  // (never reset user's custom overlay toggles on stock switches or 2-minute live pulls)
+  // (never reset user's custom overlay toggles on stock switches or live ticks)
   useEffect(() => {
     const ov = new Set(defaultOvKey ? defaultOvKey.split(',') : []);
     setShowVwap(ov.has('vwap'));
     setShowEma(ov.has('ema9') || ov.has('ema21'));
+    setShowEma200(ov.has('ema200'));
+    setShowCpr(ov.has('cpr'));
     setShowSuperTrend(ov.has('supertrend'));
     setShowBb(ov.has('bb'));
     setShowOrb(ov.has('orb'));
@@ -109,6 +101,9 @@ const IntradayChart = memo(function IntradayChart({
         vwap: [],
         ema9: [],
         ema21: [],
+        ema200: [],
+        cprTc: [],
+        cprBc: [],
         stLine: [],
         stDir: [],
         bbUp: [],
@@ -121,7 +116,7 @@ const IntradayChart = memo(function IntradayChart({
         signals: [],
       };
     }
-    const maxD = Math.min(3, Math.max(1, effectiveDayWindow));
+    const maxD = Math.min(INTRADAY_MAX_DAYS, Math.max(1, effectiveDayWindow));
     const keptDays = allDays.slice(-maxD);
     const daySet = new Set(keptDays);
     let firstIdx = 0;
@@ -148,6 +143,9 @@ const IntradayChart = memo(function IntradayChart({
       vwap: sliceArr(overlays.vwap),
       ema9: sliceArr(overlays.ema9),
       ema21: sliceArr(overlays.ema21),
+      ema200: sliceArr(overlays.ema200),
+      cprTc: sliceArr(overlays.cprTc),
+      cprBc: sliceArr(overlays.cprBc),
       stLine: sliceArr(overlays.stLine),
       stDir: sliceArr(overlays.stDir),
       bbUp: sliceArr(overlays.bbUp),
@@ -183,14 +181,20 @@ const IntradayChart = memo(function IntradayChart({
       if (!visDays.length || visDays[visDays.length - 1] !== b.istDate) visDays.push(b.istDate);
     }
     const visSignals = daySliced.signals
-      .filter((s) => s.relIdx >= start && s.relIdx < end)
+      .filter((s) => (s.relIdx >= start && s.relIdx < end) || (s.exitRelIdx != null && s.exitRelIdx >= start && s.exitRelIdx < end))
       .map((s) => ({
         ...s,
-        relIdx: s.relIdx - start,
+        relIdx: s.relIdx >= start && s.relIdx < end ? s.relIdx - start : null,
         exitRelIdx: s.exitRelIdx != null && s.exitRelIdx >= start && s.exitRelIdx < end ? s.exitRelIdx - start : null,
       }));
     const signalByRelIdx = new Map();
-    for (const s of visSignals) signalByRelIdx.set(s.relIdx, s);
+    const exitByRelIdx = new Map();
+    for (const s of visSignals) {
+      if (s.relIdx != null) signalByRelIdx.set(s.relIdx, s);
+      if (s.exitRelIdx != null && s.status && s.status !== 'OPEN') {
+        exitByRelIdx.set(s.exitRelIdx, s);
+      }
+    }
 
     return {
       candles: visCandles,
@@ -198,6 +202,9 @@ const IntradayChart = memo(function IntradayChart({
       vwap: daySliced.vwap.slice(start, end),
       ema9: daySliced.ema9.slice(start, end),
       ema21: daySliced.ema21.slice(start, end),
+      ema200: daySliced.ema200.slice(start, end),
+      cprTc: daySliced.cprTc.slice(start, end),
+      cprBc: daySliced.cprBc.slice(start, end),
       stLine: daySliced.stLine.slice(start, end),
       stDir: daySliced.stDir.slice(start, end),
       bbUp: daySliced.bbUp.slice(start, end),
@@ -209,6 +216,7 @@ const IntradayChart = memo(function IntradayChart({
       rsi14: daySliced.rsi14.slice(start, end),
       signals: visSignals,
       signalByRelIdx,
+      exitByRelIdx,
     };
   }, [daySliced, zoom.viewStart, zoom.viewEnd]);
 
@@ -219,6 +227,8 @@ const IntradayChart = memo(function IntradayChart({
       computeIntradayChartGeometry(candles, sliced, {
         showVwap,
         showEma,
+        showEma200,
+        showCpr,
         showSuperTrend,
         showBb,
         showOrb,
@@ -228,7 +238,7 @@ const IntradayChart = memo(function IntradayChart({
         padLeft: pad.left,
         padTop: pad.top,
       }),
-    [candles, sliced, showVwap, showEma, showSuperTrend, showBb, showOrb, showPdc, innerW, priceH, pad.left, pad.top]
+    [candles, sliced, showVwap, showEma, showEma200, showCpr, showSuperTrend, showBb, showOrb, showPdc, innerW, priceH, pad.left, pad.top]
   );
 
   if (!stock || !candles.length || !geom) {
@@ -243,9 +253,10 @@ const IntradayChart = memo(function IntradayChart({
   const hoveredIdx = hoverIdx != null && hoverIdx >= 0 && hoverIdx < candles.length && !zoom.isDragging ? hoverIdx : null;
   const hoveredBar = hoveredIdx != null ? candles[hoveredIdx] : null;
   const hoveredSig = hoveredIdx != null ? (sliced.signalByRelIdx.get(hoveredIdx) || null) : null;
+  const hoveredExitSig = hoveredIdx != null ? (sliced.exitByRelIdx.get(hoveredIdx) || null) : null;
   const activeIdx = hoveredIdx != null ? hoveredIdx : candles.length - 1;
   const activeBar = candles[activeIdx];
-  const activeSig = sliced.signalByRelIdx.get(activeIdx) || null;
+  const activeSig = sliced.signalByRelIdx.get(activeIdx) || sliced.exitByRelIdx.get(activeIdx) || null;
   const isActiveLiveForming = Boolean(isLatestBarLiveForming && latestFullBar && activeBar?.ts === latestFullBar.ts);
   const snap = evalData.latestSnapshot || {};
   const snapRsi = optNum(snap.rsi14);
@@ -254,14 +265,12 @@ const IntradayChart = memo(function IntradayChart({
   const sessionBias = evalData.sessionBias || activePos;
   const activeEntry = evalData.activeEntry || null;
   const latestTodaySig = evalData.latestTodaySignal || null;
+  const latestSettlement = latestTodaySig ? describeTradeSettlement(latestTodaySig) : null;
   const displayPos = activePos !== 'FLAT' ? activePos : sessionBias;
-  const latestStatusLabel = latestTodaySig?.status === 'REVERSAL' || latestTodaySig?.status === 'REVERSED'
-    ? 'REV'
-    : (latestTodaySig?.status || '');
   const posBadgeLabel = activePos !== 'FLAT'
     ? `${activePos === 'BUY' ? 'LONG OPEN' : 'SHORT OPEN'}${activeEntry?.mtmPct != null ? ` (${fmtSigned(activeEntry.mtmPct)})` : ''}`
-    : latestTodaySig
-      ? `${latestTodaySig.signal} · ${latestStatusLabel}${latestTodaySig.pnlPct != null ? ` (${fmtSigned(latestTodaySig.pnlPct)})` : ''}`
+    : latestTodaySig && latestSettlement
+      ? `${latestTodaySig.signal} · ${latestSettlement.badge}${latestTodaySig.pnlPct != null ? ` (${fmtSigned(latestTodaySig.pnlPct)})` : ''}`
       : 'FLAT';
   const dayChgNum = optNum(stock.dayChg);
 
@@ -272,23 +281,15 @@ const IntradayChart = memo(function IntradayChart({
     if (hbO == null || hbC == null) return null;
     const cx = geom.xOf(hoveredIdx);
     const cy = geom.yOf(hbC);
-    const xPct = (cx / W) * 100;
-    const yPct = (cy / H) * 100;
-    const flipLeft = xPct > 50;
-    const anchorBottom = yPct > 55;
+    const style = computeChartHoverStyle(cx, cy, W, H);
+    if (!style) return null;
     const chg = hbC - hbO;
     const chgPct = hbO > 0 ? (chg / hbO) * 100 : 0;
-    const horizStyle = flipLeft
-      ? { right: `${Math.max(8, Math.min(78, 100 - xPct + 1.8)).toFixed(2)}%` }
-      : { left: `${Math.max(2, Math.min(64, xPct + 1.8)).toFixed(2)}%` };
-    const vertStyle = anchorBottom
-      ? { bottom: `${Math.max(12, Math.min(68, 100 - yPct + 4)).toFixed(2)}%` }
-      : { top: `${Math.max(6, Math.min(54, yPct - 10)).toFixed(2)}%` };
-    const style = { ...horizStyle, ...vertStyle };
     return {
       bar: hoveredBar,
       close: hbC,
       sig: hoveredSig,
+      exitSig: hoveredExitSig && hoveredExitSig !== hoveredSig ? hoveredExitSig : null,
       isLiveForming: Boolean(isLatestBarLiveForming && latestFullBar && hoveredBar.ts === latestFullBar.ts),
       cx,
       cy,
@@ -299,6 +300,9 @@ const IntradayChart = memo(function IntradayChart({
       rsi14: sliced.rsi14[hoveredIdx],
       ema9: showEma ? sliced.ema9[hoveredIdx] : null,
       ema21: showEma ? sliced.ema21[hoveredIdx] : null,
+      ema200: showEma200 ? sliced.ema200[hoveredIdx] : null,
+      cprTc: showCpr ? sliced.cprTc[hoveredIdx] : null,
+      cprBc: showCpr ? sliced.cprBc[hoveredIdx] : null,
       stLine: showSuperTrend ? sliced.stLine[hoveredIdx] : null,
       stDir: showSuperTrend ? sliced.stDir[hoveredIdx] : null,
       bbUp: showBb ? sliced.bbUp[hoveredIdx] : null,
@@ -331,208 +335,49 @@ const IntradayChart = memo(function IntradayChart({
     inspectClientX(e.clientX, e.currentTarget);
   };
 
+  const overlayChips = [
+    { key: 'vwap', label: 'VWAP', active: showVwap, toggle: () => setShowVwap((v) => !v), color: '#7c3aed' },
+    { key: 'ema', label: 'EMA 9/21', active: showEma, toggle: () => setShowEma((v) => !v), color: '#0284c7' },
+    { key: 'ema200', label: 'EMA 200', active: showEma200, toggle: () => setShowEma200((v) => !v), color: '#e11d48' },
+    { key: 'cpr', label: 'CPR', active: showCpr, toggle: () => setShowCpr((v) => !v), color: '#d97706' },
+    { key: 'st', label: 'SuperTrend', active: showSuperTrend, toggle: () => setShowSuperTrend((v) => !v), color: '#0d9488' },
+    { key: 'bb', label: 'BB(20,2)', active: showBb, toggle: () => setShowBb((v) => !v), color: '#6366f1' },
+    { key: 'orb', label: 'ORB 15m', active: showOrb, toggle: () => setShowOrb((v) => !v), color: '#d97706' },
+    { key: 'pdc', label: 'PDC', active: showPdc, toggle: () => setShowPdc((v) => !v), color: '#b45309' },
+    { key: 'sig', label: 'Signals', active: showSignals, toggle: () => setShowSignals((v) => !v), color: '#15803d' },
+    { key: 'vol', label: 'Vol', active: showVol, toggle: () => setShowVol((v) => !v), color: '#64748b' },
+  ];
+
   return (
     <div className="intraday-chart-card">
-      {/* Stock Header Strip */}
-      <div className="intraday-chart-head">
-        <div className="intraday-stock-meta">
-          <div className="intraday-stock-title-row">
-            <h3 className="intraday-stock-sym">{stock.sym}</h3>
-            <span className="intraday-stock-name">{stock.name}</span>
-            <span className="pill-subtle">{stock.sector}</span>
-            <span className={`intraday-pos-badge pos-${displayPos.toLowerCase()}`}>
-              {posBadgeLabel}
-            </span>
-          </div>
-          <div className="intraday-stock-price-row">
-            <span className="intraday-ltp num">{fmtPrice(stock.ltp)}</span>
-            <span className={`intraday-chg num ${dayChgNum == null ? 'muted' : dayChgNum >= 0 ? 'pos' : 'neg'}`}>
-              {dayChgNum != null && (dayChgNum >= 0 ? <ArrowUpRight size={14} /> : <ArrowDownRight size={14} />)}
-              {fmtSigned(stock.dayChg, '')} ({fmtSigned(stock.dayPct)})
-            </span>
-            <span className="intraday-mini-kv">O: <strong className="num">{fmtPrice(stock.sessionOpen)}</strong></span>
-            <span className="intraday-mini-kv">H: <strong className="num">{fmtPrice(stock.sessionHigh)}</strong></span>
-            <span className="intraday-mini-kv">L: <strong className="num">{fmtPrice(stock.sessionLow)}</strong></span>
-            <span className="intraday-mini-kv">VWAP: <strong className="num">{snap.vwap != null ? fmtPrice(snap.vwap) : '—'}</strong></span>
-            <span className="intraday-mini-kv">RSI(14): <strong className="num">{snapRsi != null ? snapRsi.toFixed(1) : '—'}</strong></span>
-          </div>
-        </div>
-
-        <div className="intraday-chart-controls">
-          <div className="intraday-window-pills" role="group" aria-label="Historical window (max 3 days)">
-            {[
-              { d: 1, label: '1D' },
-              { d: 2, label: '2D' },
-              { d: 3, label: '3D (Max)' },
-            ].map((w) => (
-              <button
-                key={w.d}
-                type="button"
-                aria-pressed={effectiveDayWindow === w.d}
-                className={`intraday-win-btn ${effectiveDayWindow === w.d ? 'active' : ''}`}
-                disabled={allDays.length < w.d && w.d > 1}
-                onClick={() => setDayWindow(w.d)}
-              >
-                {w.label}
-              </button>
-            ))}
-          </div>
-          <div className="intraday-zoom-pills" role="group" aria-label="Chart zoom and pan controls">
-            <button
-              type="button"
-              className="intraday-zoom-btn"
-              onClick={() => zoom.zoomOut(0.5)}
-              disabled={!zoom.canZoomOut}
-              aria-label="Zoom out chart"
-              title="Zoom out (Ctrl + scroll down)"
-            >
-              <ZoomOut size={13} />
-            </button>
-            <button
-              type="button"
-              className="intraday-zoom-btn"
-              onClick={() => zoom.zoomIn(1)}
-              disabled={!zoom.canZoomIn}
-              aria-label="Zoom in chart"
-              title="Zoom in toward latest candles (Ctrl + scroll or pinch at cursor)"
-            >
-              <ZoomIn size={13} />
-            </button>
-            {zoom.isZoomed && (
-              <>
-                <button
-                  type="button"
-                  className="intraday-zoom-btn"
-                  onClick={zoom.panLeft}
-                  disabled={!zoom.canPanLeft}
-                  aria-label="Pan earlier"
-                  title="Pan left (or drag chart)"
-                >
-                  <ChevronLeft size={13} />
-                </button>
-                <button
-                  type="button"
-                  className="intraday-zoom-btn"
-                  onClick={zoom.panRight}
-                  disabled={!zoom.canPanRight}
-                  aria-label="Pan later"
-                  title="Pan right (or drag chart)"
-                >
-                  <ChevronRight size={13} />
-                </button>
-                <button
-                  type="button"
-                  className="intraday-zoom-btn intraday-zoom-reset num"
-                  onClick={zoom.resetZoom}
-                  aria-label="Reset chart zoom"
-                  title="Reset zoom to full view (or double-click chart)"
-                >
-                  <RotateCcw size={11} /> {zoom.zoomFactor.toFixed(1)}x
-                </button>
-              </>
-            )}
-          </div>
-          <span className="intraday-badge-muted num" title="Rolling 5-minute candle history is capped at 3 trading days; live 2-minute pulls update the active 5m bar in place">
-            {zoom.isZoomed
-              ? `5m · ${candles.length}/${daySliced.candles.length} bars · Drag to pan`
-              : `5m · ${candles.length} bars · ${sliced.keptDays.length}d · ${isLatestBarLiveForming ? 'Live 5m updating · ' : ''}Pull #${pullCount || 1}`}
-          </span>
-        </div>
-      </div>
-
-      {/* Strategy selector bar bound directly to current chart & stock */}
-      <div className="intraday-strat-inline">
-        <label className="intraday-strat-inline-label" htmlFor="intraday-chart-strategy">
-          <Layers size={13} /> Strategy on chart:
-        </label>
-        <select
-          id="intraday-chart-strategy"
-          className="intraday-strat-select"
-          value={strategyId}
-          onChange={(e) => onSelectStrategy?.(e.target.value)}
-        >
-          {strategies.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name} ({s.category})
-            </option>
-          ))}
-        </select>
-
-        <div className="intraday-overlay-toggles">
-          {[
-            { key: 'vwap', label: 'VWAP', active: showVwap, toggle: () => setShowVwap((v) => !v), color: '#7c3aed' },
-            { key: 'ema', label: 'EMA 9/21', active: showEma, toggle: () => setShowEma((v) => !v), color: '#0284c7' },
-            { key: 'st', label: 'SuperTrend', active: showSuperTrend, toggle: () => setShowSuperTrend((v) => !v), color: '#0d9488' },
-            { key: 'bb', label: 'BB(20,2)', active: showBb, toggle: () => setShowBb((v) => !v), color: '#6366f1' },
-            { key: 'orb', label: 'ORB 15m', active: showOrb, toggle: () => setShowOrb((v) => !v), color: '#d97706' },
-            { key: 'pdc', label: 'PDC', active: showPdc, toggle: () => setShowPdc((v) => !v), color: '#b45309' },
-            { key: 'sig', label: 'Signals', active: showSignals, toggle: () => setShowSignals((v) => !v), color: '#15803d' },
-            { key: 'vol', label: 'Vol', active: showVol, toggle: () => setShowVol((v) => !v), color: '#64748b' },
-          ].map((ov) => (
-            <button
-              key={ov.key}
-              type="button"
-              aria-pressed={ov.active}
-              className={`intraday-ov-chip ${ov.active ? 'active' : ''}`}
-              onClick={ov.toggle}
-            >
-              <span className="intraday-ov-dot" style={{ background: ov.color }} />
-              {ov.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Live OHLCV + Indicator Hover Readout Bar */}
-      <div className="intraday-ohlc-readout">
-        <span className="num">
-          <strong>{activeBar.istDate} {activeBar.istTime} IST</strong>
-          {isActiveLiveForming && (
-            <span className="intraday-forming-pill" title="Current 5-minute candle updates in place on every 2-minute live refresh">
-              <span className="intraday-live-dot" />
-              Live 5m
-            </span>
-          )}
-        </span>
-        <span className="num">O <strong>{fmtCandlePx(activeBar.o)}</strong></span>
-        <span className="num">H <strong className="pos">{fmtCandlePx(activeBar.h)}</strong></span>
-        <span className="num">L <strong className="neg">{fmtCandlePx(activeBar.l)}</strong></span>
-        <span className="num">C <strong>{fmtCandlePx(activeBar.c)}</strong></span>
-        <span className="num">Vol <strong>{volFmt.format(optNum(activeBar.v) ?? 0)}</strong></span>
-        {sliced.vwap[activeIdx] != null && <span className="num">VWAP <strong>{fmtCandlePx(sliced.vwap[activeIdx])}</strong></span>}
-        {sliced.ema9[activeIdx] != null && <span className="num">E9 <strong>{fmtCandlePx(sliced.ema9[activeIdx])}</strong></span>}
-        {sliced.ema21[activeIdx] != null && <span className="num">E21 <strong>{fmtCandlePx(sliced.ema21[activeIdx])}</strong></span>}
-        {showSuperTrend && sliced.stLine[activeIdx] != null && (
-          <span className="num">
-            ST <strong className={sliced.stDir[activeIdx] === 1 ? 'pos' : sliced.stDir[activeIdx] === -1 ? 'neg' : ''}>{fmtCandlePx(sliced.stLine[activeIdx])}</strong>
-          </span>
-        )}
-        {showBb && sliced.bbUp[activeIdx] != null && sliced.bbLo[activeIdx] != null && (
-          <span className="num">BB <strong>{fmtCandlePx(sliced.bbLo[activeIdx])}–{fmtCandlePx(sliced.bbUp[activeIdx])}</strong></span>
-        )}
-        {showOrb && sliced.orbHigh[activeIdx] != null && sliced.orbLow[activeIdx] != null && (
-          <span className="num">ORB <strong>{fmtCandlePx(sliced.orbLow[activeIdx])}–{fmtCandlePx(sliced.orbHigh[activeIdx])}</strong></span>
-        )}
-        {showPdc && sliced.prevDayClose[activeIdx] != null && (
-          <span className="num">PDC <strong>{fmtCandlePx(sliced.prevDayClose[activeIdx])}</strong></span>
-        )}
-        {sliced.rsi14[activeIdx] != null && <span className="num">RSI <strong>{sliced.rsi14[activeIdx]}</strong></span>}
-      </div>
-
-      {activeSig && (
-        <div className={`intraday-hover-sig-banner sig-${activeSig.signal.toLowerCase()}`}>
-          <strong>
-            {activeSig.signal} {activeSig.isReversal ? 'REVERSAL' : 'SIGNAL'} · {activeSig.istDate} {activeSig.istTime} IST @ {fmtPrice(activeSig.price)}
-            {activeSig.status && activeSig.pnlPct != null && (
-              <> · {activeSig.status === 'REVERSAL' || activeSig.status === 'REVERSED' ? 'REVERSED' : activeSig.status} {fmtSigned(activeSig.pnlPct)}</>
-            )}
-          </strong>
-          <span>
-            <ShieldAlert size={12} /> SL {fmtPrice(activeSig.stopLoss)} · <Target size={12} /> Target {fmtPrice(activeSig.target)}
-            {activeSig.exitPrice != null && activeSig.exitTimeIst ? ` · Exit ${fmtPrice(activeSig.exitPrice)} (${activeSig.exitTimeIst})` : ''} · {activeSig.reason}
-          </span>
-        </div>
-      )}
+      <IntradayChartHeader
+        stock={stock}
+        displayPos={displayPos}
+        posBadgeLabel={posBadgeLabel}
+        dayChgNum={dayChgNum}
+        snap={snap}
+        snapRsi={snapRsi}
+        allDaysLen={allDays.length}
+        dayWindow={dayWindow}
+        effectiveDayWindow={effectiveDayWindow}
+        setDayWindow={setDayWindow}
+        zoom={zoom}
+        candlesLen={candles.length}
+        daySlicedLen={daySliced.candles.length}
+        keptDaysLen={sliced.keptDays.length}
+        isLatestBarLiveForming={isLatestBarLiveForming}
+        pullCount={pullCount}
+        strategyId={strategyId}
+        strategies={strategies}
+        onSelectStrategy={onSelectStrategy}
+        overlayChips={overlayChips}
+        activeBar={activeBar}
+        activeIdx={activeIdx}
+        activeSig={activeSig}
+        isActiveLiveForming={isActiveLiveForming}
+        sliced={sliced}
+        overlayFlags={{ showEma200, showCpr, showSuperTrend, showBb, showOrb, showPdc }}
+      />
 
       {/* Main 5-Min OHLC Candlestick SVG */}
       <div className="intraday-svg-wrap">
@@ -599,13 +444,13 @@ const IntradayChart = memo(function IntradayChart({
                 <rect
                   x={W - pad.right + 2}
                   y={lastY - 9}
-                  width={62}
+                  width={70}
                   height={18}
                   rx={4}
                   fill={lastC >= lastO ? '#047857' : '#b91c1c'}
                 />
-                <text x={W - pad.right + 33} y={lastY + 3.5} textAnchor="middle" fill="#ffffff" fontSize="10" fontWeight="700" className="num">
-                  {lastC.toFixed(1)}
+                <text x={W - pad.right + 37} y={lastY + 3.5} textAnchor="middle" fill="#ffffff" fontSize="9.5" fontWeight="700" className="num">
+                  {lastC.toFixed(2)}
                 </text>
               </g>
             );
@@ -646,20 +491,20 @@ const IntradayChart = memo(function IntradayChart({
               <rect
                 x={W - pad.right + 2}
                 y={hoverTooltip.cy - 9}
-                width={62}
+                width={70}
                 height={18}
                 rx={4}
                 className="chart-axis-pill"
               />
               <text
-                x={W - pad.right + 33}
+                x={W - pad.right + 37}
                 y={hoverTooltip.cy + 3.5}
                 textAnchor="middle"
-                fontSize="10"
+                fontSize="9.5"
                 fontWeight="700"
                 className="chart-axis-pill-text num"
               >
-                {hoverTooltip.close.toFixed(1)}
+                {hoverTooltip.close.toFixed(2)}
               </text>
               {/* Hovered datetime badge on bottom X-axis */}
               {(() => {
@@ -714,8 +559,8 @@ const IntradayChart = memo(function IntradayChart({
         <IntradayHoverTooltip tooltip={hoverTooltip} />
       </div>
 
-      {/* 3-Day Strategy Performance Summary for Selected Stock */}
-      <IntradayStatsStrip stats={stats} latestSignal={evalData.latestSignal} />
+      {/* Multi-Day Strategy Performance Summary for Selected Stock */}
+      <IntradayStatsStrip stats={stats} latestSignal={evalData.latestSignal} daysCount={allDays.length || INTRADAY_MAX_DAYS} />
     </div>
   );
 });

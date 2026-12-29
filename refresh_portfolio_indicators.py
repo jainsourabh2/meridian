@@ -15,6 +15,7 @@ import portfolio_indicator_feeds as pif
 import screener_fundamentals as scf
 import sync_nifty_indices as sni
 import yahoo_market_data as ymd
+from index_sync_common import clean_sub, valid_usd_inr
 from portfolio_enrichment import compute_tech_from_candles, scale_tech_prices, sync_tech_with_live_ltp
 from portfolio_indicator_merge import (
     _load_local_in_index,
@@ -453,9 +454,12 @@ def refresh_user_holdings(
     allow_user_propagation=True,
     shared_feeds=None,
     prefer_local_index=None,
+    allow_canonical_writes=True,
 ):
     # Never allow non-admin users or --no-user-propagation runs to mutate shared index tables or enrichment_cache
     if not allow_user_propagation or not _is_admin_sub(conn, sub):
+        write_shared_cache = False
+    if not allow_canonical_writes:
         write_shared_cache = False
     if prefer_local_index is None:
         prefer_local_index = not write_shared_cache
@@ -473,7 +477,7 @@ def refresh_user_holdings(
     scoped_keys, wl_scoped_keys = collected["scoped_keys"], collected["wl_scoped_keys"]
     in_syms, in_sym_list, us_targets = collected["in_syms"], collected["in_sym_list"], collected["us_targets"]
 
-    fx = db.get_saved_usd_inr(conn, _sf(((port or {}).get("summary") or {}).get("usdInr")) or 86.0)
+    fx = db.get_saved_usd_inr(conn, valid_usd_inr(((port or {}).get("summary") or {}).get("usdInr")) or 86.0)
     now = db.utc_now_iso()
 
     if not in_syms and not us_targets:
@@ -528,7 +532,7 @@ def refresh_user_holdings(
     with db.write_tx(conn):
         fresh_port = db.load_portfolio(conn, sub)
         fresh_holdings = (fresh_port or {}).get("holdings") or []
-        fresh_fx = db.get_saved_usd_inr(conn, _sf(((fresh_port or {}).get("summary") or {}).get("usdInr")) or fx)
+        fresh_fx = db.get_saved_usd_inr(conn, valid_usd_inr(((fresh_port or {}).get("summary") or {}).get("usdInr")) or fx)
         if prefer_local_index and do_in and in_syms:
             local_in_index = _load_local_in_index(conn, in_syms)
         if prefer_local_index and do_us and us_targets:
@@ -1014,42 +1018,8 @@ def refresh_user_holdings(
             for ck, cv in cache_to_save.items():
                 ex_row = conn.execute("SELECT data_json FROM enrichment_cache WHERE cache_key = ?", (ck,)).fetchone()
                 ex_obj = db._safe_json(ex_row["data_json"], None) if ex_row else None
-                ex_t = ex_obj.get("tech") if isinstance(ex_obj, dict) and isinstance(ex_obj.get("tech"), dict) else {}
-                new_t = cv.get("tech") if isinstance(cv.get("tech"), dict) else {}
-                ex_bars = ex_t.get("bars") or 0
-                new_bars = new_t.get("bars") or 0
-                if (ex_bars >= 150 and new_bars < 50) or (ex_bars >= 35 and new_bars == 0):
-                    continue
-                is_in_ck = ck.startswith("IN:")
-                ex_is_kite = is_in_ck and ex_t.get("techSource") == "kite"
-                new_is_kite = is_in_ck and new_t.get("techSource") == "kite"
-                if ex_is_kite and ex_bars >= 200 and not new_is_kite:
-                    continue
-                if new_is_kite and new_bars < ex_bars and new_bars < 200:
-                    continue
-                ex_ser = ex_obj.get("series") if isinstance(ex_obj, dict) else None
-                ex_t_ld = str(ex_t.get("lastDate") or "").strip()[:10]
-                ex_dt = ex_t_ld or (
-                    ex_ser[-1][0].strip()[:10]
-                    if isinstance(ex_ser, list) and ex_ser and isinstance(ex_ser[-1], (list, tuple)) and ex_ser[-1] and isinstance(ex_ser[-1][0], str)
-                    else ""
-                )
-                new_dt = str(new_t.get("lastDate") or "").strip()[:10]
-                ex_t_dated = ex_t if (ex_t_ld or not ex_dt) else {**ex_t, "lastDate": ex_dt}
-                if not _kite_date_ok(new_dt, ex_dt, ex_bars, ex_is_kite):
-                    continue
-                if not new_is_kite and ex_bars > 0 and new_bars < ex_bars and not (new_bars >= 200 and new_dt and (not ex_dt or new_dt > ex_dt)):
-                    continue
-                if new_is_kite and not _kite_not_same_date_downgrade(new_bars, new_dt, ex_t_dated):
-                    continue
-                ex_f = ex_obj.get("fundamentals") if isinstance(ex_obj, dict) and isinstance(ex_obj.get("fundamentals"), dict) else {}
-                new_f = cv.get("fundamentals") if isinstance(cv.get("fundamentals"), dict) else {}
-                if not _is_etf_item(cv.get("tier") or "B", new_f):
-                    ex_fc = ci._count_populated_core(ex_f)
-                    new_fc = ci._count_populated_core(new_f)
-                    if (ex_fc >= 5 and new_fc <= 1) or (ex_fc >= 6 and new_fc <= 2):
-                        continue
-                safe_cache_rows.append((ck, db.safe_json_dumps(cv, separators=(",", ":")), now))
+                if ci.should_write_enrichment_cache(ex_obj, cv, is_in_market=ck.startswith("IN:")):
+                    safe_cache_rows.append((ck, db.safe_json_dumps(cv, separators=(",", ":")), now))
             if safe_cache_rows:
                 conn.executemany(
                     """INSERT INTO enrichment_cache (cache_key, data_json, updated_at) VALUES (?, ?, ?)
@@ -1060,11 +1030,11 @@ def refresh_user_holdings(
             _propagate_to_index_tables(conn, in_index_sync, us_index_sync, now) if write_shared_cache else (0, 0, [])
         )
         kite_extra_canon = []
-        if not write_shared_cache and is_admin and kite_official_sync:
+        if allow_canonical_writes and not write_shared_cache and is_admin and kite_official_sync:
             k_cnt, kite_extra_canon = _sync_kite_official_to_index(conn, kite_official_sync, now)
             in_idx_synced += k_cnt
 
-        if (fresh_holdings or kite_extra_canon or prop_idx_canon) and (write_shared_cache or is_admin):
+        if allow_canonical_writes and (fresh_holdings or kite_extra_canon or prop_idx_canon) and (write_shared_cache or is_admin):
             canon_by_key = {}
             for rec in _build_canonical_records_for_holdings(
                 conn, fresh_holdings, scoped_keys, holding_kite_used_syms, sc_map, fresh_fx, now, write_shared_cache
@@ -1101,8 +1071,9 @@ def main():
     conn = db.get_conn(args.db or None)
     try:
         max_syms = max(0, int(args.max_symbols or 0))
-        if args.user_sub:
-            subs = [args.user_sub]
+        req_sub = clean_sub(args.user_sub)
+        if req_sub:
+            subs = [req_sub]
         else:
             subs = [
                 r["sub"]
@@ -1114,7 +1085,7 @@ def main():
             ]
 
         single_non_admin = bool(
-            args.user_sub and (args.no_shared_cache or args.no_user_propagation or not _is_admin_sub(conn, args.user_sub))
+            req_sub and (args.no_shared_cache or args.no_user_propagation or not _is_admin_sub(conn, req_sub))
         )
 
         shared_feeds = {}
@@ -1163,6 +1134,7 @@ def main():
                     allow_user_propagation=not args.no_user_propagation,
                     shared_feeds=shared_feeds,
                     prefer_local_index=not can_write_shared,
+                    allow_canonical_writes=not args.no_shared_cache,
                 )
             print(db.safe_json_dumps({"ok": True, "market": args.market, "results": results}))
         finally:

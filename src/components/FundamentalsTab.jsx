@@ -146,7 +146,7 @@ export default function FundamentalsTab({
       });
   }, [scoredHoldings, derivedByKey, signalFilter, tierFilter, pnlFilter, query, sortBy, hideStubs, ipoSet, safeFx, usInUsd, summaryInUsd]);
 
-  const visibleFiltered = useProgressiveSlice(filtered, 24, 36);
+  const visibleFiltered = useProgressiveSlice(filtered, 12, 24);
 
   const totals = useMemo(() => {
     return filtered.reduce(

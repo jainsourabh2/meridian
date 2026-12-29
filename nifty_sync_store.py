@@ -6,7 +6,7 @@ import canonical_indicators as ci
 import index_sync_common as isc
 import index_sync_pipeline as isp
 import metrics
-from portfolio_enrichment import detect_split_ratio, scale_series_prices, sync_tech_with_live_ltp
+from portfolio_enrichment import detect_split_ratio, sync_tech_with_live_ltp
 
 CACHE_RATIO_MAX_AGE_SEC = 7 * 86400
 
@@ -27,7 +27,7 @@ def _is_fresh_iso(ts_str, now_dt, max_age_sec=CACHE_RATIO_MAX_AGE_SEC):
             dt = dt.replace(tzinfo=timezone.utc)
         age = (now_dt - dt).total_seconds()
         return -3600 <= age <= max_age_sec
-    except Exception:
+    except (ValueError, TypeError):
         return False
 
 
@@ -242,14 +242,7 @@ def persist_nifty_full_sync(conn, stocks_meta, benchmarks, tt_map, candles_by_sy
             """INSERT OR REPLACE INTO index_charts (sym, series_json, updated_at) VALUES (?, ?, ?)""",
             chart_rows,
         )
-        for s_sym, sr in split_chart_ratios.items():
-            c_row = conn.execute("SELECT series_json FROM index_charts WHERE sym = ?", (s_sym,)).fetchone()
-            ser = db._safe_json(c_row["series_json"], None) if (c_row and c_row["series_json"]) else None
-            if isinstance(ser, list) and ser:
-                conn.execute(
-                    "UPDATE index_charts SET series_json = ?, updated_at = ? WHERE sym = ?",
-                    (db.safe_json_dumps(scale_series_prices(ser, sr), separators=(",", ":")), now, s_sym),
-                )
+        isp.rescale_index_charts(conn, "index_charts", split_chart_ratios, now)
         conn.execute("DELETE FROM index_charts WHERE sym NOT IN (SELECT sym FROM index_stocks)")
         ci.upsert_canonical_records(conn, canon_records, now=now)
         isp.upsert_index_benchmarks(conn, bench_rows)
@@ -317,7 +310,7 @@ def apply_nifty_price_updates(conn, tt_map, benchmarks, kite_quotes=None):
                 if has_bars
                 else (raw_tech if isinstance(raw_tech, dict) else {})
             )
-            next_tech_json = db.safe_json_dumps(next_tech) if isinstance(raw_tech, dict) else (row["tech_json"] or "{}")
+            next_tech_json = db.safe_json_dumps(next_tech)
             fund = raw_fund if isinstance(raw_fund, dict) else {}
             tier = fund.get("tier") or "B"
             if has_bars:
@@ -351,14 +344,7 @@ def apply_nifty_price_updates(conn, tt_map, benchmarks, kite_quotes=None):
                    WHERE sym = ?""",
                 updates,
             )
-            for s_sym, sr in split_chart_ratios.items():
-                c_row = conn.execute("SELECT series_json FROM index_charts WHERE sym = ?", (s_sym,)).fetchone()
-                ser = db._safe_json(c_row["series_json"], None) if (c_row and c_row["series_json"]) else None
-                if isinstance(ser, list) and ser:
-                    conn.execute(
-                        "UPDATE index_charts SET series_json = ?, updated_at = ? WHERE sym = ?",
-                        (db.safe_json_dumps(scale_series_prices(ser, sr), separators=(",", ":")), now, s_sym),
-                    )
+            isp.rescale_index_charts(conn, "index_charts", split_chart_ratios, now)
             ci.upsert_canonical_records(conn, canon_updates, now=now)
         if isinstance(benchmarks, dict):
             for code, b in benchmarks.items():

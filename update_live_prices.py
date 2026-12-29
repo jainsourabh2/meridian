@@ -3,7 +3,7 @@
 import argparse
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import datetime
 
 PROJ = os.path.dirname(os.path.abspath(__file__))
 if PROJ not in sys.path:
@@ -12,7 +12,7 @@ import db
 import canonical_indicators as ci
 import metrics
 from db import IST, US_EXCH
-from index_sync_common import load_json, safe_float
+from index_sync_common import clean_sub, load_json, safe_float, valid_usd_inr
 from portfolio_enrichment import (
     build_portfolio_payload,
     derive_implied_us_fx,
@@ -35,7 +35,10 @@ def _num_or(val, default=0.0):
 
 def parse_kite_ohlc(path):
     """Parse raw kite MCP market(mode='ohlc'|'quote'|'ltp') output into {sym: {ltp, close}}, preferring NSE over BSE."""
-    raw = load_json(path, {})
+    try:
+        raw = load_json(path, {}, missing_ok=False)
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        raise SystemExit(f"Failed to read --kite-ohlc-file: {exc}") from exc
     data = raw.get("data", raw) if isinstance(raw, dict) else {}
     out = {}
     seen_exch = {}
@@ -72,7 +75,10 @@ def _strip_market_suffix(raw_sym):
 
 def parse_ind_us(path):
     """Parse raw indmoney MCP get_us_stocks_details output into {sym: {ltp_usd, close_usd}}."""
-    raw = load_json(path, {})
+    try:
+        raw = load_json(path, {}, missing_ok=False)
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        raise SystemExit(f"Failed to read --ind-us-file: {exc}") from exc
     if not isinstance(raw, dict):
         return {}
     out = {}
@@ -96,7 +102,10 @@ def load_all_quotes(kite_path, ind_us_path, generic_path):
     in_quotes = parse_kite_ohlc(kite_path) if kite_path else {}
     us_quotes = parse_ind_us(ind_us_path) if ind_us_path else {}
     if generic_path:
-        gen = load_json(generic_path, {})
+        try:
+            gen = load_json(generic_path, {}, missing_ok=False)
+        except (FileNotFoundError, ValueError, OSError) as exc:
+            raise SystemExit(f"Failed to read --quotes-file: {exc}") from exc
         if isinstance(gen, dict):
             for sym, q in gen.items():
                 if not isinstance(q, dict):
@@ -319,20 +328,12 @@ def compute_summary_and_sectors(holdings, summ_raw, fx):
     return payload["summary"], payload["sectors"]
 
 
-def update_watchlist_quotes(conn, sub, in_quotes, us_quotes, fx, now, fallback_old_fx=None, held_in_syms=None, scaled_chart_syms=None, held_us_syms=None):
-    """Apply live quotes to ready watchlist items and return (in_updated, us_updated)."""
-    in_updated = 0
-    us_updated = 0
-    held_in = held_in_syms or set()
-    held_us = held_us_syms or set()
-    scaled_charts = scaled_chart_syms if isinstance(scaled_chart_syms, set) else set()
-    # Inspect ALL watchlist statuses (including pending_fetch/fetching) when protecting bare IN watchlist charts
-    all_wl_rows = conn.execute(
-        "SELECT sym, market, exch, status, data_json FROM watchlist_items WHERE sub = ?",
-        (sub,),
-    ).fetchall()
-    protected_in = {b for b in held_in if _needs_bare_protection(conn, sub, b, "IN")}
-    protected_us = {b for b in held_us if _needs_bare_protection(conn, sub, b, "US")}
+def _collect_protected_chart_syms(conn, sub, held_in_syms, held_us_syms, all_wl_rows=None):
+    """Identify bare IN/US chart keys that must stay protected from opposite-market rescaling."""
+    if all_wl_rows is None:
+        all_wl_rows = conn.execute("SELECT sym, market, exch, status, data_json FROM watchlist_items WHERE sub = ?", (sub,)).fetchall()
+    protected_in = {b for b in (held_in_syms or set()) if _needs_bare_protection(conn, sub, b, "IN")}
+    protected_us = {b for b in (held_us_syms or set()) if _needs_bare_protection(conn, sub, b, "US")}
     for r in all_wl_rows:
         it0 = db._safe_json(r["data_json"], None)
         w_raw = str(r["sym"] or "").upper().strip()
@@ -352,6 +353,16 @@ def update_watchlist_quotes(conn, sub, in_quotes, us_quotes, fx, now, fallback_o
             bare_u = w_raw[:-3] if w_raw.endswith(".US") else w_raw
             if _needs_bare_protection(conn, sub, bare_u, "US"):
                 protected_us.add(bare_u)
+    return protected_in, protected_us, all_wl_rows
+
+
+def update_watchlist_quotes(conn, sub, in_quotes, us_quotes, fx, now, fallback_old_fx=None, held_in_syms=None, scaled_chart_syms=None, held_us_syms=None):
+    """Apply live quotes to ready watchlist items and return (in_updated, us_updated)."""
+    in_updated = 0
+    us_updated = 0
+    scaled_charts = scaled_chart_syms if isinstance(scaled_chart_syms, set) else set()
+    # Inspect ALL watchlist statuses (including pending_fetch/fetching) when protecting bare IN/US watchlist charts
+    protected_in, protected_us, all_wl_rows = _collect_protected_chart_syms(conn, sub, held_in_syms, held_us_syms)
 
     def _rescale_wl_chart(raw_sym, ratio, market="US"):
         if ratio is None or ratio <= 0 or abs(ratio - 1.0) < 1e-4:
@@ -475,6 +486,81 @@ def refresh_index_quotes(conn, in_quotes, us_quotes, skip_nifty):
     return nifty_updated, us_idx_updated
 
 
+def _sync_broker_holdings_prices(conn, sub, holdings, fx):
+    """Keep broker_holdings aligned with latest live quotes & FX so subsequent syncs/disconnects never roll back prices."""
+    for h in holdings:
+        h_sym = str(h.get("sym") or "").strip()
+        if not h_sym:
+            continue
+        is_us = h.get("market") == "US" or str(h.get("exch") or "").upper() in US_EXCH
+        bare_sym = h_sym[:-3] if is_us and h_sym.upper().endswith(".US") else h_sym
+        if is_us:
+            conn.execute(
+                """UPDATE broker_holdings
+                   SET ltp = ?, close = ?, ltp_usd = COALESCE(?, ltp_usd), usd_inr = ?
+                   WHERE sub = ? AND market = 'US' AND (sym = ? OR sym = ?)""",
+                (
+                    _num_or(h.get("ltp"), 0.0),
+                    _num_or(h.get("close"), 0.0),
+                    _pos_float(h.get("ltpUsd")),
+                    fx,
+                    sub,
+                    h_sym,
+                    bare_sym,
+                ),
+            )
+        else:
+            conn.execute(
+                """UPDATE broker_holdings
+                   SET ltp = ?, close = ?
+                   WHERE sub = ? AND market = 'IN' AND sym = ?""",
+                (
+                    _num_or(h.get("ltp"), 0.0),
+                    _num_or(h.get("close"), 0.0),
+                    sub,
+                    h_sym,
+                ),
+            )
+
+
+def _sync_non_indexed_holdings_canonical(conn, holdings, in_quotes, us_quotes, fx, now):
+    """On admin runs, keep canonical market_instruments synced for updated non-index holdings."""
+    idx_in = {r["sym"] for r in conn.execute("SELECT sym FROM index_stocks").fetchall()}
+    idx_us = {r["sym"] for r in conn.execute("SELECT sym FROM us_index_stocks").fetchall()}
+    non_idx_canon = []
+    for h in holdings:
+        sym_h = str(h.get("sym") or "").upper().strip()
+        if not sym_h or not isinstance(h.get("tech"), dict) or (h["tech"].get("bars") or 0) <= 0:
+            continue
+        is_us_h = h.get("market") == "US" or str(h.get("exch") or "").upper() in US_EXCH
+        mkt_h = "US" if is_us_h else "IN"
+        bare_h = ci.normalize_canonical_sym(sym_h, mkt_h)
+        if is_us_h and (bare_h in idx_us or bare_h not in us_quotes):
+            continue
+        if not is_us_h and (bare_h in idx_in or sym_h not in in_quotes):
+            continue
+        if is_us_h:
+            c_ltp = _pos_float(h.get("ltpUsd")) or round((_num_or(h.get("ltp"), 0.0)) / fx, 4)
+            c_close = round((_num_or(h.get("close"), 0.0)) / fx, 4) or c_ltp
+            c_tech = ci._scale_tech_to_usd(h.get("tech"), fx)
+        else:
+            c_ltp = _num_or(h.get("ltp"), 0.0)
+            c_close = _num_or(h.get("close"), c_ltp)
+            c_tech = h.get("tech")
+        non_idx_canon.append({
+            "market": mkt_h, "sym": bare_h, "exch": h.get("exch") or ("NASDAQ" if is_us_h else "NSE"),
+            "name": h.get("name") or bare_h, "sector": h.get("sector") or "Other", "tier": str(h.get("tier") or "B"),
+            "ltp": c_ltp, "close": c_close, "day_chg": round(c_ltp - c_close, 4) if c_ltp and c_close else 0.0,
+            "day_pct": _num_or(h.get("dayPct"), 0.0),
+            "fund_score": h.get("fundScore"), "tech_score": h.get("techScore"), "score": h.get("score"),
+            "signal": h.get("signal"), "signal_reason": h.get("signalReason"),
+            "score_breakdown": h.get("scoreBreakdown"), "fundamentals": h.get("fundamentals"),
+            "tech": c_tech, "preserve_flags": True, "prices_updated_at": now,
+        })
+    if non_idx_canon:
+        ci.upsert_canonical_records(conn, non_idx_canon, now=now)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--user-sub", default="", help="User sub key in SQLite")
@@ -488,13 +574,13 @@ def main():
     ap.add_argument("--error", default="")
     args = ap.parse_args()
 
-    sub = (args.user_sub or "").strip()
+    sub = clean_sub(args.user_sub)
     if not sub and args.user_dir:
-        sub = os.path.basename(os.path.normpath(os.path.abspath(args.user_dir)))
-    if not sub:
-        raise SystemExit("Either --user-sub or --user-dir is required.")
+        sub = clean_sub(os.path.basename(os.path.normpath(os.path.abspath(args.user_dir))))
+    if not sub or sub == "data":
+        raise SystemExit("Either --user-sub or --user-dir (pointing to a user folder) is required.")
 
-    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    now = db.utc_now_iso()
     today = datetime.now(IST).strftime("%Y-%m-%d")
 
     conn = db.get_conn(args.db or None)
@@ -508,6 +594,7 @@ def main():
         in_quotes, us_quotes = load_all_quotes(args.kite_ohlc_file, args.ind_us_file, args.quotes_file)
 
         # Acquire write lock immediately and load latest portfolio inside the transaction so concurrent writes are never clobbered
+        no_portfolio = False
         with db.write_tx(conn):
             port = db.load_portfolio(conn, sub)
             has_wl = conn.execute(
@@ -515,199 +602,110 @@ def main():
             ).fetchone() is not None
             if not port and not has_wl:
                 update_profile_status(conn, sub, {"state": "error", "error": "No portfolio found", "updatedAt": now})
-                conn.commit()
-                raise SystemExit("No portfolio found")
-
-            summ_raw = (port.get("summary") if isinstance(port.get("summary"), dict) else {}) if port else {}
-            old_fx = _pos_float(summ_raw.get("usdInr")) or 86.0
-            fx = _pos_float(args.usd_inr) or db.get_saved_usd_inr(conn, old_fx)
-            holdings = (port.get("holdings") or []) if port else []
-            us_fx_rescaled = {}
-            in_split_rescaled = {}
-            held_in_syms = set()
-            held_us_syms = set()
-            for h in holdings:
-                h_raw = str(h.get("sym") or "").upper().strip()
-                if not h_raw:
-                    continue
-                is_us_h = True if h_raw.endswith(".US") else (False if h_raw.endswith((".IN", ".NS", ".BO")) else (h.get("market") == "US" or str(h.get("exch") or "").upper() in US_EXCH))
-                if not is_us_h:
-                    bare_in = h_raw[:-3] if h_raw.endswith((".IN", ".NS", ".BO")) else h_raw
-                    if bare_in:
-                        held_in_syms.add(bare_in)
-                else:
-                    bare_us = h_raw[:-3] if h_raw.endswith(".US") else h_raw
-                    if bare_us:
-                        held_us_syms.add(bare_us)
-
-            if port:
-                updated_count, in_updated, us_updated = apply_quotes_to_holdings(
-                    holdings, in_quotes, us_quotes, fx, fallback_old_fx=old_fx, us_fx_rescaled=us_fx_rescaled, in_split_rescaled=in_split_rescaled
-                )
-                summ, sectors = compute_summary_and_sectors(holdings, summ_raw, fx)
-                port["summary"] = summ
-                port["sectors"] = sectors
-                port["asOf"] = today
-                port["pricesUpdatedAt"] = now
-                db.save_portfolio(conn, sub, port)
+                no_portfolio = True
             else:
-                updated_count, in_updated, us_updated = 0, 0, 0
-                summ = {"current": 0.0, "dayChg": 0.0, "dayPct": 0.0, "usdInr": fx}
-            protected_in = {b for b in held_in_syms if _needs_bare_protection(conn, sub, b, "IN")}
-            protected_us = {b for b in held_us_syms if _needs_bare_protection(conn, sub, b, "US")}
-            for wr in conn.execute("SELECT sym, market, exch, data_json FROM watchlist_items WHERE sub = ?", (sub,)).fetchall():
-                it0 = db._safe_json(wr["data_json"], None)
-                w_raw = str(wr["sym"] or "").upper().strip()
-                if not w_raw:
-                    continue
-                is_us0 = True if w_raw.endswith(".US") else (
-                    False if w_raw.endswith((".IN", ".NS", ".BO")) else (
-                        ((it0.get("market") if isinstance(it0, dict) else None) or wr["market"]) == "US"
-                        or str((it0.get("exch") if isinstance(it0, dict) else None) or wr["exch"] or "").upper() in US_EXCH
-                    )
-                )
-                if not is_us0:
-                    w_bare = w_raw[:-3] if w_raw.endswith((".IN", ".NS", ".BO")) else w_raw
-                    if _needs_bare_protection(conn, sub, w_bare, "IN"):
-                        protected_in.add(w_bare)
-                else:
-                    w_bare = w_raw[:-3] if w_raw.endswith(".US") else w_raw
-                    if _needs_bare_protection(conn, sub, w_bare, "US"):
-                        protected_us.add(w_bare)
-            scaled_charts = set()
-            for u_sym, ratio in us_fx_rescaled.items():
-                u_up = str(u_sym or "").upper().strip()
-                bare_u = u_up[:-3] if u_up.endswith(".US") else u_up
-                us_tag = f"{bare_u}.US"
-                cands = [us_tag] if (bare_u in protected_in or u_up == us_tag) else [us_tag, u_sym]
-                for ck in cands:
-                    if ck in scaled_charts or str(ck).upper() in protected_in:
-                        continue
-                    if _rescale_user_chart_prices(conn, sub, ck, ratio, market="US"):
-                        scaled_charts.add(ck)
-                        break
-            for i_sym, ratio in in_split_rescaled.items():
-                i_up = str(i_sym or "").upper().strip()
-                bare_i = i_up[:-3] if i_up.endswith((".IN", ".NS", ".BO")) else i_up
-                in_tag = f"{bare_i}.IN"
-                cands = [in_tag] if (bare_i in protected_us or i_up == in_tag) else [in_tag, i_sym]
-                for ck in cands:
-                    if ck in scaled_charts or str(ck).upper() in protected_us:
-                        continue
-                    if _rescale_user_chart_prices(conn, sub, ck, ratio, market="IN"):
-                        scaled_charts.add(ck)
-                        break
-            # Unconditionally guard ALL held US and IN stocks so a stale duplicate watchlist item never double-scales a holding's chart
-            for h in holdings:
-                h_sym = str(h.get("sym") or "").strip()
-                if not h_sym:
-                    continue
-                if h.get("market") == "US" or str(h.get("exch") or "").upper() in US_EXCH:
-                    bare_h = h_sym[:-3] if h_sym.upper().endswith(".US") else h_sym
-                    scaled_charts.add(h_sym)
-                    scaled_charts.add(bare_h)
-                    scaled_charts.add(f"{bare_h}.US")
-                else:
-                    bare_h = h_sym[:-3] if h_sym.upper().endswith((".IN", ".NS", ".BO")) else h_sym
-                    scaled_charts.add(h_sym)
-                    scaled_charts.add(bare_h)
-                    scaled_charts.add(f"{bare_h}.IN")
-
-            # Keep broker_holdings aligned with latest live quotes & FX so subsequent broker syncs/disconnects never roll back prices
-            for h in holdings:
-                h_sym = str(h.get("sym") or "").strip()
-                if not h_sym:
-                    continue
-                is_us = h.get("market") == "US" or str(h.get("exch") or "").upper() in US_EXCH
-                bare_sym = h_sym[:-3] if is_us and h_sym.upper().endswith(".US") else h_sym
-                if is_us:
-                    conn.execute(
-                        """UPDATE broker_holdings
-                           SET ltp = ?, close = ?, ltp_usd = COALESCE(?, ltp_usd), usd_inr = ?
-                           WHERE sub = ? AND market = 'US' AND (sym = ? OR sym = ?)""",
-                        (
-                            _num_or(h.get("ltp"), 0.0),
-                            _num_or(h.get("close"), 0.0),
-                            _pos_float(h.get("ltpUsd")),
-                            fx,
-                            sub,
-                            h_sym,
-                            bare_sym,
-                        ),
-                    )
-                else:
-                    conn.execute(
-                        """UPDATE broker_holdings
-                           SET ltp = ?, close = ?
-                           WHERE sub = ? AND market = 'IN' AND sym = ?""",
-                        (
-                            _num_or(h.get("ltp"), 0.0),
-                            _num_or(h.get("close"), 0.0),
-                            sub,
-                            h_sym,
-                        ),
-                    )
-            wl_in, wl_us = update_watchlist_quotes(
-                conn, sub, in_quotes, us_quotes, fx, now,
-                fallback_old_fx=old_fx, held_in_syms=held_in_syms, scaled_chart_syms=scaled_charts, held_us_syms=held_us_syms,
-            )
-            in_updated += wl_in
-            us_updated += wl_us
-            updated_markets = []
-            status_patch = {
-                "state": "ready",
-                "updatedAt": now,
-                "updatedCount": updated_count,
-                "inCount": in_updated,
-                "usCount": us_updated,
-                "error": None,
-            }
-            if in_updated > 0:
-                updated_markets.append("IN")
-                status_patch["inUpdatedAt"] = now
-            if us_updated > 0:
-                updated_markets.append("US")
-                status_patch["usUpdatedAt"] = now
-            if updated_markets:
-                status_patch["markets"] = updated_markets
-            update_profile_status(conn, sub, status_patch)
-
-            # On admin runs, keep canonical market_instruments synced for updated non-index holdings too
-            if holdings and db.is_admin_sub(conn, sub) and (in_updated > 0 or us_updated > 0):
-                idx_in = {r["sym"] for r in conn.execute("SELECT sym FROM index_stocks").fetchall()}
-                idx_us = {r["sym"] for r in conn.execute("SELECT sym FROM us_index_stocks").fetchall()}
-                non_idx_canon = []
+                summ_raw = (port.get("summary") if isinstance(port.get("summary"), dict) else {}) if port else {}
+                old_fx = valid_usd_inr(summ_raw.get("usdInr")) or 86.0
+                fx = valid_usd_inr(args.usd_inr) or db.get_saved_usd_inr(conn, old_fx)
+                holdings = (port.get("holdings") or []) if port else []
+                us_fx_rescaled = {}
+                in_split_rescaled = {}
+                held_in_syms = set()
+                held_us_syms = set()
                 for h in holdings:
-                    sym_h = str(h.get("sym") or "").upper().strip()
-                    if not sym_h or not isinstance(h.get("tech"), dict) or (h["tech"].get("bars") or 0) <= 0:
+                    h_raw = str(h.get("sym") or "").upper().strip()
+                    if not h_raw:
                         continue
-                    is_us_h = h.get("market") == "US" or str(h.get("exch") or "").upper() in US_EXCH
-                    mkt_h = "US" if is_us_h else "IN"
-                    bare_h = ci.normalize_canonical_sym(sym_h, mkt_h)
-                    if is_us_h and (bare_h in idx_us or bare_h not in us_quotes):
-                        continue
-                    if not is_us_h and (bare_h in idx_in or sym_h not in in_quotes):
-                        continue
-                    if is_us_h:
-                        c_ltp = _pos_float(h.get("ltpUsd")) or round((_num_or(h.get("ltp"), 0.0)) / fx, 4)
-                        c_close = round((_num_or(h.get("close"), 0.0)) / fx, 4) or c_ltp
-                        c_tech = ci._scale_tech_to_usd(h.get("tech"), fx)
+                    is_us_h = True if h_raw.endswith(".US") else (False if h_raw.endswith((".IN", ".NS", ".BO")) else (h.get("market") == "US" or str(h.get("exch") or "").upper() in US_EXCH))
+                    if not is_us_h:
+                        bare_in = h_raw[:-3] if h_raw.endswith((".IN", ".NS", ".BO")) else h_raw
+                        if bare_in:
+                            held_in_syms.add(bare_in)
                     else:
-                        c_ltp = _num_or(h.get("ltp"), 0.0)
-                        c_close = _num_or(h.get("close"), c_ltp)
-                        c_tech = h.get("tech")
-                    non_idx_canon.append({
-                        "market": mkt_h, "sym": bare_h, "exch": h.get("exch") or ("NASDAQ" if is_us_h else "NSE"),
-                        "name": h.get("name") or bare_h, "sector": h.get("sector") or "Other", "tier": str(h.get("tier") or "B"),
-                        "ltp": c_ltp, "close": c_close, "day_chg": round(c_ltp - c_close, 4) if c_ltp and c_close else 0.0,
-                        "day_pct": _num_or(h.get("dayPct"), 0.0),
-                        "fund_score": h.get("fundScore"), "tech_score": h.get("techScore"), "score": h.get("score"),
-                        "signal": h.get("signal"), "signal_reason": h.get("signalReason"),
-                        "score_breakdown": h.get("scoreBreakdown"), "fundamentals": h.get("fundamentals"),
-                        "tech": c_tech, "preserve_flags": True, "prices_updated_at": now,
-                    })
-                if non_idx_canon:
-                    ci.upsert_canonical_records(conn, non_idx_canon, now=now)
+                        bare_us = h_raw[:-3] if h_raw.endswith(".US") else h_raw
+                        if bare_us:
+                            held_us_syms.add(bare_us)
+
+                if port:
+                    updated_count, in_updated, us_updated = apply_quotes_to_holdings(
+                        holdings, in_quotes, us_quotes, fx, fallback_old_fx=old_fx, us_fx_rescaled=us_fx_rescaled, in_split_rescaled=in_split_rescaled
+                    )
+                    summ, sectors = compute_summary_and_sectors(holdings, summ_raw, fx)
+                    port["summary"] = summ
+                    port["sectors"] = sectors
+                    port["asOf"] = today
+                    port["pricesUpdatedAt"] = now
+                    db.save_portfolio(conn, sub, port)
+                else:
+                    updated_count, in_updated, us_updated = 0, 0, 0
+                    summ = {"current": 0.0, "dayChg": 0.0, "dayPct": 0.0, "usdInr": fx}
+
+                protected_in, protected_us, _ = _collect_protected_chart_syms(conn, sub, held_in_syms, held_us_syms)
+                scaled_charts = set()
+                for u_sym, ratio in us_fx_rescaled.items():
+                    u_up = str(u_sym or "").upper().strip()
+                    bare_u = u_up[:-3] if u_up.endswith(".US") else u_up
+                    us_tag = f"{bare_u}.US"
+                    cands = [us_tag] if (bare_u in protected_in or u_up == us_tag) else [us_tag, u_sym]
+                    for ck in cands:
+                        if ck in scaled_charts or str(ck).upper() in protected_in:
+                            continue
+                        if _rescale_user_chart_prices(conn, sub, ck, ratio, market="US"):
+                            scaled_charts.add(ck)
+                            break
+                for i_sym, ratio in in_split_rescaled.items():
+                    i_up = str(i_sym or "").upper().strip()
+                    bare_i = i_up[:-3] if i_up.endswith((".IN", ".NS", ".BO")) else i_up
+                    in_tag = f"{bare_i}.IN"
+                    cands = [in_tag] if (bare_i in protected_us or i_up == in_tag) else [in_tag, i_sym]
+                    for ck in cands:
+                        if ck in scaled_charts or str(ck).upper() in protected_us:
+                            continue
+                        if _rescale_user_chart_prices(conn, sub, ck, ratio, market="IN"):
+                            scaled_charts.add(ck)
+                            break
+                # Unconditionally guard ALL held US and IN stocks so a stale duplicate watchlist item never double-scales a holding's chart
+                for h in holdings:
+                    h_sym = str(h.get("sym") or "").strip()
+                    if not h_sym:
+                        continue
+                    if h.get("market") == "US" or str(h.get("exch") or "").upper() in US_EXCH:
+                        bare_h = h_sym[:-3] if h_sym.upper().endswith(".US") else h_sym
+                        scaled_charts.update((h_sym, bare_h, f"{bare_h}.US"))
+                    else:
+                        bare_h = h_sym[:-3] if h_sym.upper().endswith((".IN", ".NS", ".BO")) else h_sym
+                        scaled_charts.update((h_sym, bare_h, f"{bare_h}.IN"))
+
+                _sync_broker_holdings_prices(conn, sub, holdings, fx)
+                wl_in, wl_us = update_watchlist_quotes(
+                    conn, sub, in_quotes, us_quotes, fx, now,
+                    fallback_old_fx=old_fx, held_in_syms=held_in_syms, scaled_chart_syms=scaled_charts, held_us_syms=held_us_syms,
+                )
+                in_updated += wl_in
+                us_updated += wl_us
+                updated_markets = []
+                status_patch = {
+                    "state": "ready",
+                    "updatedAt": now,
+                    "updatedCount": updated_count,
+                    "inCount": in_updated,
+                    "usCount": us_updated,
+                    "error": None,
+                }
+                if in_updated > 0:
+                    updated_markets.append("IN")
+                    status_patch["inUpdatedAt"] = now
+                if us_updated > 0:
+                    updated_markets.append("US")
+                    status_patch["usUpdatedAt"] = now
+                if updated_markets:
+                    status_patch["markets"] = updated_markets
+                update_profile_status(conn, sub, status_patch)
+
+                if holdings and db.is_admin_sub(conn, sub) and (in_updated > 0 or us_updated > 0):
+                    _sync_non_indexed_holdings_canonical(conn, holdings, in_quotes, us_quotes, fx, now)
+        if no_portfolio:
+            raise SystemExit("No portfolio found")
 
         is_admin = db.is_admin_sub(conn, sub)
         if is_admin:

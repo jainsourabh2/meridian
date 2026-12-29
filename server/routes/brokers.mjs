@@ -13,6 +13,7 @@ import {
   checkRateLimit,
   ensurePrivateTempDir,
   isAdminSession,
+  isSessionStillValid,
   makeTempJsonPath,
   patternsCache,
   readBody,
@@ -20,7 +21,7 @@ import {
   sanitizeEmailLabel,
   unlinkTempFiles,
 } from '../security.mjs';
-import { isPlainObject, parsePythonJsonTail } from '../utils/http.mjs';
+import { isPlainObject, parsePythonJsonTail, sendJson } from '../utils/http.mjs';
 import { invalidateUserCaches } from '../utils/userCacheCleanup.mjs';
 import {
   clearKiteSession,
@@ -33,46 +34,92 @@ import { attachKiteSseClient, getKiteTickerStatus, stopKiteTicker } from '../uti
 
 const execFileAsync = promisify(execFile);
 
-export async function handleBrokerRoutes(req, res, url, { session, sub }) {
-      // --- Multi-broker portfolio integration routes ---
-      if (req.method === 'GET' && url.pathname === '/api/brokers/sample-csv') {
-        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-        res.setHeader('Content-Disposition', 'attachment; filename="meridian-sample-holdings.csv"');
-        res.setHeader('X-Download-Options', 'noopen');
-        res.end(SAMPLE_CSV);
-        return true;
-      }
+async function triggerBrokerMcpSync(sub, { brokerId, label, titlePrefix, tag, buildPrompt }) {
+  const profile = store.readUserProfile(sub);
+  const now = new Date().toISOString();
+  const tempFiles = [];
+  const prompt = buildPrompt(profile?.email, tempFiles);
+  let result;
+  try {
+    result = await createAntigravityConversation({
+      title: `${titlePrefix}: ${sanitizeEmailLabel(profile?.email) || sub}`,
+      tags: ['meridian', tag],
+      prompt,
+    });
+  } catch (err) {
+    unlinkTempFiles(...tempFiles);
+    throw err;
+  }
+  if (!result?.ok) unlinkTempFiles(...tempFiles);
 
-      if (req.method === 'GET' && url.pathname === '/api/brokers') {
-        const profile = store.readUserProfile(sub);
-        const port = store.getPortfolio(sub);
-        const userBrokers = profile?.brokers || {};
-        const catalog = BROKER_CATALOG.map((b) => ({
-          ...b,
-          state: { ...store.emptyBrokerState(b.label), ...(userBrokers[b.id] || {}), label: b.label },
-        }));
-        const isAdmin = isAdminSession(session);
-        const prompts = {};
-        if (isAdmin) {
-          for (const b of BROKER_CATALOG) {
-            if (b.methods.includes('mcp')) {
-              prompts[b.id] = buildBrokerSyncPrompt(b, sub, profile?.email, { allocateTemp: false });
-            }
-          }
+  const nextState = store.upsertUserBroker(sub, brokerId, {
+    label,
+    method: 'mcp',
+    status: result.ok ? 'syncing' : 'disconnected',
+    loginUrl: null,
+    error: result.ok ? null : 'Auto-sync bridge is unavailable. Copy the prompt below and run it in Antigravity chat.',
+    syncRequestedAt: now,
+    conversationId: result.conversationId || null,
+    updatedAt: now,
+  });
+  const updatedProfile = store.readUserProfile(sub);
+  return { result, nextState, updatedProfile, prompt };
+}
+
+async function runBrokerDisconnectScript(sub, brokerId) {
+  const { stdout } = await execFileAsync('python3', [
+    path.join(ROOT, 'sync_user_portfolio.py'),
+    `--user-sub=${sub}`,
+    '--action=disconnect',
+    `--broker=${brokerId}`,
+  ], { timeout: 20000, env: buildSafeChildEnv() });
+  return stdout;
+}
+
+function finalizeBrokerDisconnect(sub) {
+  patternsCache.delete(sub);
+  invalidateUserCaches(sub);
+  return store.readUserProfile(sub);
+}
+
+export async function handleBrokerRoutes(req, res, url, { session, sub }) {
+  // --- Multi-broker portfolio integration routes ---
+  if (req.method === 'GET' && url.pathname === '/api/brokers/sample-csv') {
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="meridian-sample-holdings.csv"');
+    res.setHeader('X-Download-Options', 'noopen');
+    res.end(SAMPLE_CSV);
+    return true;
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/brokers') {
+    const profile = store.readUserProfile(sub);
+    const portMeta = store.getPortfolioMeta(sub);
+    const holdingsCount = store.getHoldingLightRows(sub).length;
+    const userBrokers = profile?.brokers || {};
+    const catalog = BROKER_CATALOG.map((b) => ({
+      ...b,
+      state: { ...store.emptyBrokerState(b.label), ...(userBrokers[b.id] || {}), label: b.label },
+    }));
+    const isAdmin = isAdminSession(session);
+    const prompts = {};
+    if (isAdmin) {
+      for (const b of BROKER_CATALOG) {
+        if (b.methods.includes('mcp')) {
+          prompts[b.id] = buildBrokerSyncPrompt(b, sub, profile?.email, { allocateTemp: false });
         }
-        res.end(
-          JSON.stringify({
-            catalog,
-            brokers: userBrokers,
-            holdingsCount: Array.isArray(port.holdings) ? port.holdings.length : 0,
-            asOf: port.asOf || null,
-            autoFetch: isAdmin && Boolean(AGY_LS_ADDRESS && AGY_CSRF_TOKEN),
-            zerodhaPrompt: isAdmin ? prompts.zerodha : null,
-            prompts,
-          })
-        );
-        return true;
       }
+    }
+    return sendJson(res, {
+      catalog,
+      brokers: userBrokers,
+      holdingsCount,
+      asOf: portMeta.asOf || null,
+      autoFetch: isAdmin && Boolean(AGY_LS_ADDRESS && AGY_CSRF_TOKEN),
+      zerodhaPrompt: isAdmin ? prompts.zerodha : null,
+      prompts,
+    });
+  }
 
       if (req.method === 'POST' && url.pathname === '/api/brokers/import-csv') {
         if (!checkRateLimit(`csv:${sub}`, 10)) {
@@ -191,197 +238,115 @@ export async function handleBrokerRoutes(req, res, url, { session, sub }) {
           res.end(JSON.stringify({ ok: false, error: 'MCP sync is not supported for this broker.' }));
           return true;
         }
-        const profile = store.readUserProfile(sub);
-        const now = new Date().toISOString();
-        const tempFiles = [];
-        const prompt = buildBrokerSyncPrompt(meta, sub, profile?.email, { tempFiles });
-        let result;
-        try {
-          result = await createAntigravityConversation({
-            title: `Meridian ${meta.label} sync: ${sanitizeEmailLabel(profile?.email) || sub}`,
-            tags: ['meridian', `${brokerId}-sync`],
-            prompt,
-          });
-        } catch (err) {
-          unlinkTempFiles(...tempFiles);
-          throw err;
-        }
-        if (!result?.ok) unlinkTempFiles(...tempFiles);
-
-        const nextState = store.upsertUserBroker(sub, brokerId, {
+        const { result, nextState, updatedProfile, prompt } = await triggerBrokerMcpSync(sub, {
+          brokerId,
           label: meta.label,
-          method: 'mcp',
-          status: result.ok ? 'syncing' : 'disconnected',
-          loginUrl: null,
-          error: result.ok ? null : 'Auto-sync bridge is unavailable. Copy the prompt below and run it in Antigravity chat.',
-          syncRequestedAt: now,
-          conversationId: result.conversationId || null,
-          updatedAt: now,
+          titlePrefix: `Meridian ${meta.label} sync`,
+          tag: `${brokerId}-sync`,
+          buildPrompt: (email, tempFiles) => buildBrokerSyncPrompt(meta, sub, email, { tempFiles }),
         });
-        const updatedProfile = store.readUserProfile(sub);
 
-        res.end(
-          JSON.stringify({
-            ok: result.ok,
-            broker: brokerId,
-            autoTriggered: result.autoTriggered,
-            conversationId: result.conversationId || null,
-            state: nextState,
-            user: publicUser(updatedProfile),
-            prompt,
-          })
-        );
-        return true;
+        return sendJson(res, {
+          ok: result.ok,
+          broker: brokerId,
+          autoTriggered: result.autoTriggered,
+          conversationId: result.conversationId || null,
+          state: nextState,
+          user: publicUser(updatedProfile),
+          prompt,
+        });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/brokers/disconnect') {
         if (!checkRateLimit(`disc:${sub}`, 10)) {
-          res.statusCode = 429;
-          res.end(JSON.stringify({ ok: false, error: 'Too many disconnect requests. Please wait a minute.' }));
-          return true;
+          return sendJson(res, { ok: false, error: 'Too many disconnect requests. Please wait a minute.' }, 429);
         }
         const body = await readBody(req, 8 * 1024).catch(() => null);
         if (!isPlainObject(body)) {
-          res.statusCode = 400;
-          res.end(JSON.stringify({ ok: false, error: 'Invalid JSON body' }));
-          return true;
+          return sendJson(res, { ok: false, error: 'Invalid JSON body' }, 400);
         }
         const brokerId = typeof body.broker === 'string' ? body.broker.trim().toLowerCase() : '';
         const meta = BROKER_CATALOG.find((b) => b.id === brokerId);
         if (!meta) {
-          res.statusCode = 400;
-          res.end(JSON.stringify({ ok: false, error: 'Unknown or invalid broker id' }));
-          return true;
+          return sendJson(res, { ok: false, error: 'Unknown or invalid broker id' }, 400);
         }
         try {
-          const { stdout } = await execFileAsync('python3', [
-            path.join(ROOT, 'sync_user_portfolio.py'),
-            `--user-sub=${sub}`,
-            '--action=disconnect',
-            `--broker=${brokerId}`,
-          ], { timeout: 20000, env: buildSafeChildEnv() });
+          const stdout = await runBrokerDisconnectScript(sub, brokerId);
           const tail = parsePythonJsonTail(stdout, store.safeJsonReviver);
           const parsed = tail.ok ? tail.data : null;
           if (!parsed || parsed.ok !== true) {
             throw new Error(parsed?.error || 'Could not parse broker disconnect output');
           }
-          patternsCache.delete(sub);
-          invalidateUserCaches(sub);
-          const updatedProfile = store.readUserProfile(sub);
-          res.end(JSON.stringify({ ...parsed, user: publicUser(updatedProfile) }));
+          const updatedProfile = finalizeBrokerDisconnect(sub);
+          return sendJson(res, { ...parsed, user: publicUser(updatedProfile) });
         } catch (err) {
           console.error('[disconnect]', err);
-          res.statusCode = 500;
-          res.end(JSON.stringify({ ok: false, error: 'Failed to disconnect broker' }));
+          return sendJson(res, { ok: false, error: 'Failed to disconnect broker' }, 500);
         }
-        return true;
       }
 
       // --- Zerodha Kite MCP integration routes ---
       if (req.method === 'GET' && url.pathname === '/api/zerodha/status') {
         const profile = store.readUserProfile(sub);
-        const port = store.getPortfolio(sub);
+        const portMeta = store.getPortfolioMeta(sub);
+        const holdingsCount = store.getHoldingLightRows(sub).length;
         const isAdmin = isAdminSession(session);
-        res.end(
-          JSON.stringify({
-            zerodha: profile?.zerodha || store.emptyBrokerState('Zerodha Kite'),
-            holdingsCount: Array.isArray(port.holdings) ? port.holdings.length : 0,
-            asOf: port.asOf || null,
-            autoFetch: isAdmin && Boolean(AGY_LS_ADDRESS && AGY_CSRF_TOKEN),
-            prompt: isAdmin ? buildZerodhaSyncPrompt(sub, profile?.email, { allocateTemp: false }) : null,
-          })
-        );
-        return true;
+        return sendJson(res, {
+          zerodha: profile?.zerodha || store.emptyBrokerState('Zerodha Kite'),
+          holdingsCount,
+          asOf: portMeta.asOf || null,
+          autoFetch: isAdmin && Boolean(AGY_LS_ADDRESS && AGY_CSRF_TOKEN),
+          prompt: isAdmin ? buildZerodhaSyncPrompt(sub, profile?.email, { allocateTemp: false }) : null,
+        });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/zerodha/sync') {
         if (!isAdminSession(session)) {
-          res.statusCode = 403;
-          res.end(JSON.stringify({ ok: false, error: 'Host-level MCP sync is restricted to admin accounts. Use CSV upload to import your holdings.' }));
-          return true;
+          return sendJson(res, { ok: false, error: 'Host-level MCP sync is restricted to admin accounts. Use CSV upload to import your holdings.' }, 403);
         }
         if (!checkRateLimit(`mcp:${sub}`, 10)) {
-          res.statusCode = 429;
-          res.end(JSON.stringify({ ok: false, error: 'Too many sync requests. Please wait a minute.' }));
-          return true;
+          return sendJson(res, { ok: false, error: 'Too many sync requests. Please wait a minute.' }, 429);
         }
-        const profile = store.readUserProfile(sub);
-        const now = new Date().toISOString();
-        const tempFiles = [];
-        const prompt = buildZerodhaSyncPrompt(sub, profile?.email, { tempFiles });
-        let result;
-        try {
-          result = await createAntigravityConversation({
-            title: `Meridian Zerodha sync: ${sanitizeEmailLabel(profile?.email) || sub}`,
-            tags: ['meridian', 'zerodha-sync'],
-            prompt,
-          });
-        } catch (err) {
-          unlinkTempFiles(...tempFiles);
-          throw err;
-        }
-        if (!result?.ok) unlinkTempFiles(...tempFiles);
-
-        const nextZerodha = store.upsertUserBroker(sub, 'zerodha', {
+        const { result, nextState, updatedProfile, prompt } = await triggerBrokerMcpSync(sub, {
+          brokerId: 'zerodha',
           label: 'Zerodha Kite',
-          method: 'mcp',
-          status: result.ok ? 'syncing' : 'disconnected',
-          loginUrl: null,
-          error: result.ok ? null : 'Auto-sync bridge is unavailable. Copy the prompt below and run it in Antigravity chat.',
-          syncRequestedAt: now,
-          conversationId: result.conversationId || null,
-          updatedAt: now,
+          titlePrefix: 'Meridian Zerodha sync',
+          tag: 'zerodha-sync',
+          buildPrompt: (email, tempFiles) => buildZerodhaSyncPrompt(sub, email, { tempFiles }),
         });
-        const updatedProfile = store.readUserProfile(sub);
 
-        res.end(
-          JSON.stringify({
-            ok: result.ok,
-            autoTriggered: result.autoTriggered,
-            conversationId: result.conversationId || null,
-            zerodha: nextZerodha,
-            user: publicUser(updatedProfile),
-            prompt,
-          })
-        );
-        return true;
+        return sendJson(res, {
+          ok: result.ok,
+          autoTriggered: result.autoTriggered,
+          conversationId: result.conversationId || null,
+          zerodha: nextState,
+          user: publicUser(updatedProfile),
+          prompt,
+        });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/zerodha/disconnect') {
         if (!checkRateLimit(`disc:${sub}`, 10)) {
-          res.statusCode = 429;
-          res.end(JSON.stringify({ ok: false, error: 'Too many disconnect requests. Please wait a minute.' }));
-          return true;
+          return sendJson(res, { ok: false, error: 'Too many disconnect requests. Please wait a minute.' }, 429);
         }
         const body = await readBody(req, 8 * 1024).catch(() => null);
         if (!isPlainObject(body)) {
-          res.statusCode = 400;
-          res.end(JSON.stringify({ ok: false, error: 'Invalid JSON body' }));
-          return true;
+          return sendJson(res, { ok: false, error: 'Invalid JSON body' }, 400);
         }
         try {
-          const { stdout } = await execFileAsync('python3', [
-            path.join(ROOT, 'sync_user_portfolio.py'),
-            `--user-sub=${sub}`,
-            '--action=disconnect',
-            '--broker=zerodha',
-          ], { timeout: 20000, env: buildSafeChildEnv() });
+          const stdout = await runBrokerDisconnectScript(sub, 'zerodha');
           const tail = parsePythonJsonTail(stdout, store.safeJsonReviver);
           const parsed = tail.ok ? tail.data : null;
           if (!parsed || parsed.ok !== true) {
             throw new Error(parsed?.error || 'Failed to disconnect Zerodha');
           }
-          patternsCache.delete(sub);
-          invalidateUserCaches(sub);
-          const updatedProfile = store.readUserProfile(sub);
+          const updatedProfile = finalizeBrokerDisconnect(sub);
           const nextZerodha = updatedProfile?.brokers?.zerodha || store.emptyBrokerState('Zerodha Kite');
-          res.end(JSON.stringify({ ok: true, zerodha: nextZerodha, user: publicUser(updatedProfile) }));
+          return sendJson(res, { ok: true, zerodha: nextZerodha, user: publicUser(updatedProfile) });
         } catch (err) {
           console.error('[zerodha:disconnect]', err);
-          res.statusCode = 500;
-          res.end(JSON.stringify({ ok: false, error: 'Failed to disconnect Zerodha' }));
+          return sendJson(res, { ok: false, error: 'Failed to disconnect Zerodha' }, 500);
         }
-        return true;
       }
 
       // --- Zerodha Kite Connect REST & WebSocket Ticker SSE routes ---
@@ -403,7 +368,11 @@ export async function handleBrokerRoutes(req, res, url, { session, sub }) {
           res.end(JSON.stringify({ ok: false, error: 'Too many live stream connection attempts. Please wait a minute.' }));
           return true;
         }
-        attachKiteSseClient(req, res, sub, { isAdmin: isAdminSession(session) });
+        const isAdmin = isAdminSession(session);
+        attachKiteSseClient(req, res, sub, {
+          isAdmin,
+          validateSession: () => isSessionStillValid(session, { expectedAdmin: isAdmin }),
+        });
         return true;
       }
 
@@ -503,7 +472,7 @@ export async function handleBrokerRoutes(req, res, url, { session, sub }) {
         clearKiteSession({ clearCredentials: body.clearCredentials === true });
         stopKiteTicker('Kite Connect session ended.');
         const origin = resolveOrigin(req);
-        res.end(JSON.stringify({ ok: true, kite: getKiteStatus({ origin, isAdmin: true }), ticker: getKiteTickerStatus() }));
+        res.end(JSON.stringify({ ok: true, kite: getKiteStatus({ origin, isAdmin: true }), ticker: getKiteTickerStatus({ isAdmin: true }) }));
         return true;
       }
 
@@ -535,9 +504,9 @@ export async function handleBrokerRoutes(req, res, url, { session, sub }) {
           }));
           return true;
         }
-        const existingCashRaw = store.readUserProfile(sub)?.brokers?.zerodha?.cash;
-        const existingCash = Number.isFinite(Number(existingCashRaw)) && Number(existingCashRaw) >= 0
-          ? Number(Number(existingCashRaw).toFixed(2))
+        const existingCashOpt = optNum(store.readUserProfile(sub)?.brokers?.zerodha?.cash);
+        const existingCash = existingCashOpt != null && existingCashOpt >= 0
+          ? Number(existingCashOpt.toFixed(2))
           : 0;
         const cashToSave = fetched.cashKnown && typeof fetched.cash === 'number' ? fetched.cash : existingCash;
         const cashPreserved = !fetched.cashKnown;

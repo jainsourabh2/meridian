@@ -116,8 +116,10 @@ function AllHoldingsTab({ portfolio, marketFilter = 'ALL', usCurrency = 'USD', f
       ),
     [filtered, fxRate]
   );
-  const prevTotal = totals.cur - totals.day;
-  const totalsDayPct = prevTotal > 0 ? (totals.day / prevTotal) * 100 : 0;
+  const activeSummaryCur = summaryInUsd ? totals.curUsd : totals.cur;
+  const activeSummaryDay = summaryInUsd ? totals.dayUsd : totals.day;
+  const prevTotal = activeSummaryCur - activeSummaryDay;
+  const totalsDayPct = prevTotal > 0 ? (activeSummaryDay / prevTotal) * 100 : 0;
 
   const visibleFiltered = useProgressiveSlice(filtered, 28, 40);
 
@@ -255,7 +257,7 @@ function AllHoldingsTab({ portfolio, marketFilter = 'ALL', usCurrency = 'USD', f
           </span>
           <span>
             Day P&amp;L{' '}
-            <strong className={totals.day >= 0 ? 'pos' : 'neg'}>
+            <strong className={activeSummaryDay >= 0 ? 'pos' : 'neg'}>
               <span className="privacy-sensitive">{summaryInUsd ? fmtUsd(totals.dayUsd, true) : fmtInr(totals.day, true)}</span>{' '}
               ({fmtPct(totalsDayPct, true, 2)})
             </strong>
@@ -408,8 +410,8 @@ function AllHoldingsTab({ portfolio, marketFilter = 'ALL', usCurrency = 'USD', f
                                 {fmtUsd(grp.pnlUsd, true)}
                               </span>{' '}
                               · Day{' '}
-                              <span className={grp.day >= 0 ? 'pos' : 'neg'}>
-                                <span className="privacy-sensitive">{fmtUsd(grp.dayUsd, true)}</span> ({fmtPct(grp.cur - grp.day > 0 ? (grp.day / (grp.cur - grp.day)) * 100 : 0, true, 2)})
+                              <span className={grp.dayUsd >= 0 ? 'pos' : 'neg'}>
+                                <span className="privacy-sensitive">{fmtUsd(grp.dayUsd, true)}</span> ({fmtPct(grp.curUsd - grp.dayUsd > 0 ? (grp.dayUsd / (grp.curUsd - grp.dayUsd)) * 100 : 0, true, 2)})
                               </span>
                             </>
                           ) : (

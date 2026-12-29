@@ -1,7 +1,60 @@
 import { INTRADAY_STRATEGY_VERSION } from '../src/utils/intradayConstants.js';
 
+const LEGACY_US_EXCH_SET = new Set(['NASDAQ', 'NYSE', 'AMEX', 'ARCA', 'BATS', 'US', 'OTC', 'NMS', 'NYQ']);
+
+function runSchemaTx(db, fn) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    fn();
+    db.exec('COMMIT');
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch {}
+    throw err;
+  }
+}
+
+function createLegacyMarketInferrer(db) {
+  const holdLookup = db.prepare(
+    `SELECT market, exch FROM holdings
+     WHERE sub = ? AND UPPER(sym) IN (?, ?, ?, ?, ?)
+     ORDER BY CASE WHEN UPPER(sym) = ? THEN 0 ELSE 1 END
+     LIMIT 1`
+  );
+  const wlLookup = db.prepare('SELECT DISTINCT market FROM watchlist_items WHERE sub = ? AND UPPER(sym) IN (?, ?, ?, ?, ?)');
+  const usIdxLookup = db.prepare('SELECT 1 FROM us_index_stocks WHERE UPPER(sym) = ? LIMIT 1');
+  const inIdxLookup = db.prepare('SELECT 1 FROM index_stocks WHERE UPPER(sym) = ? LIMIT 1');
+  return (sub, rawSym, curMarket = '') => {
+    const rawU = String(rawSym || '').trim().toUpperCase();
+    const hasUs = /\.US$/i.test(rawU);
+    const hasIn = /\.(?:IN|NS|BO)$/i.test(rawU);
+    let normSym = rawU;
+    while (normSym.length > 3 && /\.(?:US|IN|NS|BO)$/i.test(normSym)) {
+      normSym = normSym.slice(0, -3);
+    }
+    const curMkt = String(curMarket || '').trim().toUpperCase();
+    let market = 'IN';
+    if (hasUs) market = 'US';
+    else if (hasIn) market = 'IN';
+    else if (curMkt === 'US' || curMkt === 'IN') market = curMkt;
+    else if (normSym) {
+      const hRow = holdLookup.get(sub, normSym, `${normSym}.US`, `${normSym}.IN`, `${normSym}.NS`, `${normSym}.BO`, normSym);
+      if (hRow) {
+        market = (hRow.market === 'US' || LEGACY_US_EXCH_SET.has(String(hRow.exch || '').trim().toUpperCase())) ? 'US' : 'IN';
+      } else {
+        const wRows = wlLookup.all(sub, normSym, `${normSym}.US`, `${normSym}.IN`, `${normSym}.NS`, `${normSym}.BO`);
+        if (wRows.length === 1 && (wRows[0].market === 'US' || wRows[0].market === 'IN')) {
+          market = wRows[0].market;
+        } else {
+          market = (usIdxLookup.get(normSym) && !inIdxLookup.get(normSym)) ? 'US' : 'IN';
+        }
+      }
+    }
+    return { normSym, market };
+  };
+}
+
 /**
- * SQLite DDL Schema & Idempotent Column Migrations for Meridian (43 tables).
+ * SQLite DDL Schema & Idempotent Column Migrations for Meridian (47 tables).
  * Invoked once during database initialization by db/connection.mjs.
  */
 export function initSchema(db) {
@@ -214,6 +267,31 @@ export function initSchema(db) {
       apply_url TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_ipos_market_status ON ipos(market, status);
+    CREATE TABLE IF NOT EXISTS ipo_video_analyses (
+      ipo_id TEXT NOT NULL,
+      video_id TEXT NOT NULL,
+      channel_id TEXT NOT NULL DEFAULT 'UCZ56bfzgD7hIYGZ2k5SEtbA',
+      channel_handle TEXT NOT NULL DEFAULT '@VibhorVarshney',
+      channel_name TEXT NOT NULL DEFAULT 'Vibhor Varshney',
+      video_title TEXT NOT NULL,
+      video_url TEXT NOT NULL,
+      video_type TEXT NOT NULL DEFAULT 'review',
+      published_at TEXT,
+      duration_sec INTEGER NOT NULL DEFAULT 0,
+      verdict_code TEXT NOT NULL DEFAULT 'NEUTRAL',
+      verdict_label TEXT NOT NULL DEFAULT '',
+      expected_listing_gain TEXT,
+      expected_subscription TEXT,
+      gmp_mentioned TEXT,
+      summary TEXT NOT NULL DEFAULT '',
+      listing_strategy TEXT,
+      key_positives_json TEXT NOT NULL DEFAULT '[]',
+      key_risks_json TEXT NOT NULL DEFAULT '[]',
+      analysis_source TEXT NOT NULL DEFAULT 'llm_transcript',
+      analyzed_at TEXT NOT NULL,
+      PRIMARY KEY (ipo_id, video_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_ipo_video_ipo_id ON ipo_video_analyses(ipo_id);
     CREATE TABLE IF NOT EXISTS api_metrics (
       day TEXT NOT NULL,
       method TEXT NOT NULL,
@@ -555,7 +633,7 @@ export function initSchema(db) {
 
     CREATE TABLE IF NOT EXISTS trailing_stops (
       id TEXT PRIMARY KEY,
-      sub TEXT NOT NULL,
+      sub TEXT NOT NULL REFERENCES users(sub) ON DELETE CASCADE,
       sym TEXT NOT NULL,
       market TEXT NOT NULL DEFAULT '',
       mode TEXT NOT NULL DEFAULT 'pct',
@@ -678,7 +756,7 @@ export function initSchema(db) {
 
     CREATE TABLE IF NOT EXISTS intraday_trade_book (
       id TEXT PRIMARY KEY,
-      sub TEXT NOT NULL,
+      sub TEXT NOT NULL REFERENCES users(sub) ON DELETE CASCADE,
       trade_date TEXT NOT NULL,
       symbol TEXT NOT NULL,
       strategy_id TEXT NOT NULL,
@@ -757,8 +835,7 @@ export function initSchema(db) {
   // Migrate watchlist_items PRIMARY KEY (sub, sym) -> (sub, sym, market) BEFORE user_charts backfill
   const wlCols = new Set(db.prepare('PRAGMA table_info(watchlist_items)').all().map((c) => c.name));
   if (!wlCols.has('market')) {
-    db.exec('BEGIN IMMEDIATE');
-    try {
+    runSchemaTx(db, () => {
       db.exec(`
         CREATE TABLE watchlist_items_new (
           sub TEXT NOT NULL REFERENCES users(sub) ON DELETE CASCADE,
@@ -790,11 +867,7 @@ export function initSchema(db) {
         DROP TABLE watchlist_items;
         ALTER TABLE watchlist_items_new RENAME TO watchlist_items;
       `);
-      db.exec('COMMIT');
-    } catch (err) {
-      try { db.exec('ROLLBACK'); } catch {}
-      throw err;
-    }
+    });
   }
   db.exec('CREATE INDEX IF NOT EXISTS idx_watchlist_sub_pos ON watchlist_items(sub, position ASC, added_at DESC)');
 
@@ -804,8 +877,7 @@ export function initSchema(db) {
   }
   // Idempotent backfill for any untagged user_charts rows (tagged suffix -> holdings -> unique single-market watchlist)
   if (db.prepare("SELECT 1 FROM user_charts WHERE market = '' LIMIT 1").get()) {
-    db.exec('BEGIN IMMEDIATE');
-    try {
+    runSchemaTx(db, () => {
       db.exec(`
         UPDATE user_charts SET market = 'US' WHERE market = '' AND UPPER(sym) LIKE '%.US';
         UPDATE user_charts SET market = 'IN' WHERE market = '' AND UPPER(sym) LIKE '%.IN';
@@ -839,18 +911,13 @@ export function initSchema(db) {
         )
         WHERE market = ''
       `);
-      db.exec('COMMIT');
-    } catch (err) {
-      try { db.exec('ROLLBACK'); } catch {}
-      throw err;
-    }
+    });
   }
 
   // Migrate trailing_stops UNIQUE(sub, sym) -> UNIQUE(sub, sym, market) for dual-market ticker support
   const tsSchemaRow = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'trailing_stops'").get();
   if (tsSchemaRow?.sql && !/UNIQUE\s*\(\s*sub\s*,\s*sym\s*,\s*market\s*\)/i.test(tsSchemaRow.sql)) {
-    db.exec('BEGIN IMMEDIATE');
-    try {
+    runSchemaTx(db, () => {
       db.exec(`
         CREATE TABLE trailing_stops_new (
           id TEXT PRIMARY KEY,
@@ -875,12 +942,14 @@ export function initSchema(db) {
         ALTER TABLE trailing_stops_new RENAME TO trailing_stops;
         CREATE INDEX IF NOT EXISTS idx_trailing_stops_sub ON trailing_stops(sub);
       `);
-      db.exec('COMMIT');
-    } catch (err) {
-      try { db.exec('ROLLBACK'); } catch {}
-      throw err;
-    }
+    });
   }
+
+  let inferLegacyMarket = null;
+  const getMarketInferrer = () => {
+    if (!inferLegacyMarket) inferLegacyMarket = createLegacyMarketInferrer(db);
+    return inferLegacyMarket;
+  };
 
   // Atomically backfill & deduplicate legacy trailing_stops rows with market = '', mixed case, or suffixes (.US/.IN/.NS/.BO)
   if (
@@ -888,47 +957,14 @@ export function initSchema(db) {
       "SELECT 1 FROM trailing_stops WHERE market = '' OR sym != UPPER(sym) OR UPPER(sym) LIKE '%.US' OR UPPER(sym) LIKE '%.IN' OR UPPER(sym) LIKE '%.NS' OR UPPER(sym) LIKE '%.BO' LIMIT 1"
     ).get()
   ) {
-    const US_EXCH_SET = new Set(['NASDAQ', 'NYSE', 'AMEX', 'ARCA', 'BATS', 'US', 'OTC', 'NMS', 'NYQ']);
-    db.exec('BEGIN IMMEDIATE');
-    try {
+    const infer = getMarketInferrer();
+    runSchemaTx(db, () => {
       const allTs = db.prepare('SELECT rowid, id, sub, sym, market, updated_at, created_at FROM trailing_stops').all();
-      const holdLookup = db.prepare(
-        `SELECT market, exch FROM holdings
-         WHERE sub = ? AND UPPER(sym) IN (?, ?, ?, ?, ?)
-         ORDER BY CASE WHEN UPPER(sym) = ? THEN 0 ELSE 1 END
-         LIMIT 1`
-      );
-      const wlLookup = db.prepare('SELECT DISTINCT market FROM watchlist_items WHERE sub = ? AND UPPER(sym) IN (?, ?, ?, ?, ?)');
-      const usIdxLookup = db.prepare('SELECT 1 FROM us_index_stocks WHERE UPPER(sym) = ? LIMIT 1');
-      const inIdxLookup = db.prepare('SELECT 1 FROM index_stocks WHERE UPPER(sym) = ? LIMIT 1');
       const groups = new Map();
       for (const r of allTs) {
         const rawU = String(r.sym || '').trim().toUpperCase();
         if (!rawU) continue;
-        const hasUs = /\.US$/i.test(rawU);
-        const hasIn = /\.(?:IN|NS|BO)$/i.test(rawU);
-        let normSym = rawU;
-        while (normSym.length > 3 && /\.(?:US|IN|NS|BO)$/i.test(normSym)) {
-          normSym = normSym.slice(0, -3);
-        }
-        const curMkt = String(r.market || '').trim().toUpperCase();
-        let normMkt = '';
-        if (hasUs) normMkt = 'US';
-        else if (hasIn) normMkt = 'IN';
-        else if (curMkt === 'US' || curMkt === 'IN') normMkt = curMkt;
-        else {
-          const hRow = holdLookup.get(r.sub, normSym, `${normSym}.US`, `${normSym}.IN`, `${normSym}.NS`, `${normSym}.BO`, normSym);
-          if (hRow) {
-            normMkt = (hRow.market === 'US' || US_EXCH_SET.has(String(hRow.exch || '').trim().toUpperCase())) ? 'US' : 'IN';
-          } else {
-            const wRows = wlLookup.all(r.sub, normSym, `${normSym}.US`, `${normSym}.IN`, `${normSym}.NS`, `${normSym}.BO`);
-            if (wRows.length === 1 && (wRows[0].market === 'US' || wRows[0].market === 'IN')) {
-              normMkt = wRows[0].market;
-            } else {
-              normMkt = (usIdxLookup.get(normSym) && !inIdxLookup.get(normSym)) ? 'US' : 'IN';
-            }
-          }
-        }
+        const { normSym, market: normMkt } = infer(r.sub, rawU, r.market);
         const key = `${r.sub}|${normMkt}|${normSym}`;
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push({
@@ -959,75 +995,39 @@ export function initSchema(db) {
       for (const w of toUpdate) {
         updTs.run(w.normSym, w.normMkt, w.id);
       }
-      db.exec('COMMIT');
-    } catch (err) {
-      try { db.exec('ROLLBACK'); } catch {}
-      throw err;
-    }
+    });
   }
 
   // Backfill legacy untagged (market = '') rows in trade_journal & filing_notes using holdings -> watchlist -> index inference
   const hasUntaggedJn = db.prepare("SELECT 1 FROM trade_journal WHERE market = '' LIMIT 1").get();
   const hasUntaggedFl = db.prepare("SELECT 1 FROM filing_notes WHERE market = '' LIMIT 1").get();
   if (hasUntaggedJn || hasUntaggedFl) {
-    const US_EXCH_SET = new Set(['NASDAQ', 'NYSE', 'AMEX', 'ARCA', 'BATS', 'US', 'OTC', 'NMS', 'NYQ']);
-    const holdLookup = db.prepare(
-      `SELECT market, exch FROM holdings
-       WHERE sub = ? AND UPPER(sym) IN (?, ?, ?, ?, ?)
-       ORDER BY CASE WHEN UPPER(sym) = ? THEN 0 ELSE 1 END
-       LIMIT 1`
-    );
-    const wlLookup = db.prepare('SELECT DISTINCT market FROM watchlist_items WHERE sub = ? AND UPPER(sym) IN (?, ?, ?, ?, ?)');
-    const usIdxLookup = db.prepare('SELECT 1 FROM us_index_stocks WHERE UPPER(sym) = ? LIMIT 1');
-    const inIdxLookup = db.prepare('SELECT 1 FROM index_stocks WHERE UPPER(sym) = ? LIMIT 1');
-    const inferMkt = (sub, rawSym) => {
-      const rawU = String(rawSym || '').trim().toUpperCase();
-      if (/\.US$/i.test(rawU)) return 'US';
-      if (/\.(?:IN|NS|BO)$/i.test(rawU)) return 'IN';
-      let normSym = rawU;
-      while (normSym.length > 3 && /\.(?:US|IN|NS|BO)$/i.test(normSym)) normSym = normSym.slice(0, -3);
-      if (!normSym) return 'IN';
-      const hRow = holdLookup.get(sub, normSym, `${normSym}.US`, `${normSym}.IN`, `${normSym}.NS`, `${normSym}.BO`, normSym);
-      if (hRow) return (hRow.market === 'US' || US_EXCH_SET.has(String(hRow.exch || '').trim().toUpperCase())) ? 'US' : 'IN';
-      const wRows = wlLookup.all(sub, normSym, `${normSym}.US`, `${normSym}.IN`, `${normSym}.NS`, `${normSym}.BO`);
-      if (wRows.length === 1 && (wRows[0].market === 'US' || wRows[0].market === 'IN')) return wRows[0].market;
-      return (usIdxLookup.get(normSym) && !inIdxLookup.get(normSym)) ? 'US' : 'IN';
-    };
-    db.exec('BEGIN IMMEDIATE');
-    try {
+    const infer = getMarketInferrer();
+    runSchemaTx(db, () => {
       if (hasUntaggedJn) {
         const updJn = db.prepare('UPDATE trade_journal SET market = ? WHERE id = ?');
         for (const r of db.prepare("SELECT id, sub, sym FROM trade_journal WHERE market = ''").all()) {
-          updJn.run(inferMkt(r.sub, r.sym), r.id);
+          updJn.run(infer(r.sub, r.sym).market, r.id);
         }
       }
       if (hasUntaggedFl) {
         const updFl = db.prepare('UPDATE filing_notes SET market = ? WHERE id = ?');
         for (const r of db.prepare("SELECT id, sub, sym FROM filing_notes WHERE market = ''").all()) {
-          updFl.run(inferMkt(r.sub, r.sym), r.id);
+          updFl.run(infer(r.sub, r.sym).market, r.id);
         }
       }
-      db.exec('COMMIT');
-    } catch (err) {
-      try { db.exec('ROLLBACK'); } catch {}
-      throw err;
-    }
+    });
   }
 
   // One-time startup migration when intraday strategy engine version upgrades (never during per-user GET requests)
   const curStratVer = db.prepare("SELECT value FROM meta WHERE key = 'intraday_strategy_version'").get();
   if (curStratVer?.value !== INTRADAY_STRATEGY_VERSION) {
-    db.exec('BEGIN IMMEDIATE');
-    try {
+    runSchemaTx(db, () => {
       db.prepare('DELETE FROM intraday_trade_book').run();
       db.prepare("DELETE FROM meta WHERE key LIKE 'intraday_tb_cleared:%'").run();
       db.prepare(
         "INSERT INTO meta (key, value) VALUES ('intraday_strategy_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
       ).run(INTRADAY_STRATEGY_VERSION);
-      db.exec('COMMIT');
-    } catch (err) {
-      try { db.exec('ROLLBACK'); } catch {}
-      throw err;
-    }
+    });
   }
 }

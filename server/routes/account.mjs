@@ -161,6 +161,7 @@ export async function handleAccountRoutes(req, res, url, { session, sub }) {
       .filter(Boolean);
 
     const deleted = store.purgeAllData(sub, {
+      allowGlobal,
       clearCache,
       clearCorporateActions,
       clearWatchlist,

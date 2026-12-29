@@ -47,26 +47,42 @@ def is_nbfc_stock(name="", sector="", prev_fund=None, de_val=None, sym=""):
 
 
 def _parse_top_ratios(html):
-    """Extract Top Ratios strictly per-<li> inside #top-ratios so blank ratios never steal adjacent values."""
+    """Extract Top Ratios strictly per-<li> inside #top-ratios using linear-time non-backtracking patterns."""
     ul_m = re.search(r'<ul[^>]*id="top-ratios"[^>]*>(.*?)</ul>', html, re.S)
     scope = ul_m.group(1) if ul_m else html
     raw = {}
     li_blocks = re.findall(r"<li\b[^>]*>(.*?)</li>", scope, re.S)
     if li_blocks:
         for li in li_blocks[:20]:
-            nm = re.search(r'<span class="name">\s*([^<]+?)\s*</span>', li, re.S)
+            nm = re.search(r'<span class="name">([^<]+)</span>', li, re.S)
             if not nm:
                 continue
             key = html_lib.unescape(nm.group(1)).strip()
+            if not key:
+                continue
             num_m = re.search(r'<span class="number">([^<]*)</span>', li, re.S)
             raw[key] = html_lib.unescape(num_m.group(1)).strip() if num_m else ""
     else:
-        for k, v in re.findall(
-            r'<span class="name">\s*([^<]+?)\s*</span>\s*(?:<span[^>]*class="nowrap value"[^>]*>\s*)?(?:[^<]*?)<span class="number">([^<]*)</span>',
-            scope,
-            re.S,
-        )[:14]:
-            raw[html_lib.unescape(k).strip()] = html_lib.unescape(v).strip()
+        # Linear-time fallback without overlapping quantifiers
+        pos = 0
+        count = 0
+        name_re = re.compile(r'<span class="name">([^<]+)</span>')
+        num_re = re.compile(r'<span class="number">([^<]*)</span>')
+        while count < 14:
+            nm = name_re.search(scope, pos)
+            if not nm:
+                break
+            next_nm = name_re.search(scope, nm.end())
+            chunk_end = next_nm.start() if next_nm else len(scope)
+            num_m = num_re.search(scope, nm.end(), chunk_end)
+            if num_m:
+                key = html_lib.unescape(nm.group(1)).strip()
+                if key:
+                    raw[key] = html_lib.unescape(num_m.group(1)).strip()
+                    count += 1
+                pos = num_m.end()
+            else:
+                pos = nm.end()
     return raw
 
 
@@ -211,10 +227,12 @@ def _parse_growth_tables(pl_section_html, pl_hdrs, sales_row, np_row):
         th = re.search(r"<th[^>]*>(.*?)</th>", tbl, re.S)
         title = re.sub(r"<[^>]+>", "", th.group(1)).strip() if th else ""
         tp = {}
-        for a, b in re.findall(r"<tr[^>]*>\s*<td[^>]*>(.*?)</td>\s*<td[^>]*>(.*?)</td>", tbl, re.S):
-            tk = re.sub(r"<[^>]+>", "", a).strip()
-            tv = re.sub(r"<[^>]+>", "", b).strip()
-            tp[tk] = tv
+        for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", tbl, re.S):
+            tds = re.findall(r"<td[^>]*>(.*?)</td>", tr, re.S)
+            if len(tds) >= 2:
+                tk = re.sub(r"<[^>]+>", "", tds[0]).strip()
+                tv = re.sub(r"<[^>]+>", "", tds[1]).strip()
+                tp[tk] = tv
         if "Sales Growth" in title:
             sales_g = _sf(tp.get("TTM:"))
             if sales_g is None:
@@ -745,22 +763,25 @@ def fetch_screener_batch(targets, max_workers=2, timeout=10, retry_timeout=12):
         time.sleep(0.22)
         return sym, res
 
-    with ThreadPoolExecutor(max_workers=max(1, min(2, max_workers))) as ex:
-        futs = [ex.submit(_one, item) for item in targets]
-        for fut in as_completed(futs):
-            try:
-                sym, res = fut.result()
-            except Exception:
-                continue
-            if res:
-                sc_map[sym] = res
+    try:
+        with ThreadPoolExecutor(max_workers=max(1, min(2, max_workers))) as ex:
+            futs = [ex.submit(_one, item) for item in targets]
+            for fut in as_completed(futs):
+                try:
+                    sym, res = fut.result()
+                except Exception:
+                    continue
+                if res:
+                    sc_map[sym] = res
 
-    missed = [item for item in targets if item[0] not in sc_map]
-    if missed:
-        time.sleep(2.0)
-        for sym, nm in missed:
-            res = fetch_screener_fundamentals(sym, name=nm, timeout=retry_timeout)
-            if res:
-                sc_map[sym] = res
-            time.sleep(0.55)
+        missed = [item for item in targets if item[0] not in sc_map]
+        if missed:
+            time.sleep(2.0)
+            for sym, nm in missed:
+                res = fetch_screener_fundamentals(sym, name=nm, timeout=retry_timeout)
+                if res:
+                    sc_map[sym] = res
+                time.sleep(0.55)
+    finally:
+        isc.close_thread_sessions()
     return sc_map

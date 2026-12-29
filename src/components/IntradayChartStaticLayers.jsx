@@ -1,4 +1,5 @@
 import React, { memo } from 'react';
+import { isTradeTargetMet } from '../utils/intradayConstants';
 import { optNum } from '../utils/safePrimitives';
 
 const IntradayChartStaticLayers = memo(function IntradayChartStaticLayers({
@@ -50,7 +51,7 @@ const IntradayChartStaticLayers = memo(function IntradayChartStaticLayers({
         <g key={i}>
           <line x1={pad.left} x2={W - pad.right} y1={t.y} y2={t.y} className="intraday-grid-line" />
           <text x={W - pad.right + 6} y={t.y + 3.5} className="intraday-axis-text num">
-            {t.val >= 1000 ? t.val.toFixed(0) : t.val.toFixed(1)}
+            {t.val.toFixed(2)}
           </text>
         </g>
       ))}
@@ -93,6 +94,11 @@ const IntradayChartStaticLayers = memo(function IntradayChartStaticLayers({
       {geom.bbUpPath && <path d={geom.bbUpPath} fill="none" stroke="#818cf8" strokeWidth="1.1" strokeDasharray="3 2" opacity="0.8" />}
       {geom.bbMidPath && <path d={geom.bbMidPath} fill="none" stroke="#818cf8" strokeWidth="1" opacity="0.6" />}
       {geom.bbLoPath && <path d={geom.bbLoPath} fill="none" stroke="#818cf8" strokeWidth="1.1" strokeDasharray="3 2" opacity="0.8" />}
+
+      {/* Central Pivot Range (CPR TC/BC) Shaded Zone */}
+      {geom.cprArea && <path d={geom.cprArea} fill="rgba(217, 119, 6, 0.11)" />}
+      {geom.cprTcPath && <path d={geom.cprTcPath} fill="none" stroke="#d97706" strokeWidth="1.2" strokeDasharray="4 3" opacity="0.88" />}
+      {geom.cprBcPath && <path d={geom.cprBcPath} fill="none" stroke="#d97706" strokeWidth="1.2" strokeDasharray="4 3" opacity="0.88" />}
 
       {/* ORB 15-min High/Low Bands & Previous Day Close (PDC) */}
       {geom.orbHiPath && <path d={geom.orbHiPath} fill="none" stroke="#10b981" strokeWidth="1.35" strokeDasharray="4 3" opacity="0.9" />}
@@ -165,7 +171,8 @@ const IntradayChartStaticLayers = memo(function IntradayChartStaticLayers({
         );
       })}
 
-      {/* VWAP, EMA 9/21, SuperTrend Lines */}
+      {/* VWAP, EMA 9/21/200, SuperTrend Lines */}
+      {geom.ema200Path && <path d={geom.ema200Path} fill="none" stroke="#e11d48" strokeWidth="1.5" strokeDasharray="7 3" opacity="0.85" />}
       {geom.vwapPath && <path d={geom.vwapPath} fill="none" stroke="#8b5cf6" strokeWidth="1.65" strokeDasharray="5 3" />}
       {geom.ema9Path && <path d={geom.ema9Path} fill="none" stroke="#38bdf8" strokeWidth="1.4" />}
       {geom.ema21Path && <path d={geom.ema21Path} fill="none" stroke="#f59e0b" strokeWidth="1.4" />}
@@ -193,50 +200,102 @@ const IntradayChartStaticLayers = memo(function IntradayChartStaticLayers({
         />
       )}
 
-      {/* BUY (▲) and SELL (▼) Strategy Signal Markers + Causal Exit Markers (TARGET / TRAIL / STOP) */}
+      {/* BUY (▲) and SELL (▼) Strategy Signal Markers + Trade Connector + Settlement Exit Markers (TARGET / TRAIL / SL / 15:20 AUTO) */}
       {showSignals && signals.map((sig) => {
-        const b = candles[sig.relIdx];
+        const b = sig.relIdx != null ? candles[sig.relIdx] : null;
         const bLo = optNum(b?.l);
         const bHi = optNum(b?.h);
-        if (!b || bLo == null || bHi == null) return null;
-        const cx = geom.xOf(sig.relIdx);
-        const isBuy = sig.signal === 'BUY';
-        const baseY = isBuy
-          ? Math.min(pad.top + priceH - 18, geom.yOf(bLo) + 12)
-          : Math.max(pad.top + 22, geom.yOf(bHi) - 12);
-        const fill = isBuy ? '#10b981' : '#ef4444';
-        const tri = isBuy
-          ? `${cx},${baseY - 6} ${cx - 5.5},${baseY + 4} ${cx + 5.5},${baseY + 4}`
-          : `${cx},${baseY + 6} ${cx - 5.5},${baseY - 4} ${cx + 5.5},${baseY - 4}`;
+        const hasEntry = Boolean(b && bLo != null && bHi != null);
         const exitPx = optNum(sig.exitPrice);
-        const hasSpecialExit = sig.exitRelIdx != null && exitPx != null && (sig.status === 'TARGET' || sig.status === 'TRAIL' || sig.status === 'STOP');
-        const exX = hasSpecialExit ? geom.xOf(sig.exitRelIdx) : null;
-        const exY = hasSpecialExit ? Math.max(pad.top + 10, Math.min(pad.top + priceH - 10, geom.yOf(exitPx))) : null;
-        const exCol = sig.status === 'STOP' ? '#dc2626' : '#047857';
+        const isSettled = sig.status && sig.status !== 'OPEN';
+        const hasExitMarker = Boolean(isSettled && sig.exitRelIdx != null && candles[sig.exitRelIdx] && exitPx != null);
+        if (!hasEntry && !hasExitMarker) return null;
+        const cx = hasEntry ? geom.xOf(sig.relIdx) : null;
+        const entryPx = hasEntry ? (optNum(sig.price) ?? optNum(b.c)) : null;
+        const entryY = entryPx != null ? Math.max(pad.top + 8, Math.min(pad.top + priceH - 8, geom.yOf(entryPx))) : null;
+        const isBuy = sig.signal === 'BUY';
+        const baseY = hasEntry
+          ? (isBuy
+              ? Math.min(pad.top + priceH - 18, geom.yOf(bLo) + 12)
+              : Math.max(pad.top + 22, geom.yOf(bHi) - 12))
+          : null;
+        const fill = isBuy ? '#10b981' : '#ef4444';
+        const tri = hasEntry
+          ? (isBuy
+              ? `${cx},${baseY - 6} ${cx - 5.5},${baseY + 4} ${cx + 5.5},${baseY + 4}`
+              : `${cx},${baseY + 6} ${cx - 5.5},${baseY - 4} ${cx + 5.5},${baseY - 4}`)
+          : '';
+        const exX = hasExitMarker ? geom.xOf(sig.exitRelIdx) : null;
+        const exY = hasExitMarker ? Math.max(pad.top + 10, Math.min(pad.top + priceH - 10, geom.yOf(exitPx))) : null;
+        const pnlNum = optNum(sig.pnlPct);
+        const targetMet = isTradeTargetMet(sig);
+        const isProfit = pnlNum == null ? targetMet || sig.status === 'TRAIL' : pnlNum >= 0;
+        const exCol = targetMet
+          ? '#047857'
+          : sig.status === 'TRAIL'
+          ? '#0d9488'
+          : sig.status === 'STOP'
+          ? '#dc2626'
+          : sig.status === 'REVERSED' || sig.status === 'REVERSAL'
+          ? '#d97706'
+          : (isProfit ? '#0f766e' : '#b91c1c');
+        const exGlyph = targetMet
+          ? '✓'
+          : sig.status === 'STOP'
+          ? '✕'
+          : sig.status === 'TRAIL'
+          ? 'T'
+          : sig.status === 'REVERSED' || sig.status === 'REVERSAL'
+          ? '⇄'
+          : 'C';
         return (
           <g key={`sig-${sig.ts}-${sig.signal}`} className="intraday-sig-marker">
-            {sig.isReversal && (
+            {hasEntry && hasExitMarker && entryY != null && exX != null && exY != null && sig.exitRelIdx !== sig.relIdx && (
+              <line
+                x1={cx}
+                y1={entryY}
+                x2={exX}
+                y2={exY}
+                stroke={isProfit ? '#10b981' : '#ef4444'}
+                strokeWidth="1.2"
+                strokeDasharray="3 2.5"
+                opacity="0.72"
+              />
+            )}
+            {hasEntry && sig.isReversal && (
               <circle cx={cx} cy={baseY} r="9" fill="none" stroke="#f59e0b" strokeWidth="1.5" opacity="0.95" />
             )}
-            <polygon points={tri} fill={fill} stroke="#ffffff" strokeWidth="0.9" />
-            <text
-              x={cx}
-              y={isBuy ? baseY + 13 : baseY - 8}
-              textAnchor="middle"
-              fill={isBuy ? 'var(--profit)' : 'var(--loss)'}
-              fontSize="9"
-              fontWeight="800"
-            >
-              {isBuy ? 'B' : 'S'}
-            </text>
-            {hasSpecialExit && exX != null && exY != null && (
-              <g>
-                <circle cx={exX} cy={exY} r="5.5" fill={exCol} stroke="#ffffff" strokeWidth="1.1" />
-                <text x={exX} y={exY + 3} textAnchor="middle" fill="#ffffff" fontSize="7.5" fontWeight="800">
-                  {sig.status === 'STOP' ? '✕' : (sig.status === 'TRAIL' ? 'T' : '✓')}
-                </text>
-              </g>
+            {hasEntry && <polygon points={tri} fill={fill} stroke="#ffffff" strokeWidth="0.9" />}
+            {hasEntry && (
+              <text
+                x={cx}
+                y={isBuy ? baseY + 13 : baseY - 8}
+                textAnchor="middle"
+                fill={isBuy ? 'var(--profit)' : 'var(--loss)'}
+                fontSize="9"
+                fontWeight="800"
+              >
+                {isBuy ? 'B' : 'S'}
+              </text>
             )}
+            {hasExitMarker && exX != null && exY != null && (() => {
+              const isPlainAutoClose = sig.status === 'CLOSED' && !targetMet;
+              return (
+                <g>
+                  <circle
+                    cx={exX}
+                    cy={exY}
+                    r="6"
+                    fill={isPlainAutoClose ? '#1e293b' : exCol}
+                    stroke={isPlainAutoClose ? (isProfit ? '#10b981' : '#ef4444') : '#ffffff'}
+                    strokeWidth={isPlainAutoClose ? '1.6' : '1.1'}
+                  />
+                  <text x={exX} y={exY + 3} textAnchor="middle" fill="#ffffff" fontSize="7.5" fontWeight="800">
+                    {exGlyph}
+                  </text>
+                </g>
+              );
+            })()}
           </g>
         );
       })}

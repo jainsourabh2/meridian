@@ -26,7 +26,7 @@ export function computePortfolioXrayImpl(sub, getCachedIndexChartsAndBench) {
     .prepare('SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(series_json)), 0) AS b FROM user_charts WHERE sub = ?')
     .get(sub);
   const hSig = holdings.map((h) => `${h.sym}:${h.cur}:${h.score ?? ''}:${h.sector || ''}`).join(',');
-  const cacheKey = `${sub}|${portMeta?.pricesUpdatedAt || ''}|${inSt.updatedAt || ''}:${inSt.pricesUpdatedAt || ''}:${inSt.total || 0}|${chartMeta?.n || 0}:${chartMeta?.b || 0}|${hSig}`;
+  const cacheKey = `${store.getDbVersionToken()}|${sub}|${portMeta?.pricesUpdatedAt || ''}|${inSt.updatedAt || ''}:${inSt.pricesUpdatedAt || ''}:${inSt.total || 0}|${chartMeta?.n || 0}:${chartMeta?.b || 0}|${hSig}`;
   const cached = xrayCache.get(sub);
   if (cached && cached.key === cacheKey && Date.now() - cached.ts < XRAY_CACHE_TTL_MS) {
     return cached.data;

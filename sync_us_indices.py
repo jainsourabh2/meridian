@@ -35,6 +35,30 @@ MAX_RESP_BYTES = 12 * 1024 * 1024
 ALLOWED_HOSTS = {"api.nasdaq.com", "raw.githubusercontent.com"}
 
 
+class _NasdaqCircuitBreaker:
+    """Thread-safe circuit breaker that trips after consecutive api.nasdaq.com timeouts/failures."""
+
+    def __init__(self, threshold=2):
+        self._lock = threading.Lock()
+        self._threshold = max(1, int(threshold))
+        self._failures = 0
+        self._tripped = False
+
+    def is_open(self):
+        with self._lock:
+            return self._tripped
+
+    def record_success(self):
+        with self._lock:
+            self._failures = 0
+
+    def record_failure(self):
+        with self._lock:
+            self._failures += 1
+            if self._failures >= self._threshold:
+                self._tripped = True
+
+
 def _is_allowed_url(url):
     return isc.is_allowed_url(url, ALLOWED_HOSTS)
 
@@ -50,40 +74,45 @@ def _num(v):
 build_us_fund_dict = isp.build_us_fund_dict
 
 
-def fetch_us_constituents(timeout=15, conn=None):
+def fetch_us_constituents(timeout=8, conn=None, nasdaq_breaker=None):
     """Fetch Nasdaq 100 and S&P 500 constituent maps (with SQLite fallback if api.nasdaq.com times out)."""
     stocks = {}
 
     # 1. Nasdaq 100
     n100_count = 0
-    try:
-        st1, raw1 = _download_bounded(NASDAQ100_URL, timeout=timeout)
-    except Exception:
-        st1, raw1 = 0, None
-    if st1 == 200 and raw1:
+    if not (nasdaq_breaker and nasdaq_breaker.is_open()):
         try:
-            data = json.loads(raw1.decode("utf-8", errors="replace"))
-        except (ValueError, TypeError):
-            data = {}
-        if not isinstance(data, dict):
-            data = {}
-        rows = ((data.get("data") or {}).get("data") or {}).get("rows") or []
-        for r in rows:
-            if not isinstance(r, dict):
-                continue
-            sym = str(r.get("symbol") or "").strip().upper()
-            if not sym or not re.match(r"^[A-Z0-9][A-Z0-9.-]{0,12}$", sym):
-                continue
-            n100_count += 1
-            stocks[sym] = {
-                "sym": sym,
-                "name": str(r.get("companyName") or sym).strip(),
-                "exch": "NASDAQ",
-                "sector": "Other",
-                "industry": "",
-                "in_nasdaq100": 1,
-                "in_sp500": 0,
-            }
+            st1, raw1 = _download_bounded(NASDAQ100_URL, timeout=timeout)
+        except Exception:
+            st1, raw1 = 0, None
+        if st1 == 200 and raw1:
+            if nasdaq_breaker:
+                nasdaq_breaker.record_success()
+            try:
+                data = json.loads(raw1.decode("utf-8", errors="replace"))
+            except (ValueError, TypeError):
+                data = {}
+            if not isinstance(data, dict):
+                data = {}
+            rows = ((data.get("data") or {}).get("data") or {}).get("rows") or []
+            for r in rows:
+                if not isinstance(r, dict):
+                    continue
+                sym = str(r.get("symbol") or "").strip().upper()
+                if not sym or ".." in sym or not re.fullmatch(r"[A-Z0-9][A-Z0-9.-]{0,12}", sym):
+                    continue
+                n100_count += 1
+                stocks[sym] = {
+                    "sym": sym,
+                    "name": isc.clean_str(r.get("companyName"), sym, max_len=160) or sym,
+                    "exch": "NASDAQ",
+                    "sector": "Other",
+                    "industry": "",
+                    "in_nasdaq100": 1,
+                    "in_sp500": 0,
+                }
+        elif nasdaq_breaker:
+            nasdaq_breaker.record_failure()
 
     # 2. S&P 500
     sp_count = 0
@@ -95,16 +124,16 @@ def fetch_us_constituents(timeout=15, conn=None):
         text = raw2.decode("utf-8-sig", errors="replace")
         for r in csv.DictReader(io.StringIO(text)):
             sym = str(r.get("Symbol") or "").strip().upper()
-            if not sym or not re.match(r"^[A-Z0-9][A-Z0-9.-]{0,12}$", sym):
+            if not sym or ".." in sym or not re.fullmatch(r"[A-Z0-9][A-Z0-9.-]{0,12}", sym):
                 continue
             sp_count += 1
             exch_raw = str(r.get("Exchange") or "").strip().upper()
             exch = "NYSE" if "NYSE" in exch_raw else ("NASDAQ" if "NASDAQ" in exch_raw else "US")
-            sec = str(r.get("GICS Sector") or "Other").strip() or "Other"
-            ind = str(r.get("GICS Sub-Industry") or "").strip()
+            sec = isc.clean_str(r.get("GICS Sector"), "Other", max_len=100) or "Other"
+            ind = isc.clean_str(r.get("GICS Sub-Industry"), "", max_len=120) or ""
             entry = stocks.setdefault(sym, {
                 "sym": sym,
-                "name": str(r.get("Security") or sym).strip(),
+                "name": isc.clean_str(r.get("Security"), sym, max_len=160) or sym,
                 "exch": exch,
                 "sector": sec,
                 "industry": ind,
@@ -146,11 +175,22 @@ def fetch_us_constituents(timeout=15, conn=None):
     return stocks
 
 
-def fetch_us_screener(timeout=20):
+def fetch_us_screener(timeout=10, nasdaq_breaker=None):
     """Fetch live US stock snapshot (LTP, change, %, mcap, volume, sector) from Nasdaq screener."""
-    st, raw = _download_bounded(SCREENER_URL, max_bytes=16 * 1024 * 1024, timeout=timeout)
-    if st != 200 or not raw:
+    if nasdaq_breaker and nasdaq_breaker.is_open():
         return {}
+    try:
+        st, raw = _download_bounded(SCREENER_URL, max_bytes=16 * 1024 * 1024, timeout=timeout)
+    except Exception:
+        if nasdaq_breaker:
+            nasdaq_breaker.record_failure()
+        raise
+    if st != 200 or not raw:
+        if nasdaq_breaker:
+            nasdaq_breaker.record_failure()
+        return {}
+    if nasdaq_breaker:
+        nasdaq_breaker.record_success()
     try:
         data = json.loads(raw.decode("utf-8", errors="replace"))
     except (ValueError, TypeError):
@@ -171,14 +211,14 @@ def fetch_us_screener(timeout=20):
         mcap = _num(r.get("marketCap"))
         vol = _num(r.get("volume"))
         entry = {
-            "name": str(r.get("name") or sym).strip(),
+            "name": isc.clean_str(r.get("name"), sym, max_len=160) or sym,
             "ltp": ltp,
             "chg": chg,
             "pct": pct,
             "mcap": mcap,
             "volume": vol,
-            "sector": str(r.get("sector") or "").strip(),
-            "industry": str(r.get("industry") or "").strip(),
+            "sector": isc.clean_str(r.get("sector"), "", max_len=100) or "",
+            "industry": isc.clean_str(r.get("industry"), "", max_len=120) or "",
         }
         out[sym] = entry
         if "/" in sym:
@@ -186,18 +226,26 @@ def fetch_us_screener(timeout=20):
     return out
 
 
-def fetch_us_benchmarks(timeout=12):
+def fetch_us_benchmarks(timeout=8, nasdaq_breaker=None):
     """Fetch live NASDAQ-100 (NDX) and S&P 500 (SPY ETF proxy) benchmark quotes."""
     out = {}
+    if nasdaq_breaker and nasdaq_breaker.is_open():
+        return out
     targets = [
         ("NASDAQ100", "Nasdaq 100", "https://api.nasdaq.com/api/quote/NDX/info?assetclass=index"),
         ("SP500", "S&P 500 (SPY)", "https://api.nasdaq.com/api/quote/SPY/info?assetclass=etf"),
     ]
     for code, name, url in targets:
+        if nasdaq_breaker and nasdaq_breaker.is_open():
+            break
         try:
             st, raw = _download_bounded(url, max_bytes=1024 * 1024, timeout=timeout)
             if st != 200 or not raw:
+                if nasdaq_breaker:
+                    nasdaq_breaker.record_failure()
                 continue
+            if nasdaq_breaker:
+                nasdaq_breaker.record_success()
             parsed_b = json.loads(raw.decode("utf-8", errors="replace"))
             pd = ((parsed_b if isinstance(parsed_b, dict) else {}).get("data") or {}).get("primaryData") or {}
             last_v = _num(pd.get("lastSalePrice"))
@@ -214,13 +262,15 @@ def fetch_us_benchmarks(timeout=12):
                     "as_of": db.ist_now().strftime("%Y-%m-%d"),
                 }
         except Exception:
+            if nasdaq_breaker:
+                nasdaq_breaker.record_failure()
             continue
     return out
 
 
-def _fetch_stock_detail(sym, from_date, mcap_usd=None, timeout=10, yahoo_sess=None, yahoo_crumb="", base_ratios=None, need_summary=True):
+def _fetch_stock_detail(sym, from_date, mcap_usd=None, timeout=10, yahoo_sess=None, yahoo_crumb="", base_ratios=None, need_summary=True, nasdaq_breaker=None):
     """Fetch split-adjusted 1Y daily OHLCV and TTM fundamentals via authenticated Yahoo session."""
-    if not sym or ".." in sym or not re.match(r"^[A-Z0-9][A-Z0-9.-]{0,12}$", sym):
+    if not isinstance(sym, str) or not sym or ".." in sym or not re.fullmatch(r"[A-Z0-9][A-Z0-9.-]{0,12}", sym):
         return sym, [], {}
     candles = []
     ratios = dict(base_ratios or {})
@@ -248,50 +298,50 @@ def _fetch_stock_detail(sym, from_date, mcap_usd=None, timeout=10, yahoo_sess=No
     core_missing = any(
         ratios.get(k) is None for k in ("pe", "roe", "opm", "npm")
     ) or (ratios.get("pb") is None and not ratios.get("roeNegEq")) or (ratios.get("roce") is None and not ratios.get("roeNegEq"))
-    if need_summary and core_missing:
+    if need_summary and core_missing and not (nasdaq_breaker and nasdaq_breaker.is_open()):
         url = f"https://api.nasdaq.com/api/company/{quote(sym, safe='.')}/financials?frequency=1"
-        for attempt in range(2):
-            try:
-                st_f, raw_f = _download_bounded(url, max_bytes=2 * 1024 * 1024, timeout=min(max(timeout, 10), 12), max_redirects=2)
-                if st_f == 200 and raw_f:
-                    nas_ratios = isp.parse_us_financials_json(raw_f, mcap_usd=mcap_usd or ratios.get("mcap"))
-                    filled_any = False
-                    is_neg_eq_y = bool(
-                        ratios.get("roeNegEq")
-                        or ratios.get("deNegEq")
-                        or (ratios.get("pb") is not None and ratios["pb"] < 0)
-                        or (ratios.get("de") is not None and ratios["de"] < 0)
+        try:
+            st_f, raw_f = _download_bounded(url, max_bytes=2 * 1024 * 1024, timeout=min(max(timeout, 6), 8), max_redirects=2)
+            if st_f == 200 and raw_f:
+                if nasdaq_breaker:
+                    nasdaq_breaker.record_success()
+                nas_ratios = isp.parse_us_financials_json(raw_f, mcap_usd=mcap_usd or ratios.get("mcap"))
+                filled_any = False
+                is_neg_eq_y = bool(
+                    ratios.get("roeNegEq")
+                    or ratios.get("deNegEq")
+                    or (ratios.get("pb") is not None and ratios["pb"] < 0)
+                    or (ratios.get("de") is not None and ratios["de"] < 0)
+                )
+                is_loss_y = bool(
+                    ratios.get("patLoss")
+                    or (ratios.get("pe") is not None and ratios["pe"] <= 0)
+                    or (
+                        ratios.get("npm") is not None
+                        and ratios["npm"] < 0
+                        and ((ratios.get("roe") is not None and ratios["roe"] < 0) or is_neg_eq_y)
                     )
-                    is_loss_y = bool(
-                        ratios.get("patLoss")
-                        or (ratios.get("pe") is not None and ratios["pe"] <= 0)
-                        or (
-                            ratios.get("npm") is not None
-                            and ratios["npm"] < 0
-                            and ((ratios.get("roe") is not None and ratios["roe"] < 0) or is_neg_eq_y)
-                        )
-                    )
-                    for k, v in nas_ratios.items():
-                        if k in ("pe", "patGrowth") and is_loss_y:
-                            continue
-                        if k in ("pb", "roe", "roce", "de") and is_neg_eq_y:
-                            continue
-                        if ratios.get(k) is None and v is not None:
-                            ratios[k] = v
-                            filled_any = True
-                    if ratios.get("roeNegEq"):
-                        ratios.pop("roe", None)
-                        ratios.pop("roce", None)
-                    if ratios.get("deNegEq") or ratios.get("roeNegEq"):
-                        ratios.pop("de", None)
-                    if filled_any:
-                        ratios["_nasdaqFallback"] = True
-                    break
-            except Exception:
-                if attempt == 0:
-                    time.sleep(0.4)
-                    continue
-                break
+                )
+                for k, v in nas_ratios.items():
+                    if k in ("pe", "patGrowth") and is_loss_y:
+                        continue
+                    if k in ("pb", "roe", "roce", "de") and is_neg_eq_y:
+                        continue
+                    if ratios.get(k) is None and v is not None:
+                        ratios[k] = v
+                        filled_any = True
+                if ratios.get("roeNegEq"):
+                    ratios.pop("roe", None)
+                    ratios.pop("roce", None)
+                if ratios.get("deNegEq") or ratios.get("roeNegEq"):
+                    ratios.pop("de", None)
+                if filled_any:
+                    ratios["_nasdaqFallback"] = True
+            elif nasdaq_breaker:
+                nasdaq_breaker.record_failure()
+        except Exception:
+            if nasdaq_breaker:
+                nasdaq_breaker.record_failure()
 
     return sym, candles, ratios
 
@@ -336,12 +386,13 @@ def _fill_missing_yahoo_benchmarks(benchmarks, yahoo_sess=None, yahoo_crumb="", 
 
 
 def full_sync(conn, detail_limit=520):
-    stocks_meta = fetch_us_constituents(conn=conn)
+    nasdaq_breaker = _NasdaqCircuitBreaker(threshold=2)
+    stocks_meta = fetch_us_constituents(timeout=8, conn=conn, nasdaq_breaker=nasdaq_breaker)
     yahoo_sess, yahoo_crumb = ymd.create_yahoo_crumb_session(timeout=10)
     worker_sessions = []
     try:
         try:
-            screener = fetch_us_screener(timeout=12)
+            screener = fetch_us_screener(timeout=8, nasdaq_breaker=nasdaq_breaker)
         except Exception:
             screener = {}
 
@@ -361,7 +412,7 @@ def full_sync(conn, detail_limit=520):
                 sc["volume"] = vq["volume"]
 
         try:
-            benchmarks = fetch_us_benchmarks(timeout=10)
+            benchmarks = fetch_us_benchmarks(timeout=6, nasdaq_breaker=nasdaq_breaker)
         except Exception:
             benchmarks = {}
         benchmarks = _fill_missing_yahoo_benchmarks(benchmarks, yahoo_sess=yahoo_sess, yahoo_crumb=yahoo_crumb, timeout=10)
@@ -393,7 +444,7 @@ def full_sync(conn, detail_limit=520):
                     worker_sessions.append(ws)
             return ws
 
-        # Polite concurrency (4 workers) with isolated per-thread sessions cloned from yahoo_sess
+        # Polite concurrency (6 workers) with isolated per-thread sessions cloned from yahoo_sess
         def _worker(sym):
             vq = v7_all.get(sym) or {}
             base_r = {k: vq[k] for k in ("pe", "pb", "divYield", "mcap") if vq.get(k) is not None}
@@ -401,16 +452,17 @@ def full_sync(conn, detail_limit=520):
                 sym,
                 from_date,
                 _num((screener.get(sym) or screener.get(sym.replace(".", "/")) or {}).get("mcap")),
-                10,
+                8,
                 _get_worker_sess(),
                 yahoo_crumb,
                 base_ratios=base_r,
                 need_summary=True,
+                nasdaq_breaker=nasdaq_breaker,
             )
-            time.sleep(0.06)
+            time.sleep(0.04)
             return out
 
-        with ThreadPoolExecutor(max_workers=4) as ex:
+        with ThreadPoolExecutor(max_workers=6) as ex:
             futs = [ex.submit(_worker, sym) for sym in detail_syms]
             for fut in as_completed(futs):
                 sym, candles, ratios = fut.result()
@@ -423,7 +475,14 @@ def full_sync(conn, detail_limit=520):
                 base_r = {k: vq[k] for k in ("pe", "pb", "divYield", "mcap") if vq.get(k) is not None}
                 details[sym] = ([], base_r)
 
-        return persist_us_full_sync(conn, stocks_meta, screener, benchmarks, details)
+        return persist_us_full_sync(
+            conn,
+            stocks_meta,
+            screener,
+            benchmarks,
+            details,
+            nasdaq_unavailable=nasdaq_breaker.is_open(),
+        )
     finally:
         for ws in worker_sessions:
             try:
@@ -435,6 +494,7 @@ def full_sync(conn, detail_limit=520):
                 yahoo_sess.close()
             except Exception:
                 pass
+        isc.close_thread_sessions()
 
 
 def refresh_us_prices_fast(conn, us_quotes=None, fetch_remote=True):

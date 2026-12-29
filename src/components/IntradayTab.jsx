@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import '../styles/features-intraday.css';
 import {
   Clock,
   Loader2,
@@ -10,8 +11,13 @@ import {
 } from 'lucide-react';
 import { apiGet, apiPost } from '../utils/api';
 import { fmtDateTime } from '../utils/format';
-import { DEFAULT_INTRADAY_STRATEGY_ID, INTRADAY_PULL_INTERVAL_MS } from '../utils/intradayConstants';
-import { applyLiveTicksToIntraday } from '../utils/liveTickOverlay';
+import {
+  DEFAULT_INTRADAY_STRATEGY_ID,
+  INTRADAY_MAX_DAYS,
+  INTRADAY_PULL_INTERVAL_MS,
+} from '../utils/intradayConstants';
+import { getPurgeCutoffDate } from '../utils/intradayIndicators';
+import { applyLiveTicksToIntraday } from '../utils/intradayLiveOverlay';
 import { optNum } from '../utils/safePrimitives';
 import { useMountedRef } from '../hooks/useMountedRef';
 import IntradayAutoPullPill from './IntradayAutoPullPill';
@@ -21,6 +27,7 @@ import IntradayStrategyGrid from './IntradayStrategyGrid';
 import IntradayTradeBook from './IntradayTradeBook';
 
 export default function IntradayTab({
+  userSub = '',
   marketStatus,
   onToast,
   kiteSessionActive = false,
@@ -45,11 +52,15 @@ export default function IntradayTab({
   const [scannerSort, setScannerSort] = useState('SIGNAL');
 
   const isNseOpen = marketStatus?.state === 'open';
+  const isNsePreOpen = marketStatus?.state === 'preopen';
+  const wsLive = Boolean(liveStreamEnabled && liveStreamStatus?.state === 'connected');
+  const wsConnecting = Boolean(liveStreamEnabled && liveStreamStatus?.state === 'connecting');
   const busy = refreshing || syncingAll || clearing;
 
   const mountedRef = useMountedRef();
   const refreshingRef = useRef(false);
   const clearingRef = useRef(false);
+  const tbSyncInFlightRef = useRef(false);
   const navSeqRef = useRef(0);
   const clearSeqRef = useRef(0);
   const selectedSymRef = useRef(selectedSym);
@@ -108,6 +119,45 @@ export default function IntradayTab({
     return () => { navSeqRef.current += 1; };
   }, [loadWorkspace]);
 
+  // Auto-reset an open overnight tab the moment IST crosses the 08:30 morning reset boundary
+  // (or when NSE transitions into pre-market/open), so prior-day signals never linger on screen.
+  const loadedCutoffRef = useRef('');
+  loadedCutoffRef.current = data?.meta?.cutoffDay || '';
+  const prevMarketStateRef = useRef(marketStatus?.state || '');
+  useEffect(() => {
+    const nextState = marketStatus?.state || '';
+    const prevState = prevMarketStateRef.current;
+    prevMarketStateRef.current = nextState;
+    if (
+      prevState &&
+      prevState !== nextState &&
+      (nextState === 'preopen' || nextState === 'open') &&
+      !refreshingRef.current &&
+      !clearingRef.current
+    ) {
+      loadWorkspace(selectedSymRef.current, strategyIdRef.current, false);
+    }
+  }, [marketStatus?.state, loadWorkspace]);
+
+  useEffect(() => {
+    const checkRollover = () => {
+      if (document.visibilityState !== 'visible') return;
+      const loadedCutoff = loadedCutoffRef.current;
+      if (!loadedCutoff || refreshingRef.current || clearingRef.current) return;
+      const { cutoffExclusive } = getPurgeCutoffDate(new Date());
+      if (cutoffExclusive && cutoffExclusive > loadedCutoff) {
+        loadedCutoffRef.current = cutoffExclusive;
+        loadWorkspace(selectedSymRef.current, strategyIdRef.current, false);
+      }
+    };
+    const timer = setInterval(checkRollover, 30_000);
+    document.addEventListener('visibilitychange', checkRollover);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', checkRollover);
+    };
+  }, [loadWorkspace]);
+
   const triggerPull = useCallback(async ({ mode = 'manual', force = false, syncAllStrategies = false } = {}) => {
     if (refreshingRef.current || clearingRef.current) return;
     refreshingRef.current = true;
@@ -145,7 +195,7 @@ export default function IntradayTab({
         if (r.pullWarning && (mode === 'manual' || syncAllStrategies)) {
           onToast?.(r.pullWarning);
         } else if (syncAllStrategies) {
-          const stratCount = r.strategies?.length || 8;
+          const stratCount = r.strategies?.length || 10;
           onToast?.(`Scanned all ${stratCount} strategies across Nifty 50 (${r.tradeBook?.items?.length ?? 0} trade book entries)`);
         } else if (mode === 'manual') {
           onToast?.(r.cached ? '5-minute candles are already up to date' : 'Pulled latest 5-minute Nifty 50 candles');
@@ -165,6 +215,44 @@ export default function IntradayTab({
   const handleAutoPull = useCallback(() => {
     triggerPull({ mode: 'auto', force: false });
   }, [triggerPull]);
+
+  const handleBarCloseSync = useCallback(() => {
+    if (refreshingRef.current || clearingRef.current) return;
+    loadWorkspace(selectedSymRef.current, strategyIdRef.current, false);
+  }, [loadWorkspace]);
+
+  const handleTradeBookLiveSync = useCallback(async () => {
+    if (refreshingRef.current || clearingRef.current || tbSyncInFlightRef.current) return;
+    tbSyncInFlightRef.current = true;
+    const reqClearSeq = clearSeqRef.current;
+    const reqStrat = strategyIdRef.current;
+    try {
+      const qs = new URLSearchParams();
+      if (reqStrat) qs.set('activeStrategy', reqStrat);
+      const r = await apiGet(`/api/market/intraday/tradebook?${qs.toString()}`, { fresh: true });
+      if (!mountedRef.current || clearingRef.current || clearSeqRef.current !== reqClearSeq) return;
+      if (r?.ok && Array.isArray(r.items)) {
+        setData((prev) =>
+          prev
+            ? {
+                ...prev,
+                tradeBook: {
+                  ...prev.tradeBook,
+                  items: r.items,
+                  stats: r.stats || prev.tradeBook?.stats,
+                  todayIst: r.todayIst || prev.tradeBook?.todayIst,
+                  hhmm: r.hhmm || prev.tradeBook?.hhmm,
+                  purgeHhmmIst: r.purgeHhmmIst || prev.tradeBook?.purgeHhmmIst,
+                  purgedCount: r.purgedCount ?? prev.tradeBook?.purgedCount ?? 0,
+                },
+              }
+            : prev
+        );
+      }
+    } finally {
+      tbSyncInFlightRef.current = false;
+    }
+  }, [mountedRef]);
 
   const handleSyncAllStrategies = useCallback(() => {
     triggerPull({ mode: 'manual', force: false, syncAllStrategies: true });
@@ -246,9 +334,13 @@ export default function IntradayTab({
     }
   }, [mountedRef, onToast]);
 
+  const wsOverlayActive = Boolean(
+    liveStreamEnabled && (liveStreamStatus?.state === 'connected' || (liveTicks && Object.keys(liveTicks).length > 0))
+  );
+  const loadedStrategyId = data?.activeStrategy?.id || strategyId;
   const liveData = useMemo(
-    () => (liveStreamEnabled ? applyLiveTicksToIntraday(data, liveTicks, { isNseOpen }) : data),
-    [data, liveStreamEnabled, liveTicks, isNseOpen]
+    () => (wsOverlayActive ? applyLiveTicksToIntraday(data, liveTicks, { isNseOpen, strategyId: loadedStrategyId }) : data),
+    [data, wsOverlayActive, liveTicks, isNseOpen, loadedStrategyId]
   );
 
   const stocks = useMemo(() => liveData?.stocks || [], [liveData?.stocks]);
@@ -256,6 +348,7 @@ export default function IntradayTab({
   const activeStrategy = liveData?.activeStrategy || strategies[0] || null;
   const meta = liveData?.meta || {};
   const retainedDays = meta.retainedDays || [];
+  const retainedDaysCount = retainedDays.length || meta.maxDays || INTRADAY_MAX_DAYS;
 
   const effectiveBias = useCallback(
     (s) => (s?.activePosition && s.activePosition !== 'FLAT' ? s.activePosition : (s?.sessionBias || 'FLAT')),
@@ -303,7 +396,7 @@ export default function IntradayTab({
       <section className="sheet">
         <div className="sheet-body" style={{ padding: 48, textAlign: 'center', color: 'var(--ink-muted)' }}>
           <Loader2 size={22} className="spin" style={{ marginBottom: 10 }} />
-          <div>Fetching 5-minute OHLCV candles for all 50 Nifty 50 stocks (max 3 trading days)...</div>
+          <div>Fetching {INTRADAY_MAX_DAYS}-day 5-minute OHLCV candles for all 50 Nifty 50 stocks...</div>
         </div>
       </section>
     );
@@ -336,16 +429,21 @@ export default function IntradayTab({
             <IntradayAutoPullPill
               autoPull={autoPull}
               isNseOpen={isNseOpen}
+              isNsePreOpen={isNsePreOpen}
+              kiteSessionActive={kiteSessionActive}
+              wsLive={wsLive}
+              wsConnecting={wsConnecting}
               intervalMs={INTRADAY_PULL_INTERVAL_MS}
               resetSeq={pullResetSeq}
               onAutoPull={handleAutoPull}
+              onBarCloseSync={handleBarCloseSync}
+              onTradeBookLiveSync={handleTradeBookLiveSync}
             />
           </h2>
           <p className="sheet-desc">
-            Live 5-minute candlesticks for all <strong>{meta.stockCount || stocks.length || 50} Nifty 50</strong> stocks (capped at{' '}
-            <strong>{meta.maxDays || 3} trading days</strong> history
-            {retainedDays.length ? `: ${retainedDays[0]} → ${retainedDays[retainedDays.length - 1]}` : ''}), refreshed every{' '}
-            <strong>2 minutes</strong> during NSE hours with selectable intraday BUY/SELL reversal strategies and an auto-clearing daily Trade Book (purges every morning at{' '}
+            Realtime Kite WebSocket 5-minute candlesticks &amp; multi-day v5 strategies across all{' '}
+            <strong>{meta.stockCount || stocks.length || 50} Nifty 50</strong> stocks (<strong>{retainedDaysCount} trading days</strong> history
+            {retainedDays.length ? `: ${retainedDays[0]} → ${retainedDays[retainedDays.length - 1]}` : ''} for EMA200, Daily EMA5, CPR &amp; Slot RVOL), with live in-place bar evaluation and an auto-clearing daily Trade Book (purges every morning at{' '}
             <strong>{meta.purgeHhmmIst || '08:30'} IST</strong>).
           </p>
         </div>
@@ -363,7 +461,7 @@ export default function IntradayTab({
                   ? `Kite WebSocket ${liveStreamStatus?.state === 'connected' ? 'streaming live NSE ticks into active 5m bar' : 'connecting...'} — click to stop`
                   : liveStreamStatus?.state === 'error'
                   ? `${liveStreamStatus.error || 'Live stream disconnected'} — click to reconnect`
-                  : 'Stream real-time NSE ticks into Nifty 50 scanner & active 5m candle via Kite WebSocket'
+                  : 'Auto-connects at 09:00 IST when NSE pre-market begins — click to connect now'
               }
             >
               {liveStreamEnabled ? (
@@ -411,8 +509,16 @@ export default function IntradayTab({
           <Clock size={12} /> Last pull: <strong>{meta.lastPulledAt ? fmtDateTime(meta.lastPulledAt) : 'Not pulled yet'}</strong>
         </span>
         <span>
-          Feed: <strong>{liveStreamEnabled && liveStreamStatus?.state === 'connected' ? 'Kite WebSocket Live + 5m' : (meta.source || 'Yahoo Finance (NSE 5m)')}</strong>
+          Feed: <strong>{wsLive ? 'Zerodha Kite WebSocket (Realtime 5m)' : (meta.source || 'Zerodha Kite Connect (NSE 5m)')}</strong>
         </span>
+        {meta.latestBreadth && (
+          <span className="num">
+            {meta.latestBreadth.isCurrentSession === false
+              ? `Prev Breadth (${meta.latestBreadth.day || 'Last session'}): `
+              : 'Nifty 50 Breadth: '}
+            <strong className={meta.latestBreadth.aboveVwapPct >= 52 ? 'pos' : meta.latestBreadth.aboveVwapPct <= 48 ? 'neg' : ''}>{meta.latestBreadth.aboveVwapPct}% &gt; VWAP</strong>
+          </span>
+        )}
         <span>
           NSE status: <strong>{marketStatus?.label || 'Checking'}</strong>
         </span>
@@ -423,7 +529,7 @@ export default function IntradayTab({
         </span>
         {activeBench && activeBench.trades > 0 && (
           <span className="num">
-            3D Nifty 50 ({activeBench.trades} trades):{' '}
+            {retainedDaysCount}D Nifty 50 ({activeBench.trades} trades):{' '}
             <strong className={activeBench.netPnlPct >= 0 ? 'pos' : 'neg'}>
               {activeBench.netPnlPct >= 0 ? '+' : ''}{activeBench.netPnlPct.toFixed(2)}%
             </strong>
@@ -438,6 +544,7 @@ export default function IntradayTab({
         strategies={strategies}
         strategyId={strategyId}
         activeStrategy={activeStrategy}
+        daysCount={retainedDaysCount}
         onSelectStrategy={handleSelectStrategy}
       />
 
@@ -474,11 +581,15 @@ export default function IntradayTab({
 
       {/* Bottom Full-Width Daily Intraday Trade Book */}
       <IntradayTradeBook
+        userSub={userSub}
         tradeBook={liveData?.tradeBook}
         strategies={strategies}
         activeStrategyId={strategyId}
         syncingAll={syncingAll}
         busy={busy}
+        wsLive={wsLive}
+        isMarketLive={Boolean(isNseOpen)}
+        lastTickAt={liveStreamStatus?.lastTickAt || null}
         onSelectEntry={handleSelectStock}
         onSyncAllStrategies={handleSyncAllStrategies}
         onClearBook={handleClearTradeBook}

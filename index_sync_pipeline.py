@@ -1,16 +1,34 @@
 #!/usr/bin/env python3
 """Shared scoring, narrative-building, financial parsing, and benchmark upsert helpers for India & US index sync."""
 import json
-from datetime import datetime, timezone
 
+import db
 import index_sync_common as isc
 import metrics
 import screener_fundamentals as scf
 import sync_user_portfolio as sup
+from portfolio_enrichment import scale_series_prices
 
 
 def utc_now_iso():
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    return db.utc_now_iso()
+
+
+_INDEX_CHART_TABLES = frozenset({"index_charts", "us_index_charts"})
+
+
+def rescale_index_charts(conn, chart_table, split_chart_ratios, now):
+    """Rescale split-adjusted chart series rows in allowlisted index chart tables."""
+    if not split_chart_ratios or chart_table not in _INDEX_CHART_TABLES:
+        return
+    for s_sym, sr in split_chart_ratios.items():
+        c_row = conn.execute(f"SELECT series_json FROM {chart_table} WHERE sym = ?", (s_sym,)).fetchone()
+        ser = db._safe_json(c_row["series_json"], None) if (c_row and c_row["series_json"]) else None
+        if isinstance(ser, list) and ser:
+            conn.execute(
+                f"UPDATE {chart_table} SET series_json = ?, updated_at = ? WHERE sym = ?",
+                (db.safe_json_dumps(scale_series_prices(ser, sr), separators=(",", ":")), now, s_sym),
+            )
 
 
 def fmt_mcap_inr(mcap_cr):

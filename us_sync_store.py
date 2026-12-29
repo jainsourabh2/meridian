@@ -4,10 +4,10 @@ import canonical_indicators as ci
 import index_sync_common as isc
 import index_sync_pipeline as isp
 import metrics
-from portfolio_enrichment import detect_split_ratio, scale_series_prices, sync_tech_with_live_ltp
+from portfolio_enrichment import detect_split_ratio, sync_tech_with_live_ltp
 
 
-def persist_us_full_sync(conn, stocks_meta, screener, benchmarks, details):
+def persist_us_full_sync(conn, stocks_meta, screener, benchmarks, details, nasdaq_unavailable=False):
     """Score, serialize, and persist Nasdaq 100 & S&P 500 stocks, 1Y charts, and benchmarks."""
     now = isp.utc_now_iso()
     scored_items = []
@@ -67,16 +67,29 @@ def persist_us_full_sync(conn, stocks_meta, screener, benchmarks, details):
         }
         for sym, meta, ratios, ltp, prev_close, chg, pct, vol, mcap, tier, fund, tech, series, f_score, t_score, total_score, signal, reason, score_bd in scored_items:
             prev_f, prev_t, prev_ltp, prev_close_canon, prev_f_src, prev_t_src, prev_flags = prev_canon.get(sym, (None, None, None, None, "", "", []))
+            used_nasdaq = bool(isinstance(ratios, dict) and ratios.get("_nasdaqFallback"))
+            prev_had_nasdaq = (isinstance(prev_flags, list) and "NASDAQ_FALLBACK" in prev_flags) or prev_f_src == "nasdaq"
+            cand_fund = dict(fund) if isinstance(fund, dict) else {}
+            carried_nasdaq = False
+            # When api.nasdaq.com is unavailable/circuit-broken, preserve verified Nasdaq GAAP fallback ratios
+            # instead of letting Yahoo's omitted fields wipe out FISV / BRK.B to N/A or false-quarantine.
+            if nasdaq_unavailable and prev_had_nasdaq and not used_nasdaq and isinstance(prev_f, dict):
+                for fk in ("pe", "pb", "roe", "roce", "de", "divYield", "opm", "npm", "promoter", "revGrowth", "patGrowth", "mcap"):
+                    cur_v = str(cand_fund.get(fk) or "").strip().upper()
+                    old_v = prev_f.get(fk)
+                    if cur_v in ("", "N/A") and old_v is not None and str(old_v).strip().upper() not in ("", "N/A"):
+                        cand_fund[fk] = old_v
+                        carried_nasdaq = True
             safe_f, safe_t, q_flags = ci.validate_candidate_update(
-                prev_f, prev_t, fund, tech, tier=tier, prev_ltp=prev_ltp, next_ltp=ltp, market="US"
+                prev_f, prev_t, cand_fund, tech, tier=tier, prev_ltp=prev_ltp, next_ltp=ltp, market="US"
             )
             fund_quarantined = any(fl in ("QUARANTINED_NA_WIPEOUT", "QUARANTINED_SCALE_JUMP") for fl in q_flags)
-            used_nasdaq = bool(isinstance(ratios, dict) and ratios.get("_nasdaqFallback"))
-            prev_had_nasdaq = isinstance(prev_flags, list) and "NASDAQ_FALLBACK" in prev_flags
             if fund_quarantined:
                 f_src = prev_f_src
+            elif carried_nasdaq:
+                f_src = "nasdaq" if prev_f_src == "nasdaq" else "yahoo"
             else:
-                f_src = "nasdaq" if (used_nasdaq and ci._count_populated_core(fund) >= 5) else "yahoo"
+                f_src = "nasdaq" if (used_nasdaq and ci._count_populated_core(cand_fund) >= 5) else "yahoo"
             if "QUARANTINED_SHORT_SERIES" in q_flags and isinstance(prev_t, dict) and ltp > 0:
                 u_old_cls = prev_close_canon or prev_ltp
                 sr_u = detect_split_ratio(ltp, u_old_cls, prev_close)
@@ -91,12 +104,12 @@ def persist_us_full_sync(conn, stocks_meta, screener, benchmarks, details):
                 )
             t_src = prev_t_src if "QUARANTINED_SHORT_SERIES" in q_flags else "yahoo"
             extra_f = list(q_flags)
-            if (used_nasdaq and not fund_quarantined) or (fund_quarantined and (prev_had_nasdaq or prev_f_src == "nasdaq")):
+            if (used_nasdaq and not fund_quarantined) or (carried_nasdaq and not fund_quarantined) or (fund_quarantined and prev_had_nasdaq):
                 if "NASDAQ_FALLBACK" not in extra_f:
                     extra_f.append("NASDAQ_FALLBACK")
             clean_f, typed, _ = ci.extract_typed_metrics(safe_f, safe_t, tier=tier, fund_source=f_src, tech_source=t_src, extra_flags=extra_f, market="US")
             clean_f["_typed"] = typed
-            fund_mutated = any(
+            fund_mutated = carried_nasdaq or any(
                 clean_f.get(k) != fund.get(k)
                 for k in ("pe", "pb", "roe", "roce", "de", "divYield", "opm", "npm", "promoter", "revGrowth", "patGrowth")
             )
@@ -139,14 +152,7 @@ def persist_us_full_sync(conn, stocks_meta, screener, benchmarks, details):
             """INSERT OR REPLACE INTO us_index_charts (sym, series_json, updated_at) VALUES (?, ?, ?)""",
             chart_rows,
         )
-        for s_sym, sr in split_chart_ratios.items():
-            c_row = conn.execute("SELECT series_json FROM us_index_charts WHERE sym = ?", (s_sym,)).fetchone()
-            ser = db._safe_json(c_row["series_json"], None) if (c_row and c_row["series_json"]) else None
-            if isinstance(ser, list) and ser:
-                conn.execute(
-                    "UPDATE us_index_charts SET series_json = ?, updated_at = ? WHERE sym = ?",
-                    (db.safe_json_dumps(scale_series_prices(ser, sr), separators=(",", ":")), now, s_sym),
-                )
+        isp.rescale_index_charts(conn, "us_index_charts", split_chart_ratios, now)
         conn.execute("DELETE FROM us_index_charts WHERE sym NOT IN (SELECT sym FROM us_index_stocks)")
         ci.upsert_canonical_records(conn, canon_records, now=now)
         isp.upsert_index_benchmarks(conn, bench_rows)
@@ -221,7 +227,7 @@ def apply_us_price_updates(conn, screener, benchmarks, us_quotes=None):
                 if has_bars
                 else (raw_tech if isinstance(raw_tech, dict) else {})
             )
-            next_tech_json = db.safe_json_dumps(next_tech) if isinstance(raw_tech, dict) else (row["tech_json"] or "{}")
+            next_tech_json = db.safe_json_dumps(next_tech)
             fund = raw_fund if isinstance(raw_fund, dict) else {}
             tier = fund.get("tier") or "A"
             if has_bars:
@@ -255,14 +261,7 @@ def apply_us_price_updates(conn, screener, benchmarks, us_quotes=None):
                    WHERE sym = ?""",
                 updates,
             )
-            for s_sym, sr in split_chart_ratios.items():
-                c_row = conn.execute("SELECT series_json FROM us_index_charts WHERE sym = ?", (s_sym,)).fetchone()
-                ser = db._safe_json(c_row["series_json"], None) if (c_row and c_row["series_json"]) else None
-                if isinstance(ser, list) and ser:
-                    conn.execute(
-                        "UPDATE us_index_charts SET series_json = ?, updated_at = ? WHERE sym = ?",
-                        (db.safe_json_dumps(scale_series_prices(ser, sr), separators=(",", ":")), now, s_sym),
-                    )
+            isp.rescale_index_charts(conn, "us_index_charts", split_chart_ratios, now)
             ci.upsert_canonical_records(conn, canon_updates, now=now)
         if isinstance(benchmarks, dict):
             for code, b in benchmarks.items():

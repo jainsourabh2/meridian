@@ -121,7 +121,7 @@ function mapTradeBookRow(r) {
 }
 
 /**
- * Atomically upsert pruned (<= 3 IST trading days) 5-minute candle payloads for Nifty 50 stocks.
+ * Atomically upsert pruned (<= 15 IST trading days) 5-minute candle payloads for Nifty 50 stocks.
  * When `stampPullMeta` is false (heavily degraded partial pull), candles still save without
  * falsely marking the full 50-stock cache fresh.
  */
@@ -182,7 +182,11 @@ export function upsertIntradayCandlesBatch(
       const existingPrevClose = safeOptNum(existingRow?.prev_close);
       const isStalePull = existingLastTs > 0 && incomingMaxTs < existingLastTs;
       const combined = Array.isArray(prevCandles) && prevCandles.length
-        ? (isStalePull ? [...incomingSource, ...prevCandles] : [...prevCandles, ...incomingSource])
+        ? (isStalePull
+            ? (triggerSource !== 'kite_ws_live'
+                ? [...prevCandles, ...incomingSource, ...prevCandles.filter((b) => Number(b?.ts) > incomingMaxTs)]
+                : [...incomingSource, ...prevCandles])
+            : [...prevCandles, ...incomingSource])
         : incomingSource;
       const { candles, days } = pruneCandlesToMaxDays(combined, INTRADAY_MAX_DAYS);
       if (!candles.length) continue;
@@ -323,6 +327,14 @@ export function getIntradayCandleRow(sym) {
   return row ? mapCandleRow(row) : null;
 }
 
+function isRowStrictlyPruned(row, rawCandles, storedDays) {
+  return (
+    isAlreadyPrunedCandles(rawCandles, storedDays)
+    && Number(row.candle_count || 0) === rawCandles.length
+    && Number(row.last_ts || 0) === (rawCandles[rawCandles.length - 1]?.ts || 0)
+  );
+}
+
 /**
  * Re-prune any legacy stored rows in `intraday_candles` that still contain non-5m interim
  * timestamps or phantom 15:30 closing-tick bars so persisted JSON & candle_count stay strict.
@@ -333,10 +345,7 @@ export function sanitizeStoredIntradayCandles() {
   for (const r of rows) {
     const rawCandles = parseJsonSafe(r.candles_json, []);
     const storedDays = parseJsonSafe(r.days_json, []);
-    const alreadyOk = isAlreadyPrunedCandles(rawCandles, storedDays)
-      && Number(r.candle_count || 0) === rawCandles.length
-      && Number(r.last_ts || 0) === (rawCandles[rawCandles.length - 1]?.ts || 0);
-    if (!alreadyOk) dirtySyms.push(r.sym);
+    if (!isRowStrictlyPruned(r, rawCandles, storedDays)) dirtySyms.push(r.sym);
   }
   if (!dirtySyms.length) return { cleaned: 0 };
 
@@ -355,10 +364,7 @@ export function sanitizeStoredIntradayCandles() {
       if (!fresh) continue;
       const rawCandles = parseJsonSafe(fresh.candles_json, []);
       const storedDays = parseJsonSafe(fresh.days_json, []);
-      const alreadyOk = isAlreadyPrunedCandles(rawCandles, storedDays)
-        && Number(fresh.candle_count || 0) === rawCandles.length
-        && Number(fresh.last_ts || 0) === (rawCandles[rawCandles.length - 1]?.ts || 0);
-      if (alreadyOk) continue;
+      if (isRowStrictlyPruned(fresh, rawCandles, storedDays)) continue;
       const { candles, days } = rawCandles.length ? pruneCandlesToMaxDays(rawCandles, INTRADAY_MAX_DAYS) : { candles: [], days: [] };
       if (!candles.length) {
         delStmt.run(sym);
@@ -491,7 +497,7 @@ export function syncIntradayTradeBookForUser(
   const selectScopeRowsStmt = db.prepare(
     'SELECT id, candle_ts, signal FROM intraday_trade_book WHERE sub = ? AND trade_date = ? AND symbol = ? AND strategy_id = ? AND candle_ts >= ?'
   );
-  const delByIdStmt = db.prepare('DELETE FROM intraday_trade_book WHERE id = ?');
+  const delByIdStmt = db.prepare('DELETE FROM intraday_trade_book WHERE id = ? AND sub = ?');
 
   let count = 0;
   return withWriteTx(() => {
@@ -535,7 +541,7 @@ export function syncIntradayTradeBookForUser(
         for (const row of existingScopeRows) {
           const k = `${scope.tradeDate}|${cleanScopeSym}|${scope.strategyId}|${row.candle_ts}|${row.signal}`;
           if (!validKeySet.has(k)) {
-            delByIdStmt.run(row.id);
+            delByIdStmt.run(row.id, sub);
           }
         }
       }
@@ -664,6 +670,17 @@ export function listIntradayTradeBook(
     todayIst: purge.todayIst,
     hhmm: purge.hhmm,
   };
+}
+
+export function listLoggedIntradayTradeBookStrategies(sub, cutoffExclusive = '') {
+  if (!sub || typeof sub !== 'string') return [];
+  const hasCutoff = typeof cutoffExclusive === 'string' && isStrictIsoDate(cutoffExclusive);
+  const rows = hasCutoff
+    ? db.prepare('SELECT DISTINCT strategy_id FROM intraday_trade_book WHERE sub = ? AND trade_date >= ?').all(sub, cutoffExclusive)
+    : db.prepare('SELECT DISTINCT strategy_id FROM intraday_trade_book WHERE sub = ?').all(sub);
+  return rows
+    .map((r) => String(r?.strategy_id || '').trim())
+    .filter((id) => isValidIntradayStrategy(id));
 }
 
 export function clearIntradayTradeBook(sub, { recordWatermark = true, nowDate = new Date() } = {}) {

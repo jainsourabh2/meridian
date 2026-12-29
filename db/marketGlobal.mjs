@@ -6,6 +6,7 @@ const FX_META_KEY = 'fx_usd_inr_json';
 const INDICATOR_SYNC_META_KEY = 'indicator_eod_sync_json';
 const INDICATOR_HEALTH_META_KEY = 'indicator_health_json';
 const KITE_CONNECT_META_KEY = 'kite_connect_config_json';
+const IPO_VIDEO_SCAN_META_KEY = 'ipo_video_scan_json';
 
 function mapGlobalSnapshotRow(r) {
   if (!r) return null;
@@ -272,4 +273,82 @@ export function saveKiteConnectMeta(nextObj) {
     'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
   ).run(KITE_CONNECT_META_KEY, JSON.stringify(safeObj));
   return getKiteConnectMeta();
+}
+
+export function getIpoVideoScanMeta() {
+  const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(IPO_VIDEO_SCAN_META_KEY);
+  const parsed = parseJsonSafe(row?.value, null);
+  const base = {
+    channelId: 'UCZ56bfzgD7hIYGZ2k5SEtbA',
+    channelHandle: '@VibhorVarshney',
+    channelName: 'Vibhor Varshney',
+    channelUrl: 'https://www.youtube.com/@VibhorVarshney/videos',
+    scheduleHhmm: '08:20',
+    scheduleTz: 'IST',
+    lastScanAt: null,
+    lastScheduledDay: null,
+    triggerSource: null,
+    ok: true,
+    videosChecked: 0,
+    matchedIpos: 0,
+    matchedVideos: 0,
+    newVideosFound: 0,
+    deepAnalysisTriggered: false,
+    unmatchedIndiaIpos: [],
+    error: null,
+  };
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return base;
+  const unmatched = Array.isArray(parsed.unmatchedIndiaIpos)
+    ? parsed.unmatchedIndiaIpos
+        .filter((s) => typeof s === 'string' && s.trim())
+        .map((s) => s.trim().slice(0, 120))
+        .slice(0, 40)
+    : [];
+  return {
+    ...base,
+    lastScanAt: typeof parsed.lastScanAt === 'string' && parsed.lastScanAt ? parsed.lastScanAt.slice(0, 40) : null,
+    lastScheduledDay: isStrictIsoDate(parsed.lastScheduledDay) ? parsed.lastScheduledDay : null,
+    triggerSource: typeof parsed.triggerSource === 'string' && parsed.triggerSource ? parsed.triggerSource.slice(0, 40) : null,
+    ok: parsed.ok !== false,
+    videosChecked: Math.max(0, Math.floor(safeNum(parsed.videosChecked, 0))),
+    matchedIpos: Math.max(0, Math.floor(safeNum(parsed.matchedIpos, 0))),
+    matchedVideos: Math.max(0, Math.floor(safeNum(parsed.matchedVideos, 0))),
+    newVideosFound: Math.max(0, Math.floor(safeNum(parsed.newVideosFound, 0))),
+    deepAnalysisTriggered: Boolean(parsed.deepAnalysisTriggered),
+    unmatchedIndiaIpos: unmatched,
+    error: typeof parsed.error === 'string' && parsed.error ? parsed.error.slice(0, 240) : null,
+  };
+}
+
+export function saveIpoVideoScanMeta(patch = {}) {
+  return withWriteTx(() => {
+    const cur = getIpoVideoScanMeta();
+    const next = {
+      ...cur,
+      lastScanAt: typeof patch.lastScanAt === 'string' && patch.lastScanAt ? patch.lastScanAt.slice(0, 40) : (cur.lastScanAt || new Date().toISOString()),
+      lastScheduledDay: isStrictIsoDate(patch.lastScheduledDay) ? patch.lastScheduledDay : cur.lastScheduledDay,
+      triggerSource: typeof patch.triggerSource === 'string' && patch.triggerSource ? patch.triggerSource.slice(0, 40) : cur.triggerSource,
+      ok: patch.ok === undefined ? cur.ok : Boolean(patch.ok),
+      videosChecked: patch.videosChecked === undefined ? cur.videosChecked : Math.max(0, Math.floor(safeNum(patch.videosChecked, 0))),
+      matchedIpos: patch.matchedIpos === undefined ? cur.matchedIpos : Math.max(0, Math.floor(safeNum(patch.matchedIpos, 0))),
+      matchedVideos: patch.matchedVideos === undefined ? cur.matchedVideos : Math.max(0, Math.floor(safeNum(patch.matchedVideos, 0))),
+      newVideosFound: patch.newVideosFound === undefined ? cur.newVideosFound : Math.max(0, Math.floor(safeNum(patch.newVideosFound, 0))),
+      deepAnalysisTriggered: patch.deepAnalysisTriggered === undefined ? cur.deepAnalysisTriggered : Boolean(patch.deepAnalysisTriggered),
+      unmatchedIndiaIpos: Array.isArray(patch.unmatchedIndiaIpos)
+        ? patch.unmatchedIndiaIpos.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim().slice(0, 120)).slice(0, 40)
+        : cur.unmatchedIndiaIpos,
+      error: patch.error === undefined ? null : (typeof patch.error === 'string' && patch.error ? patch.error.slice(0, 240) : null),
+    };
+    db.prepare(
+      'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+    ).run(IPO_VIDEO_SCAN_META_KEY, JSON.stringify(next));
+    return next;
+  });
+}
+
+export function hasScheduledIpoVideoScanForDay(day) {
+  const safeDay = day == null ? getIstDay() : safeDate(day, '');
+  if (!safeDay) return false;
+  const cur = getIpoVideoScanMeta();
+  return cur.lastScheduledDay === safeDay;
 }

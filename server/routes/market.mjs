@@ -11,7 +11,9 @@ import { handleGlobalCuesRoutes } from './globalCues.mjs';
 import { handleIntradayRoutes } from './intraday.mjs';
 import { handleWatchlistRoutes } from './watchlist.mjs';
 import { isPlainObject, parsePythonJsonTail, trySendNotModified } from '../utils/http.mjs';
+import { sendVersionedJson } from '../utils/responseCache.mjs';
 import { getIndicatorSyncStatus, runIndicatorIntegrityAudit, runIndicatorSync } from '../utils/indicatorSync.mjs';
+import { getIpoVideoScanStatus, scanIpoVideos } from '../utils/ipoVideoScanner.mjs';
 import { fetchKiteOhlcQuotes, isKiteSessionActive } from '../utils/kiteConnect.mjs';
 import { invalidateUserCaches } from '../utils/userCacheCleanup.mjs';
 import {
@@ -30,99 +32,112 @@ import {
 const execFileAsync = promisify(execFile);
 const inflightDirectPriceRefresh = new Set();
 
+const PUBLIC_IMPORTANT_FLAGS = new Set(['PE_DISTORTED', 'NASDAQ_FALLBACK', 'ETF_BASELINE', 'HIGH_PAYOUT']);
+const HOLDING_SCOPED_CHECKS = new Set(['cross_view_parity', 'ohlcv_parity']);
+
+function redactIndicatorHealthForNonAdmin(rawHealth, rawCanonical) {
+  // Redact cross-account holding details (private holding symbols, off-index counts, mixed-table failure counts) for non-admins
+  const inIdxSyms = new Set((store.getIndexStocks('NIFTY500') || []).map((s) => s.sym));
+  const usIdxSyms = new Set((store.getUsIndexStocks('ALL') || []).map((s) => s.sym));
+  const publicIn = inIdxSyms.size;
+  const publicUs = usIdxSyms.size;
+  const publicTotal = publicIn + publicUs;
+  const canonical = rawCanonical && typeof rawCanonical === 'object'
+    ? { ...rawCanonical, total: publicTotal, inCount: publicIn, usCount: publicUs }
+    : rawCanonical;
+  if (!rawHealth || typeof rawHealth !== 'object') {
+    return { health: rawHealth, canonical };
+  }
+  const MIXED_COUNT_DETAILS = {
+    canonical_coverage: `${publicTotal} public index instruments covered in the canonical store with typed status flags.`,
+    score_conservation: 'Instruments verified for Fund + Tech = Total, pillar sums, ETF 30/60 baseline, and signal thresholds.',
+    accounting_invariants: 'Canonical and index rows verified for 0 loss-maker +PAT growth contradictions, ETF N/A parity, and strict finite JSON.',
+    chart_split_continuity: '1Y OHLCV series scanned for unadjusted split, bonus, or demerger price cliffs.',
+  };
+  const visibleChecks = Array.isArray(rawHealth.checks)
+    ? rawHealth.checks
+      .filter((c) => c && !HOLDING_SCOPED_CHECKS.has(c.id))
+      .map((c) => {
+        const pubCntRaw = optNum(c.publicIssueCount);
+        const pubCnt = pubCntRaw != null ? Math.max(0, Math.floor(pubCntRaw)) : null;
+        const checked = (c.id === 'canonical_coverage' || c.id === 'completeness_freshness')
+          ? publicTotal
+          : (Object.hasOwn(MIXED_COUNT_DETAILS, c.id) ? null : c.checked);
+        const detail = Object.hasOwn(MIXED_COUNT_DETAILS, c.id) ? MIXED_COUNT_DETAILS[c.id] : c.detail;
+        return {
+          ...c,
+          checked,
+          detail,
+          issueCount: pubCnt,
+          passed: pubCnt != null ? pubCnt === 0 : true,
+          issues: [],
+        };
+      })
+    : [];
+  const visibleAnomalies = visibleChecks.reduce(
+    (sum, c) => sum + Math.max(0, Math.floor(optNum(c.issueCount) ?? 0)),
+    0
+  );
+  const visibleGuarded = Array.isArray(rawHealth.guardedSymbols)
+    ? rawHealth.guardedSymbols.filter((g) => (
+      g
+      && (g.market === 'US' ? usIdxSyms.has(g.sym) : inIdxSyms.has(g.sym))
+      && Array.isArray(g.flags)
+      && g.flags.some((fl) => PUBLIC_IMPORTANT_FLAGS.has(fl) || (typeof fl === 'string' && fl.startsWith('QUARANTINED_')))
+    ))
+    : [];
+  const visibleQuarantined = visibleGuarded.filter(
+    (g) => g.flags.some((fl) => typeof fl === 'string' && fl.startsWith('QUARANTINED_'))
+  ).length;
+  return {
+    canonical,
+    health: {
+      ...rawHealth,
+      totalInstruments: publicTotal,
+      inCount: publicIn,
+      usCount: publicUs,
+      holdingsCount: null,
+      anomalyCount: visibleAnomalies,
+      quarantinedCount: visibleQuarantined,
+      flagCounts: {},
+      status: visibleAnomalies === 0 ? 'verified' : 'anomalies',
+      checks: visibleChecks,
+      guardedSymbols: visibleGuarded,
+    },
+  };
+}
+
 export async function handleMarketRoutes(req, res, url, ctx) {
   if (await handleGlobalCuesRoutes(req, res, url, ctx)) return true;
   if (await handleIntradayRoutes(req, res, url, ctx)) return true;
   if (await handleWatchlistRoutes(req, res, url, ctx)) return true;
   const { session, sub } = ctx;
 
-      if (req.method === 'GET' && url.pathname === '/api/market/indicators/status') {
-        res.end(JSON.stringify({ ok: true, ...getIndicatorSyncStatus(new Date(), sub, { isAdmin: isAdminSession(session) }) }));
-        return true;
-      }
+  if (req.method === 'GET' && url.pathname === '/api/market/indicators/status') {
+    res.end(JSON.stringify({ ok: true, ...getIndicatorSyncStatus(new Date(), sub, { isAdmin: isAdminSession(session) }) }));
+    return true;
+  }
 
-      if (req.method === 'GET' && url.pathname === '/api/market/indicators/health') {
-        if (!checkRateLimit(`indhealth:${sub}`, 60)) {
-          res.statusCode = 429;
-          res.end(JSON.stringify({ ok: false, error: 'Too many indicator health requests. Please wait a minute.' }));
-          return true;
-        }
-        const isAdmin = isAdminSession(session);
+  if (req.method === 'GET' && url.pathname === '/api/market/indicators/health') {
+    if (!checkRateLimit(`indhealth:${sub}`, 60)) {
+      res.statusCode = 429;
+      res.end(JSON.stringify({ ok: false, error: 'Too many indicator health requests. Please wait a minute.' }));
+      return true;
+    }
+    const isAdmin = isAdminSession(session);
+    return sendVersionedJson(req, res, {
+      cacheKey: `indhealth|${isAdmin ? 'admin' : 'pub'}`,
+      etagSeed: `indhealth|${sub}|${isAdmin ? 'admin' : 'pub'}`,
+      compute: () => {
         const rawHealth = store.getIndicatorHealthMeta();
-        let health = rawHealth;
-        let canonical = store.getCanonicalStats();
-        if (!isAdmin) {
-          // Redact cross-account holding details (private holding symbols, off-index counts, mixed-table failure counts) for non-admins
-          const inIdxSyms = new Set((store.getIndexStocks('NIFTY500') || []).map((s) => s.sym));
-          const usIdxSyms = new Set((store.getUsIndexStocks('ALL') || []).map((s) => s.sym));
-          const publicIn = inIdxSyms.size;
-          const publicUs = usIdxSyms.size;
-          const publicTotal = publicIn + publicUs;
-          if (canonical && typeof canonical === 'object') {
-            canonical = { ...canonical, total: publicTotal, inCount: publicIn, usCount: publicUs };
-          }
-          if (rawHealth && typeof rawHealth === 'object') {
-            const PUBLIC_IMPORTANT_FLAGS = new Set(['PE_DISTORTED', 'NASDAQ_FALLBACK', 'ETF_BASELINE', 'HIGH_PAYOUT']);
-            const HOLDING_SCOPED_CHECKS = new Set(['cross_view_parity', 'ohlcv_parity']);
-            const MIXED_COUNT_DETAILS = {
-              canonical_coverage: `${publicTotal} public index instruments covered in the canonical store with typed status flags.`,
-              score_conservation: 'Instruments verified for Fund + Tech = Total, pillar sums, ETF 30/60 baseline, and signal thresholds.',
-              accounting_invariants: 'Canonical and index rows verified for 0 loss-maker +PAT growth contradictions, ETF N/A parity, and strict finite JSON.',
-              chart_split_continuity: '1Y OHLCV series scanned for unadjusted split, bonus, or demerger price cliffs.',
-            };
-            const visibleChecks = Array.isArray(rawHealth.checks)
-              ? rawHealth.checks
-                .filter((c) => c && !HOLDING_SCOPED_CHECKS.has(c.id))
-                .map((c) => {
-                  const pubCntRaw = optNum(c.publicIssueCount);
-                  const pubCnt = pubCntRaw != null ? Math.max(0, Math.floor(pubCntRaw)) : null;
-                  const checked = (c.id === 'canonical_coverage' || c.id === 'completeness_freshness')
-                    ? publicTotal
-                    : (Object.hasOwn(MIXED_COUNT_DETAILS, c.id) ? null : c.checked);
-                  const detail = Object.hasOwn(MIXED_COUNT_DETAILS, c.id) ? MIXED_COUNT_DETAILS[c.id] : c.detail;
-                  return {
-                    ...c,
-                    checked,
-                    detail,
-                    issueCount: pubCnt,
-                    passed: pubCnt != null ? pubCnt === 0 : true,
-                    issues: [],
-                  };
-                })
-              : [];
-            const visibleAnomalies = visibleChecks.reduce(
-              (sum, c) => sum + Math.max(0, Math.floor(optNum(c.issueCount) ?? 0)),
-              0
-            );
-            const visibleGuarded = Array.isArray(rawHealth.guardedSymbols)
-              ? rawHealth.guardedSymbols.filter((g) => (
-                g
-                && (g.market === 'US' ? usIdxSyms.has(g.sym) : inIdxSyms.has(g.sym))
-                && Array.isArray(g.flags)
-                && g.flags.some((fl) => PUBLIC_IMPORTANT_FLAGS.has(fl) || (typeof fl === 'string' && fl.startsWith('QUARANTINED_')))
-              ))
-              : [];
-            const visibleQuarantined = visibleGuarded.filter(
-              (g) => g.flags.some((fl) => typeof fl === 'string' && fl.startsWith('QUARANTINED_'))
-            ).length;
-            health = {
-              ...rawHealth,
-              totalInstruments: publicTotal,
-              inCount: publicIn,
-              usCount: publicUs,
-              holdingsCount: null,
-              anomalyCount: visibleAnomalies,
-              quarantinedCount: visibleQuarantined,
-              flagCounts: {},
-              status: visibleAnomalies === 0 ? 'verified' : 'anomalies',
-              checks: visibleChecks,
-              guardedSymbols: visibleGuarded,
-            };
-          }
-        }
-        res.end(JSON.stringify({ ok: true, health, canonical }));
-        return true;
-      }
+        const rawCanonical = store.getCanonicalStats();
+        const { health, canonical } = isAdmin
+          ? { health: rawHealth, canonical: rawCanonical }
+          : redactIndicatorHealthForNonAdmin(rawHealth, rawCanonical);
+        return { ok: true, health, canonical };
+      },
+    });
+  }
 
       if (req.method === 'POST' && url.pathname === '/api/market/indicators/audit') {
         if (!isAdminSession(session)) {
@@ -203,15 +218,17 @@ export async function handleMarketRoutes(req, res, url, ctx) {
       }
 
       if (req.method === 'GET' && url.pathname === '/api/prices/status') {
-        const profile = store.readUserProfile(sub);
-        const portMeta = store.getPortfolioMeta(sub);
-        res.end(
-          JSON.stringify({
-            status: profile?.pricesStatus || { state: 'idle', updatedAt: portMeta.pricesUpdatedAt || null },
-            pricesUpdatedAt: portMeta.pricesUpdatedAt || null,
-          })
-        );
-        return true;
+        return sendVersionedJson(req, res, {
+          cacheKey: `prices_status|${sub}`,
+          compute: () => {
+            const profile = store.readUserProfile(sub);
+            const portMeta = store.getPortfolioMeta(sub);
+            return {
+              status: profile?.pricesStatus || { state: 'idle', updatedAt: portMeta.pricesUpdatedAt || null },
+              pricesUpdatedAt: portMeta.pricesUpdatedAt || null,
+            };
+          },
+        });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/prices/refresh') {
@@ -560,10 +577,59 @@ export async function handleMarketRoutes(req, res, url, ctx) {
           res.end(JSON.stringify({ ok: false, error: 'Too many IPO requests. Please wait a minute.' }));
           return true;
         }
-        const ipos = store.getIpos();
-        const ipoJson = JSON.stringify(ipos);
-        if (trySendNotModified(req, res, `ipos|${ipoJson}`)) return true;
-        res.end(ipoJson);
+        return sendVersionedJson(req, res, {
+          cacheKey: 'ipos_all',
+          etagSeed: `ipos|${store.getIstDay()}`,
+          compute: () => store.getIpos(),
+        });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/ipos/videos/status') {
+        if (!checkRateLimit(`ipovid:get:${sub}`, 60)) {
+          res.statusCode = 429;
+          res.end(JSON.stringify({ ok: false, error: 'Too many IPO video status requests. Please wait a minute.' }));
+          return true;
+        }
+        res.end(JSON.stringify({ ok: true, status: getIpoVideoScanStatus() }));
+        return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/ipos/videos/scan') {
+        if (!checkRateLimit(`ipovid:${sub}`, 4) || !checkRateLimit('ipovid:global', 8)) {
+          res.statusCode = 429;
+          res.end(JSON.stringify({ ok: false, error: 'Too many IPO video scan requests. Please wait a minute.' }));
+          return true;
+        }
+        const body = await readBody(req, 4 * 1024).catch(() => null);
+        if (!isPlainObject(body)) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, error: 'Invalid JSON body' }));
+          return true;
+        }
+        if (body.force !== undefined && typeof body.force !== 'boolean') {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, error: 'force must be a boolean' }));
+          return true;
+        }
+        if (body.dispatchDeepAnalysis !== undefined && typeof body.dispatchDeepAnalysis !== 'boolean') {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, error: 'dispatchDeepAnalysis must be a boolean' }));
+          return true;
+        }
+        const isAdmin = isAdminSession(session);
+        const force = body.force === true && isAdmin;
+        const dispatchDeep = body.dispatchDeepAnalysis !== false && isAdmin;
+        req.setTimeout?.(0);
+        res.setTimeout?.(0);
+        const result = await scanIpoVideos({
+          triggerSource: 'manual',
+          force,
+          dispatchDeepAnalysis: dispatchDeep,
+        });
+        if (!result?.ok) {
+          res.statusCode = result?.cooldown ? 429 : 502;
+          res.end(JSON.stringify({ ok: false, error: result?.error || 'Could not scan IPO videos', status: result?.status || getIpoVideoScanStatus() }));
+          return true;
+        }
+        res.end(JSON.stringify({ ...result, ipos: store.getIpos() }));
         return true;
       }
       if (req.method === 'POST' && url.pathname === '/api/ipos/refresh') {
@@ -606,11 +672,11 @@ export async function handleMarketRoutes(req, res, url, ctx) {
       }
 
       if (req.method === 'GET' && url.pathname === '/api/corporate-actions') {
-        const ca = store.getCorporateActions();
-        const caJson = JSON.stringify(ca);
-        if (trySendNotModified(req, res, `ca|${ca.updatedAt || ''}|${ca.items.length}|${caJson.length}`)) return true;
-        res.end(caJson);
-        return true;
+        return sendVersionedJson(req, res, {
+          cacheKey: 'ca_all',
+          etagSeed: `ca|${store.getIstDay()}`,
+          compute: () => store.getCorporateActions(),
+        });
       }
       if (req.method === 'POST' && url.pathname === '/api/corporate-actions/refresh') {
         if (!isAdminSession(session)) {

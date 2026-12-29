@@ -8,6 +8,7 @@ import {
 import { resolveFxRate } from '../config.mjs';
 import { checkRateLimit, isAdminSession, readBody, sanitizeSym } from '../security.mjs';
 import { isPlainObject, parseOptionalMarket, sendJson, validateOptionalEnum, validateOptionalNum } from '../utils/http.mjs';
+import { sendVersionedJson } from '../utils/responseCache.mjs';
 import { loadAmfiCatalog, parseCasHoldingsText, searchAmfiSchemes } from '../utils/amfiSync.mjs';
 import { buildMarketSnapshotLookup, buildSignalCandidates } from '../utils/paperMarketLookup.mjs';
 import { runScheduledTaskForUser } from '../utils/scheduler.mjs';
@@ -180,7 +181,10 @@ export async function handleLabsRoutes(req, res, url, { session, sub }) {
   if (p === '/api/labs/paper') {
     if (req.method === 'GET') {
       if (!checkRateLimit(`ppget:${sub}`, 60)) return sendJson(res, { ok: false, error: 'Rate limit exceeded' }, 429);
-      return sendJson(res, { ok: true, ...enrichPaperState(sub) });
+      return sendVersionedJson(req, res, {
+        cacheKey: `paper|${sub}|${store.getIstDay()}`,
+        compute: () => ({ ok: true, ...enrichPaperState(sub) }),
+      });
     }
     if (req.method === 'POST') {
       if (!checkRateLimit(`pp:${sub}`, 20)) return sendJson(res, { ok: false, error: 'Rate limit exceeded' }, 429);
@@ -282,9 +286,14 @@ export async function handleLabsRoutes(req, res, url, { session, sub }) {
     const invalidSymQ = Boolean(rawSymQ && !symQ);
     if (req.method === 'GET') {
       if (invalidSymQ || invalidMktQ) return sendJson(res, { ok: true, filings: [], drift: null });
-      const filings = store.listFilingNotes(sub, symQ, 200, mktQ);
-      const drift = symQ ? buildThesisDrift(sub, symQ, filings, mktQ) : null;
-      return sendJson(res, { ok: true, filings, drift });
+      return sendVersionedJson(req, res, {
+        cacheKey: `filings|${sub}|${symQ}|${mktQ}`,
+        compute: () => {
+          const filings = store.listFilingNotes(sub, symQ, 200, mktQ);
+          const drift = symQ ? buildThesisDrift(sub, symQ, filings, mktQ) : null;
+          return { ok: true, filings, drift };
+        },
+      });
     }
     if (req.method === 'POST') {
       if (!checkRateLimit(`fl:${sub}`, 40)) return sendJson(res, { ok: false, error: 'Rate limit exceeded' }, 429);
@@ -331,8 +340,13 @@ export async function handleLabsRoutes(req, res, url, { session, sub }) {
       const hasIn = /\.(?:IN|NS|BO)$/i.test(sym);
       const market = hasUs ? 'US' : (hasIn ? 'IN' : rawMkt);
       const normSym = hasIn ? sym.replace(/\.(?:IN|NS|BO)$/i, '') : sym;
-      const checklists = store.listConvictionChecklists(sub, normSym, market);
-      return sendJson(res, { ok: true, checklists, checklist: normSym ? (checklists[0] || null) : null });
+      return sendVersionedJson(req, res, {
+        cacheKey: `checklists|${sub}|${normSym}|${market}`,
+        compute: () => {
+          const checklists = store.listConvictionChecklists(sub, normSym, market);
+          return { ok: true, checklists, checklist: normSym ? (checklists[0] || null) : null };
+        },
+      });
     }
     if (req.method === 'POST' || req.method === 'PUT') {
       if (!checkRateLimit(`chk:${sub}`, 60)) return sendJson(res, { ok: false, error: 'Rate limit exceeded' }, 429);
@@ -386,7 +400,10 @@ export async function handleLabsRoutes(req, res, url, { session, sub }) {
   // --- Built-In Automated IST Scheduler ---
   if (p === '/api/wealth/scheduler') {
     if (req.method === 'GET') {
-      return sendJson(res, { ok: true, ...store.getUserSchedule(sub) });
+      return sendVersionedJson(req, res, {
+        cacheKey: `scheduler|${sub}`,
+        compute: () => ({ ok: true, ...store.getUserSchedule(sub) }),
+      });
     }
     if (req.method === 'POST' || req.method === 'PUT') {
       if (!checkRateLimit(`sch:${sub}`, 20)) return sendJson(res, { ok: false, error: 'Rate limit exceeded' }, 429);
@@ -433,7 +450,7 @@ export async function handleLabsRoutes(req, res, url, { session, sub }) {
     const body = await readBody(req, 8 * 1024).catch(() => null);
     if (!isPlainObject(body)) return sendJson(res, { ok: false, error: 'Invalid JSON body' }, 400);
     const task = typeof body.task === 'string' ? body.task.trim() : '';
-    if (task === 'indicators_in' || task === 'indicators_us') {
+    if (task === 'indicators_in' || task === 'indicators_us' || task === 'ipo_video_scan') {
       req.setTimeout?.(0);
       res.setTimeout?.(0);
     }

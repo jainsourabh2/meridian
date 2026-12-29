@@ -226,6 +226,33 @@ CREATE TABLE IF NOT EXISTS ipos (
 
 CREATE INDEX IF NOT EXISTS idx_ipos_market_status ON ipos(market, status);
 
+CREATE TABLE IF NOT EXISTS ipo_video_analyses (
+  ipo_id TEXT NOT NULL,
+  video_id TEXT NOT NULL,
+  channel_id TEXT NOT NULL DEFAULT 'UCZ56bfzgD7hIYGZ2k5SEtbA',
+  channel_handle TEXT NOT NULL DEFAULT '@VibhorVarshney',
+  channel_name TEXT NOT NULL DEFAULT 'Vibhor Varshney',
+  video_title TEXT NOT NULL,
+  video_url TEXT NOT NULL,
+  video_type TEXT NOT NULL DEFAULT 'review',
+  published_at TEXT,
+  duration_sec INTEGER NOT NULL DEFAULT 0,
+  verdict_code TEXT NOT NULL DEFAULT 'NEUTRAL',
+  verdict_label TEXT NOT NULL DEFAULT '',
+  expected_listing_gain TEXT,
+  expected_subscription TEXT,
+  gmp_mentioned TEXT,
+  summary TEXT NOT NULL DEFAULT '',
+  listing_strategy TEXT,
+  key_positives_json TEXT NOT NULL DEFAULT '[]',
+  key_risks_json TEXT NOT NULL DEFAULT '[]',
+  analysis_source TEXT NOT NULL DEFAULT 'llm_transcript',
+  analyzed_at TEXT NOT NULL,
+  PRIMARY KEY (ipo_id, video_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ipo_video_ipo_id ON ipo_video_analyses(ipo_id);
+
 CREATE TABLE IF NOT EXISTS index_benchmarks (
   code TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -352,7 +379,7 @@ CREATE INDEX IF NOT EXISTS idx_market_instruments_market_asof ON market_instrume
 
 CREATE TABLE IF NOT EXISTS trailing_stops (
   id TEXT PRIMARY KEY,
-  sub TEXT NOT NULL,
+  sub TEXT NOT NULL REFERENCES users(sub) ON DELETE CASCADE,
   sym TEXT NOT NULL,
   market TEXT NOT NULL DEFAULT '',
   mode TEXT NOT NULL DEFAULT 'pct',
@@ -389,7 +416,7 @@ CREATE TABLE IF NOT EXISTS intraday_candles (
 
 CREATE TABLE IF NOT EXISTS intraday_trade_book (
   id TEXT PRIMARY KEY,
-  sub TEXT NOT NULL,
+  sub TEXT NOT NULL REFERENCES users(sub) ON DELETE CASCADE,
   trade_date TEXT NOT NULL,
   symbol TEXT NOT NULL,
   strategy_id TEXT NOT NULL,

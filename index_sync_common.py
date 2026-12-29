@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Shared SSRF-safe HTTP download, numeric parsing, and ratio formatting helpers for index sync scripts."""
+import atexit
 import ipaddress
 import json
 import math
@@ -12,8 +13,10 @@ import time
 from urllib.parse import urljoin, urlparse
 
 MAX_JSON_BYTES = 20 * 1024 * 1024
-DNS_CACHE_TTL_SEC = 60.0
+DNS_CACHE_TTL_SEC = 15.0
 _DNS_CACHE_MAX_ENTRIES = 512
+VALID_USD_INR_MIN = 40.0
+VALID_USD_INR_MAX = 200.0
 
 DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -21,9 +24,85 @@ DEFAULT_USER_AGENT = (
 )
 
 _ORIG_GETADDRINFO = socket.getaddrinfo
-_DNS_CACHE = {}
+_DNS_CACHE = {}  # host -> (expires_monotonic, pinned_ip)
 _DNS_CACHE_LOCK = threading.Lock()
 _THREAD_LOCAL = threading.local()
+_THREAD_PINNED_IPS = threading.local()
+_THREAD_SESSIONS = []
+_THREAD_SESSIONS_LOCK = threading.Lock()
+_PIN_HOOK_INSTALLED = False
+_PIN_HOOK_LOCK = threading.Lock()
+
+
+def _ensure_urllib3_pin_hook():
+    """Install a thread-local DNS-pinning hook on urllib3.util.connection.create_connection once."""
+    global _PIN_HOOK_INSTALLED
+    if _PIN_HOOK_INSTALLED:
+        return
+    with _PIN_HOOK_LOCK:
+        if _PIN_HOOK_INSTALLED:
+            return
+        try:
+            import urllib3.util.connection as u3_conn
+            orig_create = u3_conn.create_connection
+
+            def _pinned_create_connection(address, *args, **kwargs):
+                pin_map = getattr(_THREAD_PINNED_IPS, "host_map", None)
+                if pin_map and isinstance(address, tuple) and len(address) == 2:
+                    host_l = str(address[0] or "").strip().rstrip(".").lower()
+                    pinned_ips = pin_map.get(host_l)
+                    if pinned_ips:
+                        ips = (pinned_ips,) if isinstance(pinned_ips, str) else tuple(pinned_ips)
+                        fam = u3_conn.allowed_gai_family()
+                        candidates = []
+                        for ip_s in ips:
+                            try:
+                                ip_obj = ipaddress.ip_address(ip_s)
+                            except ValueError:
+                                continue
+                            if fam == socket.AF_INET and ip_obj.version != 4:
+                                continue
+                            if fam == socket.AF_INET6 and ip_obj.version != 6:
+                                continue
+                            candidates.append(ip_s)
+                        if not candidates:
+                            raise socket.gaierror(socket.EAI_NONAME, f"No address family compatible pinned IP for {host_l}")
+                        # Prefer IPv4 first on dual-stack hosts without IPv6 routing, falling back across all validated public IPs
+                        candidates.sort(key=lambda s: 0 if ":" not in s else 1)
+                        last_err = None
+                        for ip_s in candidates:
+                            try:
+                                return orig_create((ip_s, address[1]), *args, **kwargs)
+                            except OSError as exc:
+                                last_err = exc
+                        if last_err is not None:
+                            raise last_err
+                return orig_create(address, *args, **kwargs)
+
+            u3_conn.create_connection = _pinned_create_connection
+            _PIN_HOOK_INSTALLED = True
+        except (ImportError, AttributeError):
+            pass
+
+
+def close_thread_sessions():
+    """Close all tracked thread-local requests.Sessions to prevent socket leaks across worker pools."""
+    with _THREAD_SESSIONS_LOCK:
+        sessions = list(_THREAD_SESSIONS)
+        _THREAD_SESSIONS.clear()
+    for s in sessions:
+        try:
+            s.close()
+        except Exception:
+            pass
+    if hasattr(_THREAD_LOCAL, "session"):
+        try:
+            delattr(_THREAD_LOCAL, "session")
+        except Exception:
+            pass
+
+
+atexit.register(close_thread_sessions)
 
 
 def clear_dns_cache():
@@ -90,63 +169,82 @@ def _is_public_ip(ip_obj):
     )
 
 
-def validate_public_host(hostname):
-    """Resolve hostname via socket.getaddrinfo() (with short-TTL positive cache) and verify ALL resolved IPs are globally routable."""
+def resolve_public_host_ips(hostname):
+    """Resolve hostname via socket.getaddrinfo(), verify ALL IPs are globally routable, and return a deduplicated tuple of pinned public IPs."""
     if not isinstance(hostname, str):
-        return False
+        return ()
     host = hostname.strip().rstrip(".")
     if not host or len(host) > 253 or re.search(r"[\s\x00-\x1f\x7f/\\@]", host):
-        return False
-    # Direct IP literal check (IPv4 or IPv6)
+        return ()
     bare = host[1:-1] if (host.startswith("[") and host.endswith("]")) else host
     try:
-        return _is_public_ip(ipaddress.ip_address(bare))
+        ip_lit = ipaddress.ip_address(bare)
+        return (str(ip_lit),) if _is_public_ip(ip_lit) else ()
     except ValueError:
         pass
     if ":" in host:
-        return False
+        return ()
 
     host_key = host.lower()
     use_cache = socket.getaddrinfo is _ORIG_GETADDRINFO
     now = time.monotonic()
     if use_cache:
         with _DNS_CACHE_LOCK:
-            exp = _DNS_CACHE.get(host_key)
-            if exp is not None:
-                if now < exp:
-                    return True
+            cached = _DNS_CACHE.get(host_key)
+            if cached is not None:
+                exp, cached_ips = cached
+                if now < exp and cached_ips:
+                    return cached_ips
                 _DNS_CACHE.pop(host_key, None)
 
     try:
         infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
     except (OSError, UnicodeError):
-        return False
+        return ()
     if not infos:
-        return False
+        return ()
+    seen_ips = []
+    seen_set = set()
     for info in infos:
         sockaddr = info[4]
         if not sockaddr or not sockaddr[0]:
-            return False
+            return ()
         raw_ip = str(sockaddr[0])
         if "%" in raw_ip:
-            return False
+            return ()
         try:
             ip_obj = ipaddress.ip_address(raw_ip)
         except ValueError:
-            return False
+            return ()
         if not _is_public_ip(ip_obj):
-            return False
+            return ()
+        ip_s = str(ip_obj)
+        if ip_s not in seen_set:
+            seen_set.add(ip_s)
+            seen_ips.append(ip_s)
 
-    if use_cache:
+    ips_tuple = tuple(seen_ips)
+    if ips_tuple and use_cache:
         with _DNS_CACHE_LOCK:
             if len(_DNS_CACHE) >= _DNS_CACHE_MAX_ENTRIES:
-                expired = [k for k, v in _DNS_CACHE.items() if v <= now]
+                expired = [k for k, v in _DNS_CACHE.items() if v[0] <= now]
                 for k in expired:
                     _DNS_CACHE.pop(k, None)
                 if len(_DNS_CACHE) >= _DNS_CACHE_MAX_ENTRIES:
                     _DNS_CACHE.clear()
-            _DNS_CACHE[host_key] = now + DNS_CACHE_TTL_SEC
-    return True
+            _DNS_CACHE[host_key] = (now + DNS_CACHE_TTL_SEC, ips_tuple)
+    return ips_tuple
+
+
+def resolve_public_host_ip(hostname):
+    """Return the first validated public IP for hostname, or None if invalid/non-public."""
+    ips = resolve_public_host_ips(hostname)
+    return ips[0] if ips else None
+
+
+def validate_public_host(hostname):
+    """Resolve hostname via socket.getaddrinfo() (with short-TTL positive cache) and verify ALL resolved IPs are globally routable."""
+    return bool(resolve_public_host_ips(hostname))
 
 
 def open_regular_nofollow(path, mode="r", encoding="utf-8", errors=None, max_bytes=None):
@@ -185,10 +283,11 @@ def read_regular_bytes_nofollow(path, max_bytes):
 
 
 def get_thread_session():
-    """Return a thread-local pooled requests.Session with trust_env=False for HTTP keep-alive reuse."""
+    """Return a thread-local pooled requests.Session with trust_env=False and tracked cleanup."""
     import requests
     from requests.adapters import HTTPAdapter
 
+    _ensure_urllib3_pin_hook()
     sess = getattr(_THREAD_LOCAL, "session", None)
     if sess is None:
         sess = requests.Session()
@@ -197,6 +296,8 @@ def get_thread_session():
         sess.mount("https://", adapter)
         sess.mount("http://", adapter)
         _THREAD_LOCAL.session = sess
+        with _THREAD_SESSIONS_LOCK:
+            _THREAD_SESSIONS.append(sess)
     sess.trust_env = False
     return sess
 
@@ -280,6 +381,7 @@ def request_bounded(
         or max_redirects < 0
     ):
         return 0, None
+    _ensure_urllib3_pin_hook()
     cur = url
     budget = float(wall_timeout) if wall_timeout is not None else max(15.0, float(timeout) * 2.5)
     wall_deadline = time.monotonic() + budget
@@ -287,6 +389,8 @@ def request_bounded(
     if hasattr(use_sess, "trust_env"):
         use_sess.trust_env = False
     meth = str(method or "GET").upper()
+    cur_headers = dict(headers) if isinstance(headers, dict) else headers
+    cur_json = json_body
 
     for _ in range(max_redirects + 1):
         rem = wall_deadline - time.monotonic()
@@ -295,7 +399,8 @@ def request_bounded(
         if not is_allowed_url(cur, allowed_hosts):
             return 0, None
         host = (urlparse(cur).hostname or "").lower()
-        if not validate_public_host(host):
+        pinned_ips = resolve_public_host_ips(host)
+        if not pinned_ips:
             return 0, None
         req_timeout = (min(float(timeout), rem), min(float(timeout), rem))
         req_kwargs = {
@@ -304,24 +409,42 @@ def request_bounded(
             "allow_redirects": False,
             "verify": True,
         }
-        if headers is not None:
-            req_kwargs["headers"] = headers
-        if json_body is not None:
-            req_kwargs["json"] = json_body
-        with use_sess.request(meth, cur, **req_kwargs) as r:
-            status = r.status_code
-            if status in (301, 302, 303, 307, 308):
-                loc = r.headers.get("Location")
-                if not loc or max_redirects <= 0:
+        if cur_headers is not None:
+            req_kwargs["headers"] = cur_headers
+        if cur_json is not None:
+            req_kwargs["json"] = cur_json
+        prev_pin_map = getattr(_THREAD_PINNED_IPS, "host_map", None)
+        _THREAD_PINNED_IPS.host_map = {host: pinned_ips}
+        try:
+            with use_sess.request(meth, cur, **req_kwargs) as r:
+                status = r.status_code
+                if status in (301, 302, 303, 307, 308):
+                    loc = r.headers.get("Location")
+                    if not loc or max_redirects <= 0:
+                        return status, None
+                    try:
+                        next_url = urljoin(cur, loc)
+                        next_host = (urlparse(next_url).hostname or "").lower()
+                    except (ValueError, TypeError):
+                        return 0, None
+                    if status == 303 or (status in (301, 302) and meth == "POST"):
+                        meth = "GET"
+                        cur_json = None
+                    if next_host != host and isinstance(cur_headers, dict):
+                        cur_headers = {
+                            k: v for k, v in cur_headers.items()
+                            if str(k).lower() not in ("authorization", "cookie", "proxy-authorization")
+                        }
+                    cur = next_url
+                    continue
+                if status != 200 and not allow_non_200_body:
                     return status, None
-                cur = urljoin(cur, loc)
-                continue
-            if status != 200 and not allow_non_200_body:
-                return status, None
-            body = read_bounded_response(r, max_bytes, deadline=wall_deadline, chunk_size=chunk_size)
-            if body is None:
-                return (0 if allow_non_200_body else status), None
-            return status, body
+                body = read_bounded_response(r, max_bytes, deadline=wall_deadline, chunk_size=chunk_size)
+                if body is None:
+                    return (0 if allow_non_200_body else status), None
+                return status, body
+        finally:
+            _THREAD_PINNED_IPS.host_map = prev_pin_map
     return 0, None
 
 
@@ -340,14 +463,66 @@ def download_bounded(url, allowed_hosts, headers, max_bytes, timeout=12, max_red
 
 
 def safe_float(v):
-    """Coerce numeric scalar to a finite float, rejecting booleans and NaN/Inf."""
+    """Coerce numeric scalar to a finite float, rejecting booleans and NaN/Inf and normalizing -0.0."""
     if v is None or isinstance(v, bool):
         return None
     try:
         n = float(v)
-        return n if math.isfinite(n) else None
+        if not math.isfinite(n):
+            return None
+        return 0.0 if n == 0 else n
     except (TypeError, ValueError):
         return None
+
+
+def valid_usd_inr(v):
+    """Return finite USD/INR rate strictly within [40.0, 200.0], else None."""
+    n = safe_float(v)
+    return n if (n is not None and VALID_USD_INR_MIN <= n <= VALID_USD_INR_MAX) else None
+
+
+_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
+
+
+def clean_str(v, default=None, max_len=2000):
+    """Sanitize a scalar value to a bounded control-char-free string, rejecting dicts/lists/bools."""
+    if v is None or isinstance(v, (dict, list, bool)):
+        return default
+    s = _CTRL_RE.sub(" ", str(v)).strip()
+    return s[:max_len] if s else default
+
+
+def clean_sub(raw_sub):
+    """Sanitize a user subject key by stripping ASCII control characters and whitespace."""
+    if raw_sub is None or isinstance(raw_sub, (dict, list, bool)):
+        return ""
+    return _CTRL_RE.sub("", str(raw_sub)).strip()
+
+
+def sanitize_str_list(raw_val, max_items=20, max_len=300):
+    """Filter a list strictly to bounded, non-empty, control-char-free plain strings."""
+    if not isinstance(raw_val, list):
+        return []
+    out = []
+    for elem in raw_val:
+        if not isinstance(elem, str):
+            continue
+        cleaned = _CTRL_RE.sub(" ", elem).strip()
+        if not cleaned:
+            continue
+        out.append(cleaned[:max_len])
+        if len(out) >= max_items:
+            break
+    return out
+
+
+def sanitize_sym(raw_sym, max_len=24):
+    """Normalize a ticker symbol, stripping unsafe chars, leading punctuation, '..' runs, and trailing dots."""
+    s = re.sub(r"[^A-Z0-9.&_-]+", "", str(raw_sym or "").upper().strip())
+    s = re.sub(r"^[^A-Z0-9]+", "", s)
+    while ".." in s:
+        s = s.replace("..", ".")
+    return s.strip(".")[:max_len].rstrip(".")
 
 
 _NUM_CORE_RE = r"[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?"
@@ -370,7 +545,9 @@ def _parse_formatted_float(v):
         return None
     if isinstance(v, (int, float)):
         fv = float(v)
-        return fv if math.isfinite(fv) else None
+        if not math.isfinite(fv):
+            return None
+        return 0.0 if fv == 0 else fv
     s = str(v).strip()
     if not s or s in ("-", "--") or _PROSE_REJECT_RE.search(s):
         return None
@@ -383,7 +560,9 @@ def _parse_formatted_float(v):
             n = float(m_paren.group(1))
         except ValueError:
             return None
-        return -abs(n) if math.isfinite(n) else None
+        if not math.isfinite(n):
+            return None
+        return 0.0 if n == 0 else -abs(n)
     m_sc = _SIGNED_CURR_RE.match(s)
     if m_sc:
         try:
@@ -392,7 +571,8 @@ def _parse_formatted_float(v):
             return None
         if not math.isfinite(n):
             return None
-        return -n if m_sc.group(1) == "-" else n
+        res = -n if m_sc.group(1) == "-" else n
+        return 0.0 if res == 0 else res
     m_plain = _PLAIN_NUM_RE.match(s)
     if not m_plain:
         return None
@@ -400,7 +580,9 @@ def _parse_formatted_float(v):
         n = float(m_plain.group(1))
     except ValueError:
         return None
-    return n if math.isfinite(n) else None
+    if not math.isfinite(n):
+        return None
+    return 0.0 if n == 0 else n
 
 
 def parse_numeric(v):

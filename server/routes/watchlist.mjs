@@ -11,6 +11,8 @@ import {
   unlinkTempFiles,
 } from '../security.mjs';
 import { isPlainObject, parseOptionalMarket, sendJson } from '../utils/http.mjs';
+import { sendVersionedJson } from '../utils/responseCache.mjs';
+import { refreshKiteTickerSubscriptions } from '../utils/kiteTicker.mjs';
 
 export async function handleWatchlistRoutes(req, res, url, { session, sub }) {
   if (req.method === 'POST' && url.pathname === '/api/watchlist/fetch') {
@@ -87,7 +89,10 @@ export async function handleWatchlistRoutes(req, res, url, { session, sub }) {
   }
 
   if (req.method === 'GET' && url.pathname === '/api/watchlist') {
-    return sendJson(res, store.getWatchlist(sub));
+    return sendVersionedJson(req, res, {
+      cacheKey: `watchlist|${sub}`,
+      compute: () => store.getWatchlist(sub),
+    });
   }
 
   if (req.method === 'PUT' && url.pathname === '/api/watchlist') {
@@ -163,6 +168,7 @@ export async function handleWatchlistRoutes(req, res, url, { session, sub }) {
       [...nextMembers].some((k) => !prevMembers.has(k));
     if (membershipChanged) {
       patternsCache.delete(sub);
+      refreshKiteTickerSubscriptions();
     }
     return sendJson(res, saved);
   }

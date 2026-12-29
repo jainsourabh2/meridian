@@ -12,14 +12,14 @@ It runs entirely on your local machine (`http://127.0.0.1:5179`) with a React 19
 
 ### Portfolio & Official Broker Ingestion (Read-Only)
 - **Dual-Market Holdings:** Unified INR/USD valuation across Indian (NSE/BSE) and US (NASDAQ/NYSE) equities with strict market isolation for colliding tickers (e.g., NSE `HAL` vs NYSE `HAL`).
-- **Official Zerodha Kite Connect v3 + Binary WebSocket:** Official NSE/BSE live quotes, holdings sync, 5-minute intraday & 1-year daily OHLCV history, plus an opt-in binary WebSocket live-price ticker (`wss://ws.kite.trade`) multiplexed to the browser via SSE (`WS: Off` / `WS: Live`, respecting `Auto: Off`).
+- **Official Zerodha Kite Connect v3 + Binary WebSocket:** Official NSE/BSE live quotes, holdings sync, 5-minute intraday & 1-year daily OHLCV history, plus a binary WebSocket live-price ticker (`wss://ws.kite.trade`) multiplexed to the browser via SSE that **auto-enables when NSE pre-market begins at 09:00 IST** through 15:35 IST (respecting manual toggles and staying `WS: Off` off-hours).
 - **Multi-Broker Support:** 8 broker connectors across Kite Connect v3, hosted MCP servers (Zerodha, INDmoney, Groww, Upstox, Dhan), local MCP (Angel One, ICICI Direct), and generic CSV imports. Read-only posture — Meridian never places broker orders.
 - **Overview Command Center:** Portfolio KPIs, Global Cues pre-open strip, proportional treemap heatmap, smart cash-deployment allocator, and 4-group Quick Launch hub.
 
 ### Intraday 5-Minute Nifty 50 Desk
-- **Live 5-Minute OHLCV:** Tracks all 50 Nifty 50 constituents with a rolling 3-day IST history and **in-place 5-minute bar merging** during 2-minute refreshes and WebSocket ticks (zero interim partial candles).
-- **Interactive Charts:** Mouse-wheel, button, and 2-finger pinch zoom & pan, OHLCV + IST datetime crosshair tooltips, and responsive mobile/tablet/desktop layout.
-- **8 Tuned Intraday Strategies & Trade Book:** Institutional Alpha Consensus, Opening Gap-Fill Mean Reversion, 30m Opening Drive, SuperTrend + VWAP, EMA/MACD Impulse, VWAP + EMA Trend Flow, 15m ORB Breakout, and Bollinger + RSI Reversion — with **Target Met** highlight rows and automatic **08:30 IST** morning trade-book purge.
+- **Realtime Kite WebSocket 5m Aggregation & 15-Day History:** Streams official Zerodha Kite Connect binary WebSocket ticks (`wss://ws.kite.trade`) directly into exact NSE 5-minute OHLCV buckets (`09:15–15:25 IST`, zero interim partial candles, real incremental bar volume deltas) backed by **15 trading days** (`~1,125` bars/stock) of multi-week history powering `EMA(200)`, `Daily EMA(5)`, Central Pivot Range (`CPR`), `10-day Time-of-Day Slot RVOL`, and live Nifty 50 breadth.
+- **Interactive Charts & Live Strategy Re-Evaluation:** 1D/3D/5D/10D/15D viewport switching, `EMA 200` & `CPR` overlays, mouse-wheel/button/2-finger pinch zoom & pan, OHLCV + IST datetime hover tooltips, and live browser strategy re-evaluation on every WebSocket tick.
+- **10 Walk-Forward Optimized v5 Strategies & Trade Book (64D Kite Validated):** Institutional Alpha Consensus (6-pillar flagship), Trend & Squeeze Sniper (low-DD 5-pillar), Opening Gap-Fill Reversion, TTM Volatility Squeeze Breakout, SuperTrend(10,3.5) + 15m HTF, VWAP Fair-Value Reclaim + EMA200, Tight CPR Breakout, 15m ORB Failure Trap, Tight MACD + VWAP + RVOL, and Range-Regime BB + VWAP-SD — with **Target Met** highlight rows and automatic **08:30 IST** morning trade-book purge.
 
 ### 49 Indicators, Canonical Store & 7-Gate Data Integrity
 - **Customizable Indicator Registry:** 20 fundamental + 29 technical indicators with per-view keep/hide controls, 100-point scoring profiles (5 presets + 6-pillar sliders), and 198 curated India/US company business-profile hover cards.
@@ -149,7 +149,7 @@ Shared concurrently between Node (`node:sqlite`) and Python (`sqlite3`) in **SQL
 | :--- | :---: | :--- |
 | **Identity & Auth** | 3 | `users`, `user_brokers`, `user_state` |
 | **Portfolio & Watchlist** | 5 | `user_portfolios`, `holdings`, `broker_holdings`, `user_charts` (market-tagged), `watchlist_items` (dual PK `(sub, sym, market)`) |
-| **Canonical, Indices, Intraday & Meta** | 15 | `market_instruments`, `intraday_candles` (<= 3 IST days), `intraday_trade_book`, `index_benchmarks`, `index_stocks`, `index_charts`, `us_index_stocks`, `us_index_charts`, `global_market_snapshots`, `instruments` (18,325+), `ipos`, `corporate_actions`, `enrichment_cache`, `meta`, `api_metrics` |
+| **Canonical, Indices, Intraday & Meta** | 15 | `market_instruments`, `intraday_candles` (<= 15 IST days), `intraday_trade_book`, `index_benchmarks`, `index_stocks`, `index_charts`, `us_index_stocks`, `us_index_charts`, `global_market_snapshots`, `instruments` (18,325+), `ipos`, `corporate_actions`, `enrichment_cache`, `meta`, `api_metrics` |
 | **Analytics, Alerts & Risk** | 6 | `portfolio_snapshots`, `user_alerts`, `trailing_stops` (dual UNIQUE), `rebalance_targets`, `saved_views`, `tax_lots` |
 | **Research, Labs & Wealth Ledger** | 14 | `trade_journal`, `filing_notes`, `conviction_checklists`, `earnings_notes`, `other_assets` (AMFI/FD), `closed_trades`, `cashflows`, `financial_goals`, `sips`, `family_members`, `news_items`, `insider_deals`, `paper_portfolios`, `paper_trades` |
 | **Sharing, Channels & Automation** | 3 | `notification_channels` (`enc:v2:` encrypted), `shared_snapshots`, `user_schedules` |
@@ -246,7 +246,7 @@ When the server is running, `server/utils/scheduler.mjs` runs lightweight in-pro
 | `08:00` | Daily | USD/INR FX rate sync & atomic US portfolio revaluation |
 | `08:15` | Mon–Fri | Global Cues pre-open fetch (23 global + 3 Indian feeds) & morning alert dispatch |
 | `08:30` | Daily | Automatic Intraday Trade Book morning purge |
-| `09:15–15:35` | Mon–Fri (every 2m) | Nifty 50 5-minute OHLCV pull & in-place bar merge |
+| `09:00–15:35` | Mon–Fri (NSE trading days) | Auto-enable Kite WebSocket at NSE pre-market start (`09:00 IST`), real-time 5m bar aggregation (`09:15–15:25`), 15m REST reconcile (2m fallback when Kite is off), and 5m closing-bell flush |
 | `19:30` | Mon–Fri | India EOD indicator refresh, 7-Gate audit & India post-close summary |
 
 ---

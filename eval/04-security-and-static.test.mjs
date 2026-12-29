@@ -1055,10 +1055,11 @@ describe('Static security & UI contract invariants', () => {
     assert.ok(ipoPy.includes('u.scheme == "https"') && ipoPy.includes('not u.username'), 'save_ipos.py must validate applyUrl via urlparse');
     const niftyPy = fs.readFileSync(path.join(ROOT, 'sync_nifty_indices.py'), 'utf8');
     assert.ok(
-      (niftyPy.includes('sess.post(TT_URL,') || niftyPy.includes('.post(TT_URL,')) &&
-        niftyPy.includes('trust_env = False') &&
-        niftyPy.includes('stream=True'),
-      'sync_nifty_indices.py must use a trust_env=False session and bound TickerTape POST response size'
+      niftyPy.includes('isc.request_bounded(') &&
+        niftyPy.includes('TT_URL') &&
+        niftyPy.includes('max_bytes=MAX_CSV_BYTES') &&
+        niftyPy.includes('trust_env = False'),
+      'sync_nifty_indices.py must route TickerTape POST through IP-pinned isc.request_bounded with trust_env=False and bounded size'
     );
   });
 
@@ -2311,7 +2312,7 @@ describe('Static security & UI contract invariants', () => {
     assert.ok(kiteConnSrc.includes("parsed.status !== 'success'") && kiteConnSrc.includes('!Array.isArray(hResp.data)'), 'kiteConnect must reject non-success HTTP 200 envelopes and non-array holdings');
     assert.ok(!read('server/routes/brokers.mjs').includes('parsed.ok === false'), 'brokers.mjs must check parsed.ok !== true across all Python JSON tails');
     assert.ok(read('src/components/AuthGateView.jsx').includes('await handleSignedIn(data.user, true)'), 'AdminLoginPage must route through handleSignedIn(data.user, true)');
-    assert.ok(read('src/components/LandingPage.jsx').includes('Alpha Consensus') && read('src/components/LandingPage.jsx').includes('Opening Gap-Fill') && read('src/components/LandingPage.jsx').includes('30m Opening Drive'), 'LandingPage must list the actual 8 intraday strategy names');
+    assert.ok(read('src/components/LandingPage.jsx').includes('Alpha Consensus') && read('src/components/LandingPage.jsx').includes('Opening Gap-Fill') && read('src/components/LandingPage.jsx').includes('CPR Breakout'), 'LandingPage must list the actual 8 intraday strategy names');
     assert.ok(read('src/components/AccountMenu.jsx').includes('aria-label="Account menu"'), 'AccountMenu avatar button must have aria-label');
     assert.ok(read('src/components/PortfolioTreemap.jsx').includes("role={onSelectStock ? 'button' : undefined}"), 'PortfolioTreemap tiles must be keyboard accessible');
     assert.ok(read('src/components/CompareShareModal.jsx').includes('backdropMouseDownRef'), 'CompareShareModal must use mousedown+click backdrop close');
@@ -2546,7 +2547,7 @@ describe('Static security & UI contract invariants', () => {
     assert.ok(!read('src/components/MarketHolidaysTab.jsx').includes('opacity: 0.55') && !read('src/components/ActionQueueTab.jsx').includes('opacity: 0.6'), 'MarketHolidaysTab and ActionQueueTab must not dim readable rows below WCAG AA');
     assert.ok(read('src/styles/guidebook.css').includes('.guidebook-step-content:focus-visible') && read('src/styles/guidebook.css').includes('.guidebook-search-box:focus-within') && read('src/styles/features-intraday.css').includes('.intraday-search-box:focus-within'), 'Keyboard focus indicators must be present on walkthrough steps and search boxes');
     assert.ok(read('src/components/LandingLowerSections.jsx').includes('role="img" aria-label="Yes"'), 'LandingLowerSections CellMark spans must expose role="img"');
-    assert.ok(read('src/components/LandingPage.jsx').includes('₹40.18L · 94.8%') && read('src/data/landingData.js').includes("sym: 'NVDA', indexTag: 'NDX', ltpUsd: '$137.96', ltpInr: '₹12,734'"), 'LandingPage bento allocation and PREVIEW_US_INDEX_ROWS must match 94.8%/5.2% and ₹92.30/USD');
+    assert.ok(read('src/components/LandingPage.jsx').includes('₹40.18L · 94.8%') && read('src/data/landingData.js').includes("sym: 'NVDA', indexTag: 'NDX', ltpUsd: '$137.96', ltpInr: '₹12,734.00'"), 'LandingPage bento allocation and PREVIEW_US_INDEX_ROWS must match 94.8%/5.2% and ₹92.30/USD');
     assert.ok(read('src/components/learn/BeginnerVisuals.jsx').includes('₹1.19 Cr') && read('src/components/learn/BeginnerVisuals.jsx').includes('₹2.07 Cr (+74%)'), 'BeginnerVisuals 12% XIRR SIP power must show exact 12% XIRR figures');
     assert.ok(read('src/data/learn/advancedLessons.js').includes('Sec 55(2)(aa)(iiia)'), 'advancedLessons must state Indian ITR bonus-share ₹0 cost basis accurately');
 
@@ -2732,5 +2733,26 @@ describe('Static security & UI contract invariants', () => {
     assert.ok(read('src/components/SectorRotationPanel.jsx').includes("onClick={() => setHovered((prev) => (prev === s.sector ? null : s.sector))}"), 'SectorRotationPanel must support touch tap-to-pin on RRG nodes and rows');
     assert.ok(read('src/hooks/useChartZoom.js').includes('e.touches.length === 2') && read('src/hooks/useChartZoom.js').includes('onTouchMovePinch'), 'useChartZoom must support 2-finger touch pinch-to-zoom');
     assert.ok(read('src/components/OverviewQuickLaunch.jsx').includes("whiteSpace: 'normal'"), 'OverviewQuickLaunch buttons must wrap cleanly on 360px mobile screens');
+
+    // 33. Pass 28 security & refactor invariants (#68, #70): per-user intraday capital storage + logout purge,
+    //     port-443 enforcement in IpoCard, pinned HTTPS agent:false + unref timers, and IPO video scanner prompt framing & cooldowns
+    const tbSrc = read('src/components/IntradayTradeBook.jsx');
+    assert.ok(tbSrc.includes('meridian_intraday_tb_capital') && tbSrc.includes('userSub'), 'IntradayTradeBook must scope trade capital storage per userSub');
+    assert.ok(read('src/hooks/useAuthLifecycle.js').includes('meridian_intraday_tb_capital'), 'clearUserBrowserStorage must clear meridian_intraday_tb_capital keys on logout/switch');
+    assert.ok(read('src/components/IpoCard.jsx').includes("u.port !== '443'"), 'IpoCard resolveSafeApplyTarget must enforce HTTPS port 443');
+    const httpSrc = read('server/utils/http.mjs');
+    assert.ok(httpSrc.includes('agent = false') && httpSrc.includes('agent: false') && httpSrc.includes('deadlineTimer.unref()'), 'server/utils/http.mjs must disable pooled keep-alive agent on pinned HTTPS requests and unref deadline timers');
+    const scanSrc = read('server/utils/ipoVideoScanner.mjs');
+    assert.ok(scanSrc.includes('untrusted_video_metadata_') && scanSrc.includes('MAX_DEEP_ITEMS') && scanSrc.includes('MIN_SCAN_GAP_MS') && scanSrc.includes('rssOk') && scanSrc.includes('browseOk'), 'ipoVideoScanner must enforce nonce prompt delimiters, MAX_DEEP_ITEMS, MIN_SCAN_GAP_MS, and dual-source outage checks');
+
+    // 34. US EOD drift & Nasdaq outage resilience invariants: full index timeout headroom + atomic index->holdings market gate
+    assert.ok(read('server/utils/indexRefresher.mjs').includes('360_000'), 'indexRefresher must provide >=360s timeout headroom for full 500+ stock index rebuilds');
+    const indSyncDrift = read('server/utils/indicatorSync.mjs');
+    assert.ok(indSyncDrift.includes('let inIdxOk = true;') && indSyncDrift.includes('let usIdxOk = true;') && indSyncDrift.includes('if (portfolioMkt)'), 'indicatorSync must skip advancing portfolio holdings for any market whose full index rebuild failed');
+
+    // 35. Intraday morning 08:30 IST scanner reset invariants: eval cache keyed by cutoffDay, scanner never falls back to dateless prior-day signal
+    assert.ok(read('server/utils/intradayFetcher.mjs').includes('${baseSig}|${nowDay}|${cutoffDay}|${settlePhase}'), 'intradayFetcher cache key must include 08:30 IST cutoffDay');
+    const scanPaneSrc = read('src/components/IntradayScannerPane.jsx');
+    assert.ok(scanPaneSrc.includes('const todaySig = st?.latestTodaySignal || null;') && !scanPaneSrc.includes('st?.latestTodaySignal || st?.latestSignal'), 'IntradayScannerPane must not fall back to dateless prior-day latestSignal on scanner rows');
   });
 });

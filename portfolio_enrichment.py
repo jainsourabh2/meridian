@@ -17,6 +17,12 @@ def _num_or(val, default=0.0):
     return default if n is None else n
 
 
+def _r(val, digits):
+    """Round finite float to digits and normalize -0.0 to 0.0."""
+    out = round(val, digits)
+    return 0.0 if out == 0 else out
+
+
 def default_fund(name, tier="B"):
     return {
         "name": name,
@@ -104,10 +110,10 @@ def compute_tech_from_candles(candles, ltp, tier, trusted_live=False):
     ref_c6m = round(closes[-127], 4) if (n > 126 and closes[-127] > 0) else None
     c1y_base = closes[-253] if n > 252 else (closes[0] if n >= 200 else None)
     ref_c1y = round(c1y_base, 4) if (c1y_base is not None and c1y_base > 0) else None
-    r1m = round((ltp - ref_c1m) / ref_c1m * 100.0, 1) if (ref_c1m and ltp > 0) else metrics.pct_ret(closes, 21)
-    r3m = round((ltp - ref_c3m) / ref_c3m * 100.0, 1) if (ref_c3m and ltp > 0) else metrics.pct_ret(closes, 63)
-    r6m = round((ltp - ref_c6m) / ref_c6m * 100.0, 1) if (ref_c6m and ltp > 0) else metrics.pct_ret(closes, 126)
-    r1y = round((ltp - ref_c1y) / ref_c1y * 100.0, 1) if (ref_c1y and ltp > 0) else (round((closes[-1] - c1y_base) / c1y_base * 100, 1) if (c1y_base is not None and c1y_base > 0) else None)
+    r1m = _r((ltp - ref_c1m) / ref_c1m * 100.0, 1) if (ref_c1m and ltp > 0) else metrics.pct_ret(closes, 21)
+    r3m = _r((ltp - ref_c3m) / ref_c3m * 100.0, 1) if (ref_c3m and ltp > 0) else metrics.pct_ret(closes, 63)
+    r6m = _r((ltp - ref_c6m) / ref_c6m * 100.0, 1) if (ref_c6m and ltp > 0) else metrics.pct_ret(closes, 126)
+    r1y = _r((ltp - ref_c1y) / ref_c1y * 100.0, 1) if (ref_c1y and ltp > 0) else (_r((closes[-1] - c1y_base) / c1y_base * 100, 1) if (c1y_base is not None and c1y_base > 0) else None)
 
     min_px = min(0.05, ltp * 0.1) if ltp > 0 else 0.05
     s1_note = ""
@@ -177,7 +183,7 @@ def compute_tech_from_candles(candles, ltp, tier, trusted_live=False):
     tech = {
         "bars": n, "firstDate": str(candles[0].get("date") or "").strip()[:10], "lastDate": str(candles[-1].get("date") or "").strip()[:10],
         "hi52": round(hi_all, 2), "lo52": round(lo_all, 2),
-        "fromHi": round(from_hi, 1), "fromLo": round(from_lo, 1),
+        "fromHi": _r(from_hi, 1), "fromLo": _r(from_lo, 1),
         "ret1M": r1m, "ret3M": r3m, "ret6M": r6m, "ret1Y": r1y,
         "refC1M": ref_c1m, "refC3M": ref_c3m, "refC6M": ref_c6m, "refC1Y": ref_c1y,
         "s20": round(s20, 2) if s20 is not None else None,
@@ -187,7 +193,7 @@ def compute_tech_from_candles(candles, ltp, tier, trusted_live=False):
         "atr": round(atr, 2), "atrPct": round(atr / ltp * 100, 1) if ltp else 0.0,
         "vrat": round(vrat, 2), "macdDir": macd_dir,
         "s1": round(s1, prec), "s2": round(s2, prec), "r1": round(r1, prec), "r2": round(r2, prec),
-        "sl": round(sl, prec), "slPct": round(sl_pct, 1),
+        "sl": round(sl, prec), "slPct": _r(sl_pct, 1),
         "addRisk": False, "trend": trend, "note": s1_note,
         "t_score": t_score, "techSub": tech_sub, **extra,
     }
@@ -382,15 +388,15 @@ def _sync_directional_indicators(t, px, prec, allow_52w_stretch):
     ll14 = safe_float(t.get("ll14"))
     if hh14 is not None and ll14 is not None and hh14 > 0 and ll14 > 0:
         cur_hh, cur_ll = max(hh14, px), min(ll14, px)
-        t["willR"] = round(-100.0 * (cur_hh - px) / (cur_hh - cur_ll), 1) if (cur_hh - cur_ll) > 1e-9 else -50.0
+        t["willR"] = (round(-100.0 * (cur_hh - px) / (cur_hh - cur_ll), 1) + 0.0) if (cur_hh - cur_ll) > 1e-9 else -50.0
 
     ref14 = safe_float(t.get("refC14"))
     if ref14 is not None and ref14 > 0:
-        t["roc14"] = round((px - ref14) / ref14 * 100.0, 2)
+        t["roc14"] = _r((px - ref14) / ref14 * 100.0, 2)
     for rk, tk in (("refC1M", "ret1M"), ("refC3M", "ret3M"), ("refC6M", "ret6M"), ("refC1Y", "ret1Y")):
         rv = safe_float(t.get(rk))
         if rv is not None and rv > 0:
-            t[tk] = round((px - rv) / rv * 100.0, 1)
+            t[tk] = _r((px - rv) / rv * 100.0, 1)
 
     e9 = safe_float(t.get("ema9"))
     e21 = safe_float(t.get("ema21"))
@@ -476,12 +482,12 @@ def sync_tech_with_live_ltp(tech, ltp, old_close=None, new_prev_close=None, allo
         if allow_52w_stretch and px > hi52:
             hi52 = round(px, prec)
             t["hi52"] = hi52
-        t["fromHi"] = round((px - hi52) / hi52 * 100.0, 1)
+        t["fromHi"] = _r((px - hi52) / hi52 * 100.0, 1)
     if lo52 is not None and lo52 > 0:
         if allow_52w_stretch and px < lo52:
             lo52 = round(px, prec)
             t["lo52"] = lo52
-        t["fromLo"] = round((px - lo52) / lo52 * 100.0, 1)
+        t["fromLo"] = _r((px - lo52) / lo52 * 100.0, 1)
 
     atr = safe_float(t.get("atr"))
     if atr is not None and atr >= 0:

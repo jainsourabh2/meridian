@@ -15,6 +15,14 @@ import {
 const knownUserProfiles = new Map();
 const MAX_KNOWN_USER_CACHE = 512;
 
+export function clearUserProfileCache(sub = '') {
+  if (!sub) {
+    knownUserProfiles.clear();
+    return;
+  }
+  knownUserProfiles.delete(sub);
+}
+
 function cloneProfile(p) {
   if (!p) return null;
   const brokers = {};

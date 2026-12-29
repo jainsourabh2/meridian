@@ -18,7 +18,7 @@ let scannerCache = { ts: 0, key: '', data: null };
 
 function getCachedIndexChartsAndBench() {
   const status = store.getIndexStatus();
-  const key = `${status.updatedAt || ''}:${status.pricesUpdatedAt || ''}:${status.total || 0}`;
+  const key = `${store.getDbVersionToken()}:${status.updatedAt || ''}:${status.pricesUpdatedAt || ''}:${status.total || 0}`;
   if (chartMapCache.map && chartMapCache.key === key && Date.now() - chartMapCache.ts < 300_000) {
     return chartMapCache;
   }
@@ -94,7 +94,7 @@ export function scanNiftyPatternsAndBreakouts({
   bias = 'ALL',
 } = {}) {
   const status = store.getIndexStatus();
-  const cacheKey = `${status.updatedAt || ''}:${status.pricesUpdatedAt || ''}:${status.total || 0}`;
+  const cacheKey = `${store.getDbVersionToken()}:${status.updatedAt || ''}:${status.pricesUpdatedAt || ''}:${status.total || 0}`;
   if (!scannerCache.data || scannerCache.key !== cacheKey || Date.now() - scannerCache.ts > 300_000) {
     const allStocks = store.getIndexStocks('NIFTY500');
     const { map: chartMap } = getCachedIndexChartsAndBench();

@@ -3,6 +3,7 @@ import { optNum } from '../../src/utils/safePrimitives.js';
 import { isUsHolding, resolveFxRate } from '../config.mjs';
 import { checkRateLimit, readBody, sanitizeSym } from '../security.mjs';
 import { isPlainObject, sendJson, sendRawJson, trySendNotModified } from '../utils/http.mjs';
+import { sendVersionedJson } from '../utils/responseCache.mjs';
 import {
   buildUniverseSummary,
   niftyRefresher,
@@ -38,14 +39,37 @@ let breadthCache = { key: '', at: 0, payload: null };
 const compactJsonCache = new Map();
 const MAX_COMPACT_CACHE = 16;
 
+function canonicalStamp() {
+  try {
+    return store.getCanonicalStats()?.updatedAt || '';
+  } catch {
+    return '';
+  }
+}
+
+function benchmarkStamp(market) {
+  try {
+    const rows = store.getIndexBenchmarks(market) || [];
+    let latest = '';
+    for (const r of rows) {
+      const ts = String(r?.updatedAt || r?.asOf || '');
+      if (ts > latest) latest = ts;
+    }
+    return latest;
+  } catch {
+    return '';
+  }
+}
+
 function getCachedCompactJson(key, buildObj) {
-  const hit = compactJsonCache.get(key);
+  const versionedKey = `${store.getDbVersionToken()}|${key}`;
+  const hit = compactJsonCache.get(versionedKey);
   if (hit) return hit;
   const serialized = JSON.stringify(buildObj());
   if (compactJsonCache.size >= MAX_COMPACT_CACHE) {
     compactJsonCache.delete(compactJsonCache.keys().next().value);
   }
-  compactJsonCache.set(key, serialized);
+  compactJsonCache.set(versionedKey, serialized);
   return serialized;
 }
 
@@ -69,7 +93,8 @@ export async function handleIndicesRoutes(req, res, url, { session, sub }) {
     const compact = fieldsParam === 'compact';
     const overviewOnly = fieldsParam === 'overview';
     const status = store.getIndexStatus();
-    const statusSig = `${index}|${status.total}|${status.updatedAt || ''}|${status.pricesUpdatedAt || ''}`;
+    const cStamp = canonicalStamp();
+    const statusSig = `${index}|${status.total}|${status.updatedAt || ''}|${status.pricesUpdatedAt || ''}|${cStamp}`;
 
     if (compact) {
       if (trySendNotModified(req, res, `in-compact|${statusSig}`)) return true;
@@ -116,24 +141,28 @@ export async function handleIndicesRoutes(req, res, url, { session, sub }) {
       wSigParts.push(bare);
     }
     const refreshing = niftyRefresher.isRefreshing();
-    const etagSeed = `in|${sub}|${fieldsParam}|${statusSig}|${refreshing ? 1 : 0}|h:${hSigParts.join(',')}|w:${wSigParts.join(',')}`;
-    if (trySendNotModified(req, res, etagSeed)) return true;
-
-    const rawItems = store.getIndexStocks(index);
-    const benchmarks = store.getIndexBenchmarks('IN');
-    const { items, sectors, summary } = buildUniverseSummary(rawItems, holdingBySym, wlSet, {
-      cacheKey: `in|${statusSig}`,
-      overviewOnly,
-    });
-    return sendJson(res, {
-      ok: true,
-      index,
-      benchmarks,
-      status,
-      refreshing,
-      sectors,
-      summary,
-      items,
+    const etagSeed = `in|${sub}|${fieldsParam}|${statusSig}|${benchmarkStamp('IN')}|${refreshing ? 1 : 0}|h:${hSigParts.join(',')}|w:${wSigParts.join(',')}`;
+    return sendVersionedJson(req, res, {
+      cacheKey: etagSeed,
+      etagSeed,
+      compute: () => {
+        const rawItems = store.getIndexStocks(index);
+        const benchmarks = store.getIndexBenchmarks('IN');
+        const { items, sectors, summary } = buildUniverseSummary(rawItems, holdingBySym, wlSet, {
+          cacheKey: `in|${statusSig}`,
+          overviewOnly,
+        });
+        return {
+          ok: true,
+          index,
+          benchmarks,
+          status,
+          refreshing,
+          sectors,
+          summary,
+          items,
+        };
+      },
     });
   }
 
@@ -164,7 +193,8 @@ export async function handleIndicesRoutes(req, res, url, { session, sub }) {
     const portMeta = store.getPortfolioMeta(sub);
     const fxRate = resolveFxRate(portMeta);
     const status = store.getUsIndexStatus();
-    const statusSig = `${index}|${fxRate.toFixed(2)}|${status.total}|${status.updatedAt || ''}|${status.pricesUpdatedAt || ''}`;
+    const cStamp = canonicalStamp();
+    const statusSig = `${index}|${fxRate.toFixed(2)}|${status.total}|${status.updatedAt || ''}|${status.pricesUpdatedAt || ''}|${cStamp}`;
 
     if (compact) {
       if (trySendNotModified(req, res, `us-compact|${statusSig}`)) return true;
@@ -212,25 +242,29 @@ export async function handleIndicesRoutes(req, res, url, { session, sub }) {
       wSigParts.push(bare);
     }
     const refreshing = usRefresher.isRefreshing();
-    const etagSeed = `us|${sub}|${fieldsParam}|${statusSig}|${refreshing ? 1 : 0}|h:${hSigParts.join(',')}|w:${wSigParts.join(',')}`;
-    if (trySendNotModified(req, res, etagSeed)) return true;
-
-    const rawItems = store.getUsIndexStocks(index, fxRate);
-    const benchmarks = store.getIndexBenchmarks('US');
-    const { items, sectors, summary } = buildUniverseSummary(rawItems, holdingBySym, wlSet, {
-      cacheKey: `us|${statusSig}`,
-      overviewOnly,
-    });
-    return sendJson(res, {
-      ok: true,
-      index,
-      fxRate,
-      benchmarks,
-      status,
-      refreshing,
-      sectors,
-      summary,
-      items,
+    const etagSeed = `us|${sub}|${fieldsParam}|${statusSig}|${benchmarkStamp('US')}|${refreshing ? 1 : 0}|h:${hSigParts.join(',')}|w:${wSigParts.join(',')}`;
+    return sendVersionedJson(req, res, {
+      cacheKey: etagSeed,
+      etagSeed,
+      compute: () => {
+        const rawItems = store.getUsIndexStocks(index, fxRate);
+        const benchmarks = store.getIndexBenchmarks('US');
+        const { items, sectors, summary } = buildUniverseSummary(rawItems, holdingBySym, wlSet, {
+          cacheKey: `us|${statusSig}`,
+          overviewOnly,
+        });
+        return {
+          ok: true,
+          index,
+          fxRate,
+          benchmarks,
+          status,
+          refreshing,
+          sectors,
+          summary,
+          items,
+        };
+      },
     });
   }
 
@@ -249,7 +283,10 @@ export async function handleIndicesRoutes(req, res, url, { session, sub }) {
   // --- Portfolio vs Nifty Benchmark X-Ray ---
   if (req.method === 'GET' && p === '/api/indices/xray') {
     if (!checkRateLimit(`xray:${sub}`, 30)) return sendJson(res, { ok: false, error: 'Rate limit exceeded' }, 429);
-    return sendJson(res, { ok: true, ...computePortfolioXray(sub) });
+    return sendVersionedJson(req, res, {
+      cacheKey: `xray|${sub}`,
+      compute: () => ({ ok: true, ...computePortfolioXray(sub) }),
+    });
   }
 
   // --- Nifty 500 Pattern & Breakout Scanner ---
@@ -272,24 +309,33 @@ export async function handleIndicesRoutes(req, res, url, { session, sub }) {
     const pattern = url.searchParams.get('pattern') || 'ALL';
     const bias = url.searchParams.get('bias') || 'ALL';
     const st = store.getIndexStatus();
-    const scanEtag = `scan|${st.total}|${st.updatedAt || ''}|${st.pricesUpdatedAt || ''}|${index}|${minScore || ''}|${minRoe || ''}|${maxPe || ''}|${setup}|${pattern}|${bias}`;
-    if (trySendNotModified(req, res, scanEtag)) return true;
-    return sendJson(res, {
-      ok: true,
-      ...scanNiftyPatternsAndBreakouts({ index, minScore, minRoe, maxPe, setup, pattern, bias }),
+    const scanEtag = `scan|${st.total}|${st.updatedAt || ''}|${st.pricesUpdatedAt || ''}|${canonicalStamp()}|${index}|${minScore || ''}|${minRoe || ''}|${maxPe || ''}|${setup}|${pattern}|${bias}`;
+    return sendVersionedJson(req, res, {
+      cacheKey: scanEtag,
+      etagSeed: scanEtag,
+      compute: () => ({
+        ok: true,
+        ...scanNiftyPatternsAndBreakouts({ index, minScore, minRoe, maxPe, setup, pattern, bias }),
+      }),
     });
   }
 
   // --- Same-Sector Nifty 500 Upgrade Ideas ---
   if (req.method === 'GET' && p === '/api/indices/upgrades') {
     if (!checkRateLimit(`upg:${sub}`, 30)) return sendJson(res, { ok: false, error: 'Rate limit exceeded' }, 429);
-    return sendJson(res, { ok: true, ...computeUpgradeIdeas(sub) });
+    return sendVersionedJson(req, res, {
+      cacheKey: `upgrades|${sub}`,
+      compute: () => ({ ok: true, ...computeUpgradeIdeas(sub) }),
+    });
   }
 
   // --- Sector Rotation Graph (RRG) ---
   if (req.method === 'GET' && p === '/api/indices/rotation') {
     if (!checkRateLimit(`rrg:${sub}`, 30)) return sendJson(res, { ok: false, error: 'Rate limit exceeded' }, 429);
-    return sendJson(res, { ok: true, ...computeSectorRotation(sub) });
+    return sendVersionedJson(req, res, {
+      cacheKey: `rotation|${sub}`,
+      compute: () => ({ ok: true, ...computeSectorRotation(sub) }),
+    });
   }
 
   // --- Multi-Factor Screener & 1Y Backtester ---
@@ -334,16 +380,20 @@ export async function handleIndicesRoutes(req, res, url, { session, sub }) {
     const inStatus = store.getIndexStatus();
     const usStatus = store.getUsIndexStatus();
     const fxRate = resolveFxRate(store.getPortfolioMeta(sub));
-    const cacheKey = [
+    const etagKey = [
       inStatus?.pricesUpdatedAt || '',
       inStatus?.updatedAt || '',
       inStatus?.total || 0,
       usStatus?.pricesUpdatedAt || '',
       usStatus?.updatedAt || '',
       usStatus?.total || 0,
+      canonicalStamp(),
+      benchmarkStamp('IN'),
+      benchmarkStamp('US'),
       fxRate.toFixed(1),
     ].join('|');
-    if (trySendNotModified(req, res, `breadth|${cacheKey}`)) return true;
+    if (trySendNotModified(req, res, `breadth|${etagKey}`)) return true;
+    const cacheKey = `${store.getDbVersionToken()}|${etagKey}`;
     if (breadthCache.payload && breadthCache.key === cacheKey && Date.now() - breadthCache.at < 5 * 60_000) {
       return sendJson(res, { ok: true, cached: true, ...breadthCache.payload });
     }

@@ -17,6 +17,8 @@ import { cmpNullableMetric } from '../utils/scoringProfiles';
 import { optNum, safePositiveFx } from '../utils/safePrimitives';
 import { useProgressiveSlice } from '../hooks/useProgressiveSlice';
 
+const TECH_PAGE_SIZE = 35;
+
 export default function TechnicalsTab({
   holdings,
   marketFilter = 'ALL',
@@ -45,6 +47,11 @@ export default function TechnicalsTab({
   const [onlyOversold, setOnlyOversold] = useState(false);
   const [onlyGolden, setOnlyGolden] = useState(false);
   const [hideStubs, setHideStubs] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(TECH_PAGE_SIZE);
+
+  useEffect(() => {
+    setVisibleCount(TECH_PAGE_SIZE);
+  }, [trendFilter, stFilter, obvFilter, patternFilter, biasFilter, query, sortBy, onlySqueeze, onlyTtmSqueeze, onlyIchiBull, onlyOversold, onlyGolden, hideStubs]);
 
   const visibleIndicators = useMemo(
     () => getVisibleIndicators('technical', hiddenIndicators),
@@ -145,7 +152,8 @@ export default function TechnicalsTab({
       });
   }, [holdings, patternsMap, trendFilter, stFilter, obvFilter, patternFilter, biasFilter, query, sortBy, onlySqueeze, onlyTtmSqueeze, onlyIchiBull, onlyOversold, onlyGolden, hideStubs, ipoSet]);
 
-  const visibleFiltered = useProgressiveSlice(filtered, 24, 36);
+  const displayed = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount]);
+  const visibleFiltered = useProgressiveSlice(displayed, 16, 24);
 
   const stats = useMemo(() => {
     let bull = 0, acc = 0, sq = 0;
@@ -399,6 +407,19 @@ export default function TechnicalsTab({
               })}
             </tbody>
           </table>
+          {filtered.length > visibleCount && (
+            <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 10, padding: '12px 16px', borderTop: '1px solid var(--border)' }}>
+              <span className="muted num" style={{ fontSize: 'var(--text-xs)' }}>
+                Showing {visibleCount} of {filtered.length} holdings
+              </span>
+              <button type="button" className="btn btn-sm" onClick={() => setVisibleCount((c) => c + TECH_PAGE_SIZE)}>
+                Show {Math.min(TECH_PAGE_SIZE, filtered.length - visibleCount)} more
+              </button>
+              <button type="button" className="btn btn-sm btn-ghost" onClick={() => setVisibleCount(filtered.length)}>
+                Show all {filtered.length}
+              </button>
+            </div>
+          )}
         </div>
       ) : viewMode === 'patterns' ? (
         <TechnicalPatternsView

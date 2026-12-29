@@ -3,7 +3,7 @@ import { Globe, Loader2, RefreshCw, Search } from 'lucide-react';
 import IndicatorCustomizer from './IndicatorCustomizer';
 import UsIndicesTable from './UsIndicesTable';
 import ScoringProfileBar from './ScoringProfileBar';
-import { applyScoringProfileToStocks, cmpNullableMetric } from '../utils/scoringProfiles';
+import { applyScoringProfileToStocks, cmpNullableMetric, resolveScoringProfile } from '../utils/scoringProfiles';
 import { getVisibleIndicators } from '../utils/indicatorCatalog';
 import { apiGet, apiPost } from '../utils/api';
 import { fmtDateTime, fmtPct, parseMetricNum as parseMetric, SIGNAL_FILTER_OPTIONS as SIGNALS } from '../utils/format';
@@ -34,6 +34,7 @@ export default function UsIndicesPanel({
   const [activeIndex, setActiveIndex] = useState('NASDAQ100');
   const [viewMode, setViewMode] = useState('overview'); // 'overview' | 'fundamentals' | 'technicals'
   const [data, setData] = useState(null);
+  const [dataMeta, setDataMeta] = useState({ index: '', full: false, epoch: -1 });
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [refreshing, setRefreshing] = useState(false);
@@ -49,14 +50,31 @@ export default function UsIndicesPanel({
   const reqIdRef = useRef(0);
   const mountedRef = useMountedRef();
 
-  const loadIndex = useCallback(async (idx, fresh = false) => {
+  const needsFullFields = useMemo(
+    () => viewMode !== 'overview' || !resolveScoringProfile(scoringProfile).isDefault,
+    [viewMode, scoringProfile]
+  );
+  const needsFullRef = useRef(needsFullFields);
+  needsFullRef.current = needsFullFields;
+  const dataMetaRef = useRef(dataMeta);
+  dataMetaRef.current = dataMeta;
+
+  const loadIndex = useCallback(async (idx, fresh = false, forceFull = false) => {
+    const wantFull = forceFull || needsFullRef.current;
     const id = ++reqIdRef.current;
     setLoading(true);
     setLoadError('');
     try {
-      const r = await apiGet(`/api/indices/us?index=${encodeURIComponent(idx)}`, fresh ? { fresh: true } : undefined);
+      const qs = wantFull
+        ? `/api/indices/us?index=${encodeURIComponent(idx)}`
+        : `/api/indices/us?index=${encodeURIComponent(idx)}&fields=overview`;
+      const r = await apiGet(qs, fresh ? { fresh: true } : undefined);
       if (reqIdRef.current !== id) return;
-      if (r?.ok) setData(r);
+      if (r?.ok) {
+        setData(r);
+        setDataMeta({ index: idx, full: wantFull, epoch: pricesEpoch });
+        setAddedSyms((prev) => (prev.size ? new Set() : prev));
+      }
       else if (!r?.aborted) {
         const msg = r?.error || 'Could not load US index data';
         setLoadError(msg);
@@ -65,7 +83,7 @@ export default function UsIndicesPanel({
     } finally {
       if (reqIdRef.current === id) setLoading(false);
     }
-  }, [onToast]);
+  }, [onToast, pricesEpoch]);
 
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
@@ -76,9 +94,13 @@ export default function UsIndicesPanel({
   activeIndexRef.current = activeIndex;
 
   useEffect(() => {
-    loadIndex(activeIndex);
+    const cur = dataMetaRef.current;
+    if (cur.index === activeIndex && cur.epoch === pricesEpoch && (cur.full || !needsFullFields)) {
+      return undefined;
+    }
+    loadIndex(activeIndex, false, needsFullFields);
     return () => { reqIdRef.current += 1; };
-  }, [activeIndex, pricesEpoch, loadIndex]);
+  }, [activeIndex, pricesEpoch, needsFullFields, loadIndex]);
 
   const handleRefreshPrices = async () => {
     if (refreshing) return;
@@ -274,7 +296,7 @@ export default function UsIndicesPanel({
               <span className="num" style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
                 <span style={{ fontSize: '1.15rem', fontWeight: 700 }}>
                   {b?.lastValue != null && b.lastValue !== '' && typeof b.lastValue !== 'boolean' && Number.isFinite(Number(b.lastValue)) && Number(b.lastValue) > 0
-                    ? Number(b.lastValue).toLocaleString('en-US', { maximumFractionDigits: 2 })
+                    ? Number(b.lastValue).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
                     : '-'}
                 </span>
                 {b && (

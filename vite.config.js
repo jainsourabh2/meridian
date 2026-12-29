@@ -76,14 +76,19 @@ function kiteDeskApiPlugin() {
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.setHeader('Cache-Control', 'no-store');
 
+        const origin = String(req.headers.origin || '').trim().toLowerCase();
+        const fetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+        const allowed = new Set(['http://localhost:5179', 'http://127.0.0.1:5179']);
+        if ((origin && !allowed.has(origin)) || (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none')) {
+          res.statusCode = 403;
+          res.end(JSON.stringify({ error: 'Cross-origin request rejected' }));
+          return;
+        }
         if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
-          const origin = String(req.headers.origin || '').trim().toLowerCase();
-          const fetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
           const ct = String(req.headers['content-type'] || '').trim().toLowerCase();
-          const allowed = new Set(['http://localhost:5179', 'http://127.0.0.1:5179']);
-          if ((origin && !allowed.has(origin)) || (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none')) {
+          if (!origin && fetchSite !== 'same-origin') {
             res.statusCode = 403;
-            res.end(JSON.stringify({ error: 'Cross-origin request rejected' }));
+            res.end(JSON.stringify({ error: 'Missing same-origin header' }));
             return;
           }
           if (!ct.startsWith('application/json')) {
@@ -117,8 +122,8 @@ function kiteDeskApiPlugin() {
             const body = await readBody(req, 512 * 1024);
             const nextState = {
               updatedAt: new Date().toISOString(),
-              customSLs: body.customSLs && typeof body.customSLs === 'object' ? body.customSLs : {},
-              notes: body.notes && typeof body.notes === 'object' ? body.notes : {},
+              customSLs: body.customSLs && typeof body.customSLs === 'object' && !Array.isArray(body.customSLs) ? body.customSLs : {},
+              notes: body.notes && typeof body.notes === 'object' && !Array.isArray(body.notes) ? body.notes : {},
               ipoStubs: Array.isArray(body.ipoStubs) ? body.ipoStubs : [],
               queue: Array.isArray(body.queue) ? body.queue : [],
             };
@@ -152,8 +157,10 @@ function kiteDeskApiPlugin() {
   };
 }
 
+const ENABLE_DEV_MOCK_API = process.env.MERIDIAN_DEV_MOCK === '1';
+
 export default defineConfig({
-  plugins: [react(), kiteDeskApiPlugin()],
+  plugins: ENABLE_DEV_MOCK_API ? [react(), kiteDeskApiPlugin()] : [react()],
   build: {
     rollupOptions: {
       output: {
@@ -170,5 +177,19 @@ export default defineConfig({
   server: {
     port: 5179,
     host: '127.0.0.1',
+    cors: false,
+    headers: {
+      'X-Frame-Options': 'DENY',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'strict-origin-when-cross-origin',
+    },
+    ...(ENABLE_DEV_MOCK_API
+      ? {}
+      : {
+          proxy: {
+            '/api': { target: process.env.MERIDIAN_API_ORIGIN || 'http://127.0.0.1:5180', changeOrigin: false },
+            '/auth': { target: process.env.MERIDIAN_API_ORIGIN || 'http://127.0.0.1:5180', changeOrigin: false },
+          },
+        }),
   },
 });

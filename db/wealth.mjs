@@ -426,7 +426,10 @@ export function createSharedSnapshot(sub, { title, payload, ttlDays = 7 } = {}) 
 }
 
 export function listSharedSnapshots(sub) {
-  db.prepare('DELETE FROM shared_snapshots WHERE expires_at < ?').run(new Date().toISOString());
+  const nowIso = new Date().toISOString();
+  if (db.prepare('SELECT 1 FROM shared_snapshots WHERE expires_at < ? LIMIT 1').get(nowIso)) {
+    db.prepare('DELETE FROM shared_snapshots WHERE expires_at < ?').run(nowIso);
+  }
   return db.prepare('SELECT token, title, expires_at, created_at FROM shared_snapshots WHERE sub = ? ORDER BY created_at DESC LIMIT 30').all(sub).map((r) => ({
     token: r.token, title: r.title, expiresAt: r.expires_at, createdAt: r.created_at,
   }));

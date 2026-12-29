@@ -167,7 +167,7 @@ function MarketAndKpiBar({
                         ? `Zerodha Kite WebSocket ${liveStreamStatus?.state === 'connected' ? `connected (${liveStreamStatus.subscribedCount || 0} NSE/BSE instruments)` : 'connecting...'} — click to stop`
                         : liveStreamStatus?.state === 'error'
                         ? `${liveStreamStatus.error || 'Live stream disconnected'} — click to reconnect`
-                        : 'Start real-time NSE/BSE tick stream via Zerodha Kite Connect WebSocket'
+                        : 'Auto-connects at 09:00 IST when NSE pre-market begins — click to connect now'
                     }
                   >
                     {liveStreamEnabled ? (

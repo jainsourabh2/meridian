@@ -144,7 +144,10 @@ def parse_num(s):
     if s is None or isinstance(s, bool):
         return None
     if isinstance(s, (int, float)):
-        return float(s) if math.isfinite(s) else None
+        fv = float(s)
+        if not math.isfinite(fv):
+            return None
+        return 0.0 if fv == 0 else fv
     st = str(s).strip().replace(",", "").replace("\u2212", "-").replace("\u2013", "-").lower()
     if (
         not st
@@ -152,14 +155,23 @@ def parse_num(s):
         or re.search(r"\b(?:tba|pending|nil|none|nan|inf|infinity|loss)\b", st)
     ):
         return None
-    st = re.sub(r"^(?:[~≈*+]|rs\.?|inr|usd|₹|\$|inst\.?|insider|prom\.?|\s)+", "", st)
-    m = re.match(r"^(\()?\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*(?:[%x]\s*)?(\))?", st)
+    neg_paren = st.startswith("(") and st.endswith(")")
+    if neg_paren:
+        st = st[1:-1].strip()
+    st = re.sub(r"^(?:[~≈*]|inst\.?|insider|prom\.?|\s)+", "", st)
+    sign = -1.0 if st.startswith("-") else 1.0
+    if st[:1] in ("+", "-"):
+        st = st[1:].strip()
+    st = re.sub(r"^(?:rs\.?|inr|usd|₹|\$|\s)+", "", st)
+    m = re.match(r"^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*(?:[%x]\s*)?", st)
     if not m:
         return None
-    n = float(m.group(2))
-    if m.group(1) == "(" and m.group(3) == ")":
+    n = float(m.group(1))
+    if neg_paren or sign < 0:
         n = -abs(n)
-    return n if math.isfinite(n) else None
+    if not math.isfinite(n):
+        return None
+    return 0.0 if n == 0 else n
 
 
 def _clean_floats(vals):
@@ -566,7 +578,7 @@ def build_score_breakdown(f_sc, t_sc, tot_sc, fund_sub, tech):
             vals = [float(v) for v in raw_t_sub.values() if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))]
             if len(vals) == len(raw_t_sub) and abs(sum(vals) - float(t_sc)) <= 0.01:
                 t_sub = raw_t_sub
-        except Exception:
+        except (TypeError, ValueError):
             t_sub = {}
     return {
         "fundamental": fund_sub if isinstance(fund_sub, dict) else {},

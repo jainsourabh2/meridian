@@ -45,3 +45,12 @@ export function clamp(v, lo, hi) {
   if (n === null) return lo;
   return Math.max(lo, Math.min(hi, n));
 }
+
+/** Round a finite number to `dp` decimal places, normalizing `-0` to `0` and non-finite inputs to `fallback`. */
+export function roundTo(v, dp = 2, fallback = 0) {
+  const n = optNum(v);
+  if (n === null) return fallback;
+  const f = 10 ** dp;
+  const r = Math.round(n * f) / f;
+  return Object.is(r, -0) ? 0 : r;
+}

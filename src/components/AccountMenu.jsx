@@ -22,6 +22,8 @@ export default function AccountMenu({
       <button
         type="button"
         className="account-btn"
+        onMouseEnter={() => { prefetchTab('profile'); if (isAdmin) prefetchTab('admin'); }}
+        onFocus={() => { prefetchTab('profile'); if (isAdmin) prefetchTab('admin'); }}
         onClick={() => setAccountOpen((o) => !o)}
         aria-label="Account menu"
         aria-haspopup="menu"
@@ -29,7 +31,7 @@ export default function AccountMenu({
         title={user?.email}
       >
         {safeHttpsUrl(user?.picture) ? (
-          <img src={safeHttpsUrl(user.picture)} alt="" className="account-avatar" referrerPolicy="no-referrer" />
+          <img src={safeHttpsUrl(user.picture)} alt="" className="account-avatar" loading="lazy" decoding="async" referrerPolicy="no-referrer" />
         ) : (
           <span className="account-initials">{initials}</span>
         )}
@@ -47,6 +49,8 @@ export default function AccountMenu({
               type="button"
               role="menuitem"
               className="nav-menu-item"
+              onMouseEnter={() => prefetchTab('admin')}
+              onFocus={() => prefetchTab('admin')}
               onClick={() => { setAccountOpen(false); selectTab('admin'); }}
             >
               <span className="nav-menu-label"><span>Admin console</span><ShieldCheck size={13} /></span>
@@ -57,6 +61,8 @@ export default function AccountMenu({
             type="button"
             role="menuitem"
             className="nav-menu-item"
+            onMouseEnter={() => prefetchTab('profile')}
+            onFocus={() => prefetchTab('profile')}
             onClick={() => { setAccountOpen(false); selectTab('profile'); }}
           >
             <span className="nav-menu-label"><span>Profile &amp; settings</span><Settings size={13} /></span>

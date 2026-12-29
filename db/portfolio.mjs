@@ -264,25 +264,34 @@ function sanitizeWatchlistItem(it, updatedAt) {
 const asObj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
 const asArr = (v) => (Array.isArray(v) ? v : []);
 
+function classifyRowMarketAndBare(row) {
+  const raw = String(row?.sym || '').trim().toUpperCase();
+  if (!raw) return { raw: '', bare: '', isUs: false };
+  const isUs = /\.US$/i.test(raw)
+    ? true
+    : (/\.(?:IN|NS|BO)$/i.test(raw) ? false : (row?.market === 'US' || US_EXCHANGES.has(String(row?.exch || '').trim().toUpperCase())));
+  const bare = raw.replace(/\.(?:US|IN|NS|BO)$/i, '');
+  return { raw, bare, isUs };
+}
+
+function applyFxMetaFallback(summary, fxMeta) {
+  if (!fxMeta?.rate) return;
+  const curFx = optNum(summary.usdInr);
+  if (curFx == null || curFx < 40 || curFx > 200) summary.usdInr = fxMeta.rate;
+  if (!summary.usdInrUpdatedAt && fxMeta.updatedAt) summary.usdInrUpdatedAt = fxMeta.updatedAt;
+  if (!summary.usdInrSource && fxMeta.source) summary.usdInrSource = fxMeta.source;
+}
+
 export function getPortfolioMeta(sub) {
   const pr = db.prepare('SELECT as_of, cash, prices_updated_at, summary_json FROM user_portfolios WHERE sub = ?').get(sub);
   const fxMeta = getUsdInrMeta();
   if (!pr) {
     const ep = emptyPortfolio();
-    if (fxMeta?.rate) {
-      ep.summary.usdInr = fxMeta.rate;
-      ep.summary.usdInrUpdatedAt = fxMeta.updatedAt;
-      ep.summary.usdInrSource = fxMeta.source;
-    }
+    applyFxMetaFallback(ep.summary, fxMeta);
     return { asOf: ep.asOf, cash: ep.cash, pricesUpdatedAt: ep.pricesUpdatedAt, summary: ep.summary };
   }
   const summary = asObj(parseJsonSafe(pr.summary_json, {}));
-  if (fxMeta?.rate) {
-    const curFx = optNum(summary.usdInr);
-    if (curFx == null || curFx < 40 || curFx > 200) summary.usdInr = fxMeta.rate;
-    if (!summary.usdInrUpdatedAt && fxMeta.updatedAt) summary.usdInrUpdatedAt = fxMeta.updatedAt;
-    if (!summary.usdInrSource && fxMeta.source) summary.usdInrSource = fxMeta.source;
-  }
+  applyFxMetaFallback(summary, fxMeta);
   return {
     asOf: pr.as_of,
     cash: Number(pr.cash || 0),
@@ -316,8 +325,8 @@ export function getHoldingLightRows(sub) {
     avg: Number(r.avg || 0),
     ltp: Number(r.ltp || 0),
     close: Number(r.close || 0),
-    avgUsd: r.avg_usd == null || r.avg_usd === '' || !Number.isFinite(Number(r.avg_usd)) ? null : Number(r.avg_usd),
-    ltpUsd: r.ltp_usd == null || r.ltp_usd === '' || !Number.isFinite(Number(r.ltp_usd)) ? null : Number(r.ltp_usd),
+    avgUsd: optNum(r.avg_usd),
+    ltpUsd: optNum(r.ltp_usd),
     inv: Number(r.inv || 0),
     cur: Number(r.cur || 0),
     pnl: Number(r.pnl || 0),
@@ -347,21 +356,12 @@ export function getPortfolio(sub) {
   const fxMeta = getUsdInrMeta();
   if (!pr) {
     const ep = emptyPortfolio();
-    if (fxMeta?.rate) {
-      ep.summary.usdInr = fxMeta.rate;
-      ep.summary.usdInrUpdatedAt = fxMeta.updatedAt;
-      ep.summary.usdInrSource = fxMeta.source;
-    }
+    applyFxMetaFallback(ep.summary, fxMeta);
     return ep;
   }
   const rows = db.prepare('SELECT * FROM holdings WHERE sub = ? ORDER BY sym').all(sub);
   const summary = asObj(parseJsonSafe(pr.summary_json, {}));
-  if (fxMeta?.rate) {
-    const curFx = optNum(summary.usdInr);
-    if (curFx == null || curFx < 40 || curFx > 200) summary.usdInr = fxMeta.rate;
-    if (!summary.usdInrUpdatedAt && fxMeta.updatedAt) summary.usdInrUpdatedAt = fxMeta.updatedAt;
-    if (!summary.usdInrSource && fxMeta.source) summary.usdInrSource = fxMeta.source;
-  }
+  applyFxMetaFallback(summary, fxMeta);
   const cMap = getCanonicalInstrumentMapRef();
   const fx = safeFxRate(summary.usdInr, fxMeta?.rate ?? 86);
   return {
@@ -428,28 +428,22 @@ export function reconcileUserChartsForSub(sub) {
   const heldUs = new Set();
   const heldBareUs = new Set();
   for (const h of hRows) {
-    const sym = String(h.sym || '').toUpperCase();
-    if (!sym) continue;
-    const isUs = /\.US$/i.test(sym) ? true : (/\.(?:IN|NS|BO)$/i.test(sym) ? false : (h.market === 'US' || US_EXCHANGES.has(String(h.exch || '').trim().toUpperCase())));
-    const bareH = sym.replace(/\.(?:US|IN|NS|BO)$/i, '');
-    if (!bareH) continue;
+    const { raw, bare, isUs } = classifyRowMarketAndBare(h);
+    if (!bare) continue;
     if (isUs) {
-      heldUs.add(bareH);
-      if (sym === bareH) heldBareUs.add(bareH);
+      heldUs.add(bare);
+      if (raw === bare) heldBareUs.add(bare);
     } else {
-      heldIn.add(bareH);
+      heldIn.add(bare);
     }
   }
   const wlIn = new Set();
   const wlUs = new Set();
   for (const w of wRows) {
-    const sym = String(w.sym || '').toUpperCase();
-    if (!sym) continue;
-    const isUs = /\.US$/i.test(sym) ? true : (/\.(?:IN|NS|BO)$/i.test(sym) ? false : (w.market === 'US' || US_EXCHANGES.has(String(w.exch || '').trim().toUpperCase())));
-    const bareW = sym.replace(/\.(?:US|IN|NS|BO)$/i, '');
-    if (!bareW) continue;
-    if (isUs) wlUs.add(bareW);
-    else wlIn.add(bareW);
+    const { bare, isUs } = classifyRowMarketAndBare(w);
+    if (!bare) continue;
+    if (isUs) wlUs.add(bare);
+    else wlIn.add(bare);
   }
 
   const cRows = db.prepare('SELECT sym, market, series_json FROM user_charts WHERE sub = ?').all(sub);
@@ -548,24 +542,16 @@ export function reconcileUserChartsForSub(sub) {
 export function buildUserChartResolverContext(sub, ctx = {}) {
   const holdings = Array.isArray(ctx.holdings) ? ctx.holdings : getHoldingLightRows(sub);
   const wlItems = Array.isArray(ctx.wlItems) ? ctx.wlItems : getWatchlistLightRows(sub);
-  const isUsItem = (x) => {
-    const s = String(x?.sym || '').toUpperCase();
-    if (/\.US$/i.test(s)) return true;
-    if (/\.(?:IN|NS|BO)$/i.test(s)) return false;
-    return x?.market === 'US' || US_EXCHANGES.has(String(x?.exch || '').trim().toUpperCase());
-  };
-  const bareOf = (x) => String(x?.sym || '').toUpperCase().replace(/\.(?:US|IN|NS|BO)$/i, '');
 
   const heldIn = new Set();
   const heldUs = new Set();
   const heldBareUs = new Set();
   for (const h of holdings) {
-    if (!h?.sym) continue;
-    const bare = bareOf(h);
+    const { raw, bare, isUs } = classifyRowMarketAndBare(h);
     if (!bare) continue;
-    if (isUsItem(h)) {
+    if (isUs) {
       heldUs.add(bare);
-      if (String(h.sym).toUpperCase() === bare) heldBareUs.add(bare);
+      if (raw === bare) heldBareUs.add(bare);
     } else {
       heldIn.add(bare);
     }
@@ -573,10 +559,9 @@ export function buildUserChartResolverContext(sub, ctx = {}) {
   const watchIn = new Set();
   const watchUs = new Set();
   for (const w of wlItems) {
-    if (!w?.sym) continue;
-    const bare = bareOf(w);
+    const { bare, isUs } = classifyRowMarketAndBare(w);
     if (!bare) continue;
-    if (isUsItem(w)) watchUs.add(bare);
+    if (isUs) watchUs.add(bare);
     else watchIn.add(bare);
   }
 
@@ -620,19 +605,28 @@ export function resolveUserChartForMarket(sub, rawSym, market, ctx = {}) {
 
   const holdings = Array.isArray(ctx.holdings) ? ctx.holdings : getHoldingLightRows(sub);
   const wlItems = Array.isArray(ctx.wlItems) ? ctx.wlItems : getWatchlistLightRows(sub);
-  const isUsItem = (x) => {
-    const s = String(x?.sym || '').toUpperCase();
-    if (/\.US$/i.test(s)) return true;
-    if (/\.(?:IN|NS|BO)$/i.test(s)) return false;
-    return x?.market === 'US' || US_EXCHANGES.has(String(x?.exch || '').trim().toUpperCase());
-  };
-  const bareOf = (x) => String(x?.sym || '').toUpperCase().replace(/\.(?:US|IN|NS|BO)$/i, '');
 
-  const holdsIn = holdings.some((h) => h?.sym && !isUsItem(h) && bareOf(h) === bare);
-  const holdsUs = holdings.some((h) => h?.sym && isUsItem(h) && bareOf(h) === bare);
-  const holdsBareUs = holdings.some((h) => h?.sym && isUsItem(h) && String(h.sym).toUpperCase() === bare);
-  const watchesIn = wlItems.some((w) => w?.sym && !isUsItem(w) && bareOf(w) === bare);
-  const watchesUs = wlItems.some((w) => w?.sym && isUsItem(w) && bareOf(w) === bare);
+  let holdsIn = false;
+  let holdsUs = false;
+  let holdsBareUs = false;
+  for (const h of holdings) {
+    const { raw, bare: b, isUs } = classifyRowMarketAndBare(h);
+    if (b !== bare) continue;
+    if (isUs) {
+      holdsUs = true;
+      if (raw === bare) holdsBareUs = true;
+    } else {
+      holdsIn = true;
+    }
+  }
+  let watchesIn = false;
+  let watchesUs = false;
+  for (const w of wlItems) {
+    const { bare: b, isUs } = classifyRowMarketAndBare(w);
+    if (b !== bare) continue;
+    if (isUs) watchesUs = true;
+    else watchesIn = true;
+  }
 
   const hasIn = holdsIn || watchesIn;
   const hasUs = holdsUs || watchesUs;
@@ -776,24 +770,45 @@ export function saveWatchlist(sub, items, { enforceVerifiedReady = false } = {})
   }
   return withWriteTx(() => {
     // Capture prior watchlist + holding ownership so legacy untagged bare charts get stamped with their true original owner when a colliding peer is added
-    const prevWlRows = db.prepare('SELECT sym, market, exch, status FROM watchlist_items WHERE sub = ?').all(sub);
-    const prevStatusByKey = new Map();
+    const prevWlRows = db.prepare('SELECT sym, market, exch, status, data_json FROM watchlist_items WHERE sub = ?').all(sub);
+    const prevRowByKey = new Map();
+    const prevIn = new Set();
+    const prevUs = new Set();
     for (const r of prevWlRows) {
-      const s = String(r.sym || '').toUpperCase();
-      const isUsR = /\.US$/i.test(s) ? true : (/\.(?:IN|NS|BO)$/i.test(s) ? false : (r.market === 'US' || US_EXCHANGES.has(String(r.exch || '').trim().toUpperCase())));
-      const mktR = isUsR ? 'US' : 'IN';
-      const symR = s.replace(/\.(?:US|IN|NS|BO)$/i, '');
-      if (symR) prevStatusByKey.set(`${mktR}:${symR}`, r.status || 'pending_fetch');
+      const { bare: symR, isUs: isUsR } = classifyRowMarketAndBare(r);
+      if (!symR) continue;
+      if (isUsR) prevUs.add(symR);
+      else prevIn.add(symR);
+      const parsedPrev = parseJsonSafe(r.data_json, null);
+      prevRowByKey.set(`${isUsR ? 'US' : 'IN'}:${symR}`, {
+        status: r.status || 'pending_fetch',
+        data: parsedPrev && typeof parsedPrev === 'object' ? parsedPrev : null,
+      });
     }
     if (enforceVerifiedReady) {
+      const SERVER_MANAGED_WL_KEYS = [
+        'fetchedAt', 'ltp', 'ltpUsd', 'close', 'closeUsd', 'dayChg', 'dayChgUsd', 'dayPct',
+        'mcapCr', 'mcapUsd', 'tier', 'fundScore', 'techScore', 'score', 'signal', 'signalReason',
+        'scoreBreakdown', 'fundamentals', 'tech', 'patterns', 'conversationId', 'error',
+      ];
       for (const it of list) {
         const key = `${it.market}:${it.sym}`;
-        const prevSt = prevStatusByKey.get(key);
-        if (it.status === 'ready' && prevSt !== 'ready') {
-          it.status = 'pending_fetch';
+        const prev = prevRowByKey.get(key) || null;
+        const prevSt = prev?.status || null;
+        const prevData = prev?.data || null;
+        if (prevSt === 'ready' && prevData) {
+          it.status = 'ready';
+          if (prevData.name) it.name = prevData.name;
+          if (prevData.sector) it.sector = prevData.sector;
+          if (prevData.token != null) it.token = prevData.token;
+          for (const k of SERVER_MANAGED_WL_KEYS) {
+            if (Object.hasOwn(prevData, k) && prevData[k] !== undefined) it[k] = prevData[k];
+            else delete it[k];
+          }
+        } else {
+          it.status = it.status === 'fetching' && prevSt === 'fetching' ? 'fetching' : 'pending_fetch';
+          for (const k of SERVER_MANAGED_WL_KEYS) delete it[k];
           it.fetchedAt = null;
-        } else if (it.status === 'fetching' && prevSt !== 'fetching') {
-          it.status = 'pending_fetch';
         }
       }
     }
@@ -801,23 +816,10 @@ export function saveWatchlist(sub, items, { enforceVerifiedReady = false } = {})
     const heldInSet = new Set();
     const heldBareUsSet = new Set();
     for (const h of heldRows) {
-      const s = String(h.sym || '').toUpperCase();
-      if (!s) continue;
-      const isUsH = /\.US$/i.test(s) ? true : (/\.(?:IN|NS|BO)$/i.test(s) ? false : (h.market === 'US' || US_EXCHANGES.has(String(h.exch || '').trim().toUpperCase())));
-      const bareH = s.replace(/\.(?:US|IN|NS|BO)$/i, '');
+      const { raw, bare: bareH, isUs: isUsH } = classifyRowMarketAndBare(h);
       if (!bareH) continue;
       if (!isUsH) heldInSet.add(bareH);
-      else if (!/\.US$/i.test(s)) heldBareUsSet.add(bareH);
-    }
-    const prevIn = new Set();
-    const prevUs = new Set();
-    for (const r of prevWlRows) {
-      const s = String(r.sym || '').toUpperCase();
-      const isUsR = /\.US$/i.test(s) ? true : (/\.(?:IN|NS|BO)$/i.test(s) ? false : (r.market === 'US' || US_EXCHANGES.has(String(r.exch || '').trim().toUpperCase())));
-      const bareR = s.replace(/\.(?:US|IN|NS|BO)$/i, '');
-      if (!bareR) continue;
-      if (isUsR) prevUs.add(bareR);
-      else prevIn.add(bareR);
+      else if (raw === bareH) heldBareUsSet.add(bareH);
     }
     const nextIn = new Set(list.filter((x) => x.market === 'IN').map((x) => x.sym));
     const nextUs = new Set(list.filter((x) => x.market === 'US').map((x) => x.sym));

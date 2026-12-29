@@ -1,8 +1,11 @@
 import React, { Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
+import { startBootAuthPrefetch } from './utils/bootPrefetch';
 import './styles/app.css';
 import App from './App';
 import ErrorBoundary from './components/ErrorBoundary';
+
+startBootAuthPrefetch();
 
 createRoot(document.getElementById('root')).render(
   <React.StrictMode>

@@ -33,6 +33,8 @@ import { handlePublicShareRoute, handleWealthRoutes } from './server/routes/weal
 import { handleLabsRoutes } from './server/routes/labs.mjs';
 import { startScheduler, stopScheduler } from './server/utils/scheduler.mjs';
 import { stopKiteTicker } from './server/utils/kiteTicker.mjs';
+import { warmIntradayEvaluationCache } from './server/utils/intradayFetcher.mjs';
+import { scanNiftyPatternsAndBreakouts } from './server/utils/niftyAnalytics.mjs';
 
 const KNOWN_API_PATHS = new Set([
   '/api/admin/api-metrics',
@@ -89,6 +91,8 @@ const KNOWN_API_PATHS = new Set([
   '/api/instruments/search',
   '/api/ipos',
   '/api/ipos/refresh',
+  '/api/ipos/videos/scan',
+  '/api/ipos/videos/status',
   '/api/kite/config',
   '/api/kite/disconnect',
   '/api/kite/session',
@@ -244,6 +248,23 @@ server.listen(PORT, HOST, () => {
     LINKEDIN_ENABLED && 'linkedin',
   ].filter(Boolean);
   console.log(`Meridian running at http://${HOST}:${PORT} (auth: ${active.join(', ') || 'none'})`);
+
+  // Non-blocking staggered warmup of heavy read-only market caches after startup
+  // so first clicks on Intraday 5m, Nifty 500, US Indices, and Pattern Scanner hit warm memory (<2ms).
+  const warmupSteps = [
+    () => store.getIndexStocks('NIFTY500'),
+    () => store.getUsIndexStocks('ALL', store.getUsdInrMeta()?.rate || 86),
+    () => warmIntradayEvaluationCache(),
+    () => scanNiftyPatternsAndBreakouts({ index: 'NIFTY500', minScore: 55 }),
+  ];
+  const runWarmup = (idx) => {
+    if (shuttingDown || idx >= warmupSteps.length) return;
+    try { warmupSteps[idx](); } catch {}
+    const t = setTimeout(() => runWarmup(idx + 1), 80);
+    if (typeof t.unref === 'function') t.unref();
+  };
+  const warmupTimer = setTimeout(() => runWarmup(0), 600);
+  if (typeof warmupTimer.unref === 'function') warmupTimer.unref();
 });
 
 let shuttingDown = false;

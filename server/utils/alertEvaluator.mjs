@@ -53,8 +53,9 @@ export function computeTrailingStopLevel(ts, ltp, atr) {
 }
 
 function buildMarketItemLookup(port, wl, fxRate, quoteCache = new Map()) {
+  const readyWlItems = (wl?.items || []).filter((w) => w && w.status === 'ready');
   const hMap = new Map((port?.holdings || []).map((h) => [String(h.sym || '').trim().toUpperCase(), h]));
-  const wMap = new Map((wl?.items || []).map((w) => [String(w.sym || '').trim().toUpperCase(), w]));
+  const wMap = new Map(readyWlItems.map((w) => [String(w.sym || '').trim().toUpperCase(), w]));
   const hByMkt = new Map();
   for (const h of port?.holdings || []) {
     const rawH = String(h.sym || '').trim().toUpperCase();
@@ -64,7 +65,7 @@ function buildMarketItemLookup(port, wl, fxRate, quoteCache = new Map()) {
     if (bare) hByMkt.set(`${mkt}:${bare}`, h);
   }
   const wByMkt = new Map();
-  for (const w of wl?.items || []) {
+  for (const w of readyWlItems) {
     const rawW = String(w.sym || '').trim().toUpperCase();
     const mkt = /\.US$/i.test(rawW) ? 'US' : (/\.(?:IN|NS|BO)$/i.test(rawW) ? 'IN' : (w.market === 'US' || isUsExchange(w.exch) ? 'US' : 'IN'));
     const bare = rawW.replace(/\.(?:US|IN|NS|BO)$/i, '');

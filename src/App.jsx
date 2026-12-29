@@ -7,7 +7,7 @@ import TabRouter from './components/TabRouter';
 import WorkspaceOverlays from './components/WorkspaceOverlays';
 import { PreWorkbenchView, SharedRouteView, UnauthenticatedView } from './components/AuthGateView';
 import { safePositiveFx } from './utils/safePrimitives';
-import { prefetchTab } from './utils/tabPreloader';
+import { prefetchTab, scheduleIdlePrefetch } from './utils/tabPreloader';
 import { useAuthLifecycle, useOnboardingAutoOpen } from './hooks/useAuthLifecycle';
 import { useDerivedPortfolioScope, usePortfolioPreferences } from './hooks/usePortfolioView';
 import { useThemeAndSettings } from './hooks/useThemeAndSettings';
@@ -23,7 +23,20 @@ import { useWorkspaceData } from './hooks/useWorkspaceData';
 import { useKiteStream } from './hooks/useKiteStream';
 import { useLivePortfolioOverlay } from './hooks/useLivePortfolioOverlay';
 import { useIndicatorAndFxRefresh } from './hooks/useIndicatorAndFxRefresh';
-import { applyLiveTicksToWatchlist } from './utils/liveTickOverlay';
+import { applyLiveTicksToWatchlist } from './utils/portfolioLiveOverlay';
+
+const ALLOWED_KITE_CALLBACK_ERRORS = new Set([
+  'Too many Kite login attempts. Please wait a minute.',
+  'Admin sign-in is required to connect Kite Connect.',
+  'Kite API key is not configured.',
+  'Add your Kite API secret in Connect Brokers before signing in.',
+  'Too many Kite callback attempts. Please wait a minute.',
+  'Admin session expired. Sign in to Meridian and retry Kite Connect.',
+  'Zerodha Kite login was cancelled or denied.',
+  'Invalid or expired Kite Connect login state. Please retry from Connect Brokers.',
+  'Kite Connect session exchange failed.',
+  'Kite Connect sign-in timed out. Please try again.',
+]);
 
 export default function App() {
   // Promote preloaded Inter font stylesheet asynchronously after mount (CSP-safe, zero FCP blocking)
@@ -148,6 +161,8 @@ function WorkspaceApp() {
     losers,
     corporateActions,
     iposData,
+    globalCues,
+    setGlobalCues,
     patternsMap,
     triggeredAlertsCount,
     setTriggeredAlertsCount,
@@ -176,8 +191,11 @@ function WorkspaceApp() {
     prevBrokerStatuses,
     showZerodhaModal,
     showToast,
+    deferLoad: forceLanding,
     sessionEpochRef,
   });
+
+  const workbenchAuthenticated = Boolean(auth.authenticated && !forceLanding);
 
   const {
     kiteSessionActive,
@@ -186,13 +204,13 @@ function WorkspaceApp() {
     streamStatus: liveStreamStatus,
     liveTicks,
     refreshKiteStatus,
-  } = useKiteStream({ authenticated: auth.authenticated, sessionEpochRef, onToast: showToast });
+  } = useKiteStream({ authenticated: workbenchAuthenticated, marketStatus, sessionEpochRef, onToast: showToast });
 
   const {
     livePortfolio,
     liveLosers,
     holdingsMap,
-  } = useLivePortfolioOverlay({ portfolio, losers, liveStreamEnabled, liveTicks });
+  } = useLivePortfolioOverlay({ portfolio, losers, liveStreamEnabled, liveStreamStatus, liveTicks });
 
   const {
     watchlist,
@@ -213,10 +231,15 @@ function WorkspaceApp() {
   watchlistSetterRef.current = setWatchlist;
   watchlistMutationSeqRef.current = getWatchlistMutationSeq;
 
-  const liveWatchlist = useMemo(
-    () => (liveStreamEnabled ? applyLiveTicksToWatchlist(watchlist, liveTicks) : watchlist),
-    [watchlist, liveStreamEnabled, liveTicks]
-  );
+  const liveWatchlist = useMemo(() => {
+    const hasTicks = Boolean(liveTicks && Object.keys(liveTicks).length > 0);
+    const active = Boolean(
+      liveStreamEnabled && (liveStreamStatus?.state === 'connected' || (liveStreamStatus?.state === 'connecting' && hasTicks))
+    );
+    return active
+      ? applyLiveTicksToWatchlist(watchlist, liveTicks, { pricesUpdatedAt: pricesMeta?.inUpdatedAt || '' })
+      : watchlist;
+  }, [watchlist, liveStreamEnabled, liveStreamStatus?.state, liveTicks, pricesMeta?.inUpdatedAt]);
 
   const {
     pendingCount,
@@ -343,7 +366,7 @@ function WorkspaceApp() {
     handleRefreshFx,
     handleRefreshIndicators,
   } = useIndicatorAndFxRefresh({
-    authenticated: auth.authenticated,
+    authenticated: workbenchAuthenticated,
     sessionEpochRef,
     loadWorkspaceData,
     showToast,
@@ -364,9 +387,13 @@ function WorkspaceApp() {
     resetWorkspaceData,
     setUserState,
     setWatchlist,
+    setMarketFilter,
+    setUsCurrency,
+    setPriceIntervalMin,
+    setAutoRefreshPaused,
     resetStockSelection,
     resetNavState,
-  }), [settingsAppliedRef, setPricesRefreshing, stopIndicatorPoll, showToast, resetWorkspaceData, setUserState, setWatchlist, resetStockSelection, resetNavState]);
+  }), [settingsAppliedRef, setPricesRefreshing, stopIndicatorPoll, showToast, resetWorkspaceData, setUserState, setWatchlist, setMarketFilter, setUsCurrency, setPriceIntervalMin, setAutoRefreshPaused, resetStockSelection, resetNavState]);
 
   useEffect(() => {
     registerSessionTeardown(sessionTeardownDeps);
@@ -377,8 +404,9 @@ function WorkspaceApp() {
     [performLogout, sessionTeardownDeps]
   );
 
-  const activeBrokers = auth.user?.brokers || (auth.user?.zerodha ? { zerodha: auth.user.zerodha } : {});
-  const activeConnectedBrokers = Object.values(activeBrokers).filter((b) => b?.connected).length;
+  const user = auth.user;
+  const brokers = user?.brokers || (user?.zerodha ? { zerodha: user.zerodha } : {});
+  const connectedBrokerCount = Object.values(brokers).filter((b) => b?.connected).length;
   const workbenchActive = Boolean(
     !error &&
     !auth.loading &&
@@ -386,7 +414,7 @@ function WorkspaceApp() {
     auth.authenticated &&
     portfolio &&
     !showOnboarding &&
-    (activeConnectedBrokers > 0 || skipConnect || tab === 'admin' || auth.user?.provider === 'admin')
+    (connectedBrokerCount > 0 || skipConnect || tab === 'admin' || user?.provider === 'admin')
   );
 
   useEffect(() => {
@@ -415,6 +443,11 @@ function WorkspaceApp() {
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
+  }, [workbenchActive]);
+
+  useEffect(() => {
+    if (!workbenchActive) return undefined;
+    return scheduleIdlePrefetch();
   }, [workbenchActive]);
 
   const handleCompleteOnboarding = useCallback(
@@ -461,19 +494,7 @@ function WorkspaceApp() {
         }
       });
     } else if (kiteErr) {
-      const allowedKiteErrors = new Set([
-        'Too many Kite login attempts. Please wait a minute.',
-        'Admin sign-in is required to connect Kite Connect.',
-        'Kite API key is not configured.',
-        'Add your Kite API secret in Connect Brokers before signing in.',
-        'Too many Kite callback attempts. Please wait a minute.',
-        'Admin session expired. Sign in to Meridian and retry Kite Connect.',
-        'Zerodha Kite login was cancelled or denied.',
-        'Invalid or expired Kite Connect login state. Please retry from Connect Brokers.',
-        'Kite Connect session exchange failed.',
-        'Kite Connect sign-in timed out. Please try again.',
-      ]);
-      const cleanErr = allowedKiteErrors.has(kiteErr.trim())
+      const cleanErr = ALLOWED_KITE_CALLBACK_ERRORS.has(kiteErr.trim())
         ? kiteErr.trim()
         : 'Could not complete Zerodha Kite Connect sign-in. Please retry from Connect Brokers.';
       showToast(cleanErr);
@@ -583,9 +604,6 @@ function WorkspaceApp() {
     );
   }
 
-  const user = auth.user;
-  const brokers = user?.brokers || (user?.zerodha ? { zerodha: user.zerodha } : {});
-  const connectedBrokerCount = Object.values(brokers).filter((b) => b?.connected).length;
   const initials = (user?.name || user?.email || 'U')
     .split(/\s+/)
     .map((p) => p[0])
@@ -763,6 +781,8 @@ function WorkspaceApp() {
           iposData={iposData}
           iposRefreshing={iposRefreshing}
           handleRefreshIpos={handleRefreshIpos}
+          globalCues={globalCues}
+          onGlobalCuesUpdated={setGlobalCues}
           isAdmin={auth.isAdmin}
           user={user}
           brokers={brokers}

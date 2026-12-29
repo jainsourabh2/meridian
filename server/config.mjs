@@ -197,72 +197,53 @@ const OAUTH_TTL_SEC = 10 * 60;
 fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
 try { fs.chmodSync(DATA_DIR, 0o700); } catch {}
 
-function getSessionSecret() {
-  const envSecret = typeof process.env.SESSION_SECRET === 'string' ? process.env.SESSION_SECRET.trim() : '';
-  if (envSecret.length >= 32) {
-    return envSecret;
+function readValidSecretFile(filePath, chmodOnRead = false) {
+  if (!fs.existsSync(filePath)) return '';
+  const st = fs.lstatSync(filePath);
+  if (!st.isFile() || st.isSymbolicLink()) return '';
+  const existing = fs.readFileSync(filePath, 'utf-8').trim();
+  if (existing.length < 32) return '';
+  if (chmodOnRead) {
+    try { fs.chmodSync(filePath, 0o600); } catch {}
   }
-  if (envSecret.length > 0) {
-    console.warn('[security] SESSION_SECRET is shorter than 32 characters; ignoring weak value and using a 32-byte generated secret.');
-  }
-  if (fs.existsSync(SECRET_FILE)) {
-    const existing = fs.readFileSync(SECRET_FILE, 'utf-8').trim();
-    if (existing.length >= 32) {
-      try { fs.chmodSync(SECRET_FILE, 0o600); } catch {}
-      return existing;
-    }
-  }
-  const generated = crypto.randomBytes(32).toString('hex');
-  fs.writeFileSync(SECRET_FILE, generated + '\n', { mode: 0o600 });
-  try { fs.chmodSync(SECRET_FILE, 0o600); } catch {}
-  return generated;
+  return existing;
 }
-const SESSION_SECRET = getSessionSecret();
 
-function getChannelEncryptionKey() {
-  const envKey = typeof process.env.CHANNEL_ENCRYPTION_KEY === 'string' ? process.env.CHANNEL_ENCRYPTION_KEY.trim() : '';
-  if (envKey.length >= 32) {
-    return envKey;
-  }
-  if (envKey.length > 0) {
-    console.warn('[security] CHANNEL_ENCRYPTION_KEY is shorter than 32 characters; ignoring weak value and using a 32-byte generated key.');
+function loadOrCreateSecretFile(envName, filePath, ephemeralWarnMsg = '') {
+  const envVal = typeof process.env[envName] === 'string' ? process.env[envName].trim() : '';
+  if (envVal.length >= 32) return envVal;
+  if (envVal.length > 0) {
+    console.warn(`[security] ${envName} is shorter than 32 characters; ignoring weak value and using a 32-byte generated key.`);
   }
   try {
-    if (fs.existsSync(CHANNEL_KEY_FILE)) {
-      const st = fs.lstatSync(CHANNEL_KEY_FILE);
-      if (st.isFile() && !st.isSymbolicLink()) {
-        const existing = fs.readFileSync(CHANNEL_KEY_FILE, 'utf-8').trim();
-        if (existing.length >= 32) {
-          try { fs.chmodSync(CHANNEL_KEY_FILE, 0o600); } catch {}
-          return existing;
-        }
-      }
-    }
+    const existing = readValidSecretFile(filePath, true);
+    if (existing) return existing;
     const generated = crypto.randomBytes(32).toString('hex');
-    fs.mkdirSync(path.dirname(CHANNEL_KEY_FILE), { recursive: true, mode: 0o700 });
-    const fd = fs.openSync(CHANNEL_KEY_FILE, 'wx', 0o600);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+    const fd = fs.openSync(filePath, 'wx', 0o600);
     try {
       fs.writeSync(fd, generated + '\n', null, 'utf-8');
     } finally {
       fs.closeSync(fd);
     }
-    try { fs.chmodSync(CHANNEL_KEY_FILE, 0o600); } catch {}
+    try { fs.chmodSync(filePath, 0o600); } catch {}
     return generated;
   } catch {
     try {
-      if (fs.existsSync(CHANNEL_KEY_FILE)) {
-        const st = fs.lstatSync(CHANNEL_KEY_FILE);
-        if (st.isFile() && !st.isSymbolicLink()) {
-          const existing = fs.readFileSync(CHANNEL_KEY_FILE, 'utf-8').trim();
-          if (existing.length >= 32) return existing;
-        }
-      }
+      const raced = readValidSecretFile(filePath, false);
+      if (raced) return raced;
     } catch {}
-    console.warn('[security] Could not persist CHANNEL_ENCRYPTION_KEY outside data/; using ephemeral 32-byte key.');
+    if (ephemeralWarnMsg) console.warn(ephemeralWarnMsg);
     return crypto.randomBytes(32).toString('hex');
   }
 }
-const CHANNEL_ENCRYPTION_KEY = getChannelEncryptionKey();
+
+const SESSION_SECRET = loadOrCreateSecretFile('SESSION_SECRET', SECRET_FILE);
+const CHANNEL_ENCRYPTION_KEY = loadOrCreateSecretFile(
+  'CHANNEL_ENCRYPTION_KEY',
+  CHANNEL_KEY_FILE,
+  '[security] Could not persist CHANNEL_ENCRYPTION_KEY outside data/; using ephemeral 32-byte key.'
+);
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',

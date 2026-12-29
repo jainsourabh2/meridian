@@ -5,6 +5,7 @@ function isSameMarketStatus(prev, next) {
   if (!prev || !next) return false;
   return (
     prev.state === next.state &&
+    prev.wsAutoWindow === next.wsAutoWindow &&
     prev.label === next.label &&
     prev.shortLabel === next.shortLabel &&
     prev.shortDetail === next.shortDetail &&

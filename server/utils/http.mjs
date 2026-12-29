@@ -3,7 +3,7 @@ import dns from 'node:dns/promises';
 import https from 'node:https';
 import net from 'node:net';
 import { optNum } from '../../src/utils/safePrimitives.js';
-import { checkRateLimit, readBody } from '../security.mjs';
+import { checkRateLimit, readBody, sanitizeSym } from '../security.mjs';
 
 export function sendJson(res, obj, status = 200) {
   res.statusCode = status;
@@ -18,6 +18,29 @@ export function parseOptionalMarket(raw, label = 'Market') {
   if (!s) return { value: '', error: null };
   if (s !== 'IN' && s !== 'US') return { value: '', error: `${label} must be IN or US` };
   return { value: s, error: null };
+}
+
+/**
+ * Parse and validate a route symbol + optional market field, resolving explicit
+ * `.US` / `.IN` / `.NS` / `.BO` suffixes consistently across CRUD & action endpoints.
+ */
+export function parseRouteMarketSym(rawSym, rawMarket, { required = true, invalidSymError = 'Valid stock symbol required' } = {}) {
+  const mktRes = parseOptionalMarket(rawMarket);
+  if (mktRes.error) return { sym: '', market: '', error: mktRes.error };
+  const present = isNonEmptyInput(rawSym);
+  if (!present) {
+    return required
+      ? { sym: '', market: '', error: invalidSymError }
+      : { sym: '', market: mktRes.value, error: null };
+  }
+  const sym = sanitizeSym(rawSym);
+  if (!sym) return { sym: '', market: '', error: invalidSymError };
+  const hasUs = /\.US$/i.test(sym);
+  const hasIn = /\.(?:IN|NS|BO)$/i.test(sym);
+  const market = hasUs ? 'US' : (hasIn ? 'IN' : mktRes.value);
+  const normSym = hasIn ? sym.replace(/\.(?:IN|NS|BO)$/i, '') : sym;
+  if (!normSym) return { sym: '', market: '', error: invalidSymError };
+  return { sym: normSym, market, error: null };
 }
 
 export function isNonEmptyInput(v) {
@@ -95,7 +118,7 @@ export function trySendNotModified(req, res, seed, { cacheControl = 'private, no
   const etag = makeWeakEtag(seed);
   res.setHeader('Cache-Control', cacheControl);
   res.setHeader('ETag', etag);
-  res.setHeader('Vary', 'Accept-Encoding');
+  res.setHeader('Vary', cacheControl.startsWith('private') ? 'Accept-Encoding, Cookie' : 'Accept-Encoding');
   if (isIfNoneMatchHit(req, etag)) {
     res.statusCode = 304;
     res.end();
@@ -279,71 +302,18 @@ function formatHostHeader(hostname) {
 }
 
 function postPinnedHttpsBody(target, bodyBuf, contentType, timeoutMs = 10_000, extraHeaders = {}) {
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    let deadlineTimer = null;
-    let boundSock = null;
-    const onSockErr = (err) => finish(err);
-    const finish = (err, value) => {
-      if (settled) return;
-      settled = true;
-      if (deadlineTimer) clearTimeout(deadlineTimer);
-      if (boundSock) {
-        boundSock.off('error', onSockErr);
-        boundSock = null;
-      }
-      if (err) reject(err);
-      else resolve(value);
-    };
-    const req = https.request(
-      {
-        hostname: target.hostname,
-        port: 443,
-        path: target.path,
-        method: 'POST',
-        agent: false,
-        rejectUnauthorized: true,
-        servername: net.isIP(target.hostname) ? undefined : target.hostname,
-        lookup: pinnedLookup(target),
-        headers: {
-          ...extraHeaders,
-          Host: formatHostHeader(target.hostname),
-          'Content-Type': contentType,
-          'Content-Length': bodyBuf.length,
-        },
-        timeout: timeoutMs,
-      },
-      (res) => {
-        const status = res.statusCode || 0;
-        res.on('error', (err) => finish(err));
-        // Destroy immediately after reading status so a malicious endpoint cannot stream an unbounded body
-        res.destroy();
-        if (status >= 300 && status < 400) {
-          finish(new Error('Redirect blocked'));
-          return;
-        }
-        finish(null, { ok: status >= 200 && status < 300, status });
-      }
-    );
-    req.on('socket', (sock) => {
-      if (settled) return;
-      boundSock = sock;
-      sock.on('error', onSockErr);
-    });
-    deadlineTimer = setTimeout(() => {
-      const toErr = new Error('Request timed out');
-      req.destroy(toErr);
-      finish(toErr);
-    }, timeoutMs);
-    req.on('timeout', () => {
-      const toErr = new Error('Request timed out');
-      req.destroy(toErr);
-      finish(toErr);
-    });
-    req.on('error', (err) => finish(err));
-    req.write(bodyBuf);
-    req.end();
-  });
+  return requestPinnedHttps(target, {
+    method: 'POST',
+    headers: {
+      ...extraHeaders,
+      'Content-Type': contentType,
+    },
+    body: bodyBuf,
+    timeoutMs,
+    agent: false,
+    discardBody: true,
+    includeUserAgent: false,
+  }).then(({ ok, status }) => ({ ok, status }));
 }
 
 export function postPinnedHttpsJson(target, payloadObj, timeoutMs = 10_000, extraHeaders = {}) {
@@ -358,11 +328,20 @@ export function postPinnedHttpsForm(target, formFields, timeoutMs = 10_000, extr
 
 /**
  * Execute an authenticated pinned HTTPS GET/POST request (no redirects, bounded response body)
- * for strictly allowlisted first-party APIs such as api.kite.trade.
+ * for strictly allowlisted first-party APIs such as api.kite.trade or validated webhooks.
  */
 export function requestPinnedHttps(
   target,
-  { method = 'GET', headers = {}, body = null, timeoutMs = 12_000, maxBytes = 4 * 1024 * 1024 } = {}
+  {
+    method = 'GET',
+    headers = {},
+    body = null,
+    timeoutMs = 12_000,
+    maxBytes = 4 * 1024 * 1024,
+    agent = false,
+    discardBody = false,
+    includeUserAgent = true,
+  } = {}
 ) {
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -382,9 +361,9 @@ export function requestPinnedHttps(
     };
     const bodyBuf = body == null ? null : Buffer.isBuffer(body) ? body : Buffer.from(String(body), 'utf8');
     const reqHeaders = {
+      ...(includeUserAgent ? { 'User-Agent': 'Meridian-Portfolio-Workbench/1.0' } : {}),
       ...headers,
       Host: formatHostHeader(target.hostname),
-      'User-Agent': 'Meridian-Portfolio-Workbench/1.0',
     };
     if (bodyBuf) reqHeaders['Content-Length'] = bodyBuf.length;
 
@@ -394,13 +373,26 @@ export function requestPinnedHttps(
         port: 443,
         path: target.path,
         method,
+        ...(agent !== undefined ? { agent } : {}),
         rejectUnauthorized: true,
         servername: net.isIP(target.hostname) ? undefined : target.hostname,
         lookup: pinnedLookup(target),
         headers: reqHeaders,
+        timeout: timeoutMs,
       },
       (res) => {
         const status = res.statusCode || 0;
+        res.on('error', (err) => finish(err));
+        if (discardBody) {
+          // Destroy immediately after reading status so a malicious endpoint cannot stream an unbounded body
+          res.destroy();
+          if (status >= 300 && status < 400) {
+            finish(new Error('Redirect blocked'));
+            return;
+          }
+          finish(null, { ok: status >= 200 && status < 300, status, text: '' });
+          return;
+        }
         if (status >= 300 && status < 400) {
           res.resume();
           res.destroy();
@@ -420,7 +412,6 @@ export function requestPinnedHttps(
           }
           chunks.push(chunk);
         });
-        res.on('error', (err) => finish(err));
         res.on('end', () => {
           finish(null, {
             ok: status >= 200 && status < 300,
@@ -440,6 +431,7 @@ export function requestPinnedHttps(
       req.destroy(toErr);
       finish(toErr);
     }, timeoutMs);
+    if (typeof deadlineTimer.unref === 'function') deadlineTimer.unref();
     req.setTimeout(timeoutMs, () => {
       const toErr = new Error('Request timed out');
       req.destroy(toErr);
@@ -451,7 +443,7 @@ export function requestPinnedHttps(
   });
 }
 
-export function getPinnedHttpsText(target, timeoutMs = 15_000, maxBytes = 14 * 1024 * 1024) {
+export function getPinnedHttpsText(target, timeoutMs = 15_000, maxBytes = 14 * 1024 * 1024, extraHeaders = {}) {
   return new Promise((resolve, reject) => {
     let settled = false;
     let deadlineTimer = null;
@@ -474,17 +466,20 @@ export function getPinnedHttpsText(target, timeoutMs = 15_000, maxBytes = 14 * 1
         port: 443,
         path: target.path,
         method: 'GET',
+        agent: false,
         rejectUnauthorized: true,
         servername: net.isIP(target.hostname) ? undefined : target.hostname,
         lookup: pinnedLookup(target),
         headers: {
-          Host: formatHostHeader(target.hostname),
           'User-Agent': 'Meridian-Portfolio-Workbench/1.0',
           Accept: 'text/plain,*/*',
+          ...extraHeaders,
+          Host: formatHostHeader(target.hostname),
         },
       },
       (res) => {
         const status = res.statusCode || 0;
+        res.on('error', (err) => finish(err));
         if (status >= 300 && status < 400) {
           res.resume();
           res.destroy();
@@ -510,7 +505,6 @@ export function getPinnedHttpsText(target, timeoutMs = 15_000, maxBytes = 14 * 1
           }
           chunks.push(chunk);
         });
-        res.on('error', (err) => finish(err));
         res.on('end', () => finish(null, Buffer.concat(chunks).toString('utf8')));
       }
     );
@@ -524,6 +518,7 @@ export function getPinnedHttpsText(target, timeoutMs = 15_000, maxBytes = 14 * 1
       req.destroy(toErr);
       finish(toErr);
     }, timeoutMs);
+    if (typeof deadlineTimer.unref === 'function') deadlineTimer.unref();
     req.setTimeout(timeoutMs, () => {
       const toErr = new Error('Request timed out');
       req.destroy(toErr);
@@ -560,9 +555,13 @@ export function parsePythonJsonTail(stdout, reviver = undefined) {
  */
 export async function handleCrud(req, res, url, sub, spec) {
   if (url.pathname !== spec.path) return false;
-  const { key, rateKey, rateLimit = 40, maxBytes = 64 * 1024, list, create, remove, idParam = 'id', parse } = spec;
+  const { key, rateKey, rateLimit = 40, maxBytes = 64 * 1024, list, create, remove, idParam = 'id', parse, etagVersion = null } = spec;
 
   if (req.method === 'GET') {
+    if (typeof etagVersion === 'function') {
+      const ver = etagVersion();
+      if (trySendNotModified(req, res, `crud|${spec.path}|${sub}|${ver}`)) return true;
+    }
     return sendJson(res, { ok: true, [key]: list(sub) });
   }
   if (req.method === 'POST') {

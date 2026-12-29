@@ -340,8 +340,8 @@ const NAV_GROUPS = [
       {
         id: 'intraday',
         label: 'Intraday 5m',
-        desc: 'Nifty 50 5-min candles (3d), live strategies & daily trade book',
-        keywords: 'intraday 5m 5-min candles nifty 50 live chart vwap ema supertrend orb bollinger macd buy sell reversal trade book 2 min',
+        desc: 'Nifty 50 5-min candles (15d), realtime Kite WS & daily trade book',
+        keywords: 'intraday 5m 5-min candles nifty 50 live chart websocket vwap ema200 cpr supertrend orb bollinger macd buy sell reversal trade book 15d',
       },
       {
         id: 'indices',

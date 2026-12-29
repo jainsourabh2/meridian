@@ -30,12 +30,12 @@ after(() => {
 });
 
 describe('SQLite schema integrity', () => {
-  it('contains all 46 expected application tables', () => {
+  it('contains all 47 expected application tables', () => {
     const expected = [
       'api_metrics', 'broker_holdings', 'cashflows', 'closed_trades', 'conviction_checklists', 'corporate_actions',
       'earnings_notes', 'enrichment_cache', 'family_members', 'filing_notes', 'financial_goals', 'global_market_snapshots', 'holdings',
       'index_benchmarks', 'index_charts', 'index_stocks',
-      'insider_deals', 'instruments', 'intraday_candles', 'intraday_trade_book', 'ipos', 'market_instruments', 'meta', 'news_items', 'notification_channels',
+      'insider_deals', 'instruments', 'intraday_candles', 'intraday_trade_book', 'ipo_video_analyses', 'ipos', 'market_instruments', 'meta', 'news_items', 'notification_channels',
       'other_assets', 'paper_portfolios', 'paper_trades', 'portfolio_snapshots', 'rebalance_targets', 'saved_views', 'shared_snapshots',
       'sips', 'tax_lots', 'trade_journal', 'trailing_stops', 'us_index_charts', 'us_index_stocks',
       'user_alerts', 'user_brokers', 'user_charts',
@@ -43,7 +43,7 @@ describe('SQLite schema integrity', () => {
     ];
     const rows = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all();
     const names = new Set(rows.map((r) => r.name));
-    assert.equal(names.size, 46, `Expected 46 tables, got ${names.size}`);
+    assert.equal(names.size, 47, `Expected 47 tables, got ${names.size}`);
     for (const t of expected) {
       assert.ok(names.has(t), `Missing table: ${t}`);
     }
@@ -2739,51 +2739,73 @@ describe('DB wealth & analytics CRUD, isolation, and hardening', () => {
     assert.equal(store.listIntradayTradeBook(TEST_SUB, { nowDate: day2Morning, status: 'STOP', strategyId: 'gap_fill_reversion' }).items.length, 1);
   });
 
-  it('retains prior session 5m candles across incremental pulls while enforcing the 3-day rolling cap', () => {
+  it('retains prior session 5m candles across incremental pulls while enforcing the 15-day rolling cap and aggregates live Kite WS ticks into exact 5m buckets', async () => {
     const sym = 'EVALTEST5M';
-    // Day 1 (Dec 22) + Day 2 (Dec 23) initial candles
-    store.upsertIntradayCandlesBatch([
-      {
-        sym,
-        name: 'Eval Test 5m',
-        sector: 'IT',
-        candles: [
-          { ts: 1797911100, o: 100, h: 102, l: 99, c: 101, v: 1000 },   // 2026-12-22 09:15 IST
-          { ts: 1797997500, o: 101, h: 104, l: 100, c: 103, v: 1200 }, // 2026-12-23 09:15 IST
-        ],
-      },
-    ], { stampPullMeta: false });
+    // Push 15 initial distinct IST days (Dec 01..Dec 15)
+    const baseSec = Math.floor(Date.parse('2026-12-01T09:15:00+05:30') / 1000);
+    const first14 = Array.from({ length: 14 }, (_, d) => ({
+      ts: baseSec + d * 86400,
+      o: 100 + d,
+      h: 102 + d,
+      l: 99 + d,
+      c: 101 + d,
+      v: 1000 + d * 10,
+    }));
+    store.upsertIntradayCandlesBatch([{ sym, name: 'Eval Test 5m', sector: 'IT', candles: first14 }], { stampPullMeta: false });
 
-    // Incremental pull returning ONLY Day 3 (Dec 24) must preserve Dec 22 & Dec 23 candles
+    // Incremental pull returning ONLY Day 15 must preserve Days 1..14
     store.upsertIntradayCandlesBatch([
-      {
-        sym,
-        name: 'Eval Test 5m',
-        sector: 'IT',
-        candles: [
-          { ts: 1798083900, o: 103, h: 106, l: 102, c: 105, v: 900 },  // 2026-12-24 09:15 IST
-        ],
-      },
+      { sym, name: 'Eval Test 5m', sector: 'IT', candles: [{ ts: baseSec + 14 * 86400, o: 114, h: 116, l: 113, c: 115, v: 1200 }] },
     ], { stampPullMeta: false });
-    const afterInc = store.getIntradayCandleRow(sym);
-    assert.deepEqual(afterInc.days, ['2026-12-22', '2026-12-23', '2026-12-24']);
-    assert.equal(afterInc.candleCount, 3);
-    assert.equal(afterInc.prevClose, 103, 'prevClose should fall back to previous session last bar when omitted');
+    const after15 = store.getIntradayCandleRow(sym);
+    assert.equal(after15.days.length, 15);
+    assert.equal(after15.days[0], '2026-12-01');
+    assert.equal(after15.days[14], '2026-12-15');
+    assert.equal(after15.candleCount, 15);
+    assert.equal(after15.prevClose, 114, 'prevClose should fall back to previous session last bar when omitted');
 
-    // Day 4 (Dec 25) pull must drop oldest day (Dec 22) and retain exactly 3 days
+    // Day 16 pull must drop oldest day (Dec 01) and retain exactly 15 days (Dec 02..Dec 16)
     store.upsertIntradayCandlesBatch([
-      {
-        sym,
-        name: 'Eval Test 5m',
-        sector: 'IT',
-        candles: [
-          { ts: 1798170300, o: 105, h: 108, l: 104, c: 107, v: 1100 }, // 2026-12-25 09:15 IST
-        ],
-      },
+      { sym, name: 'Eval Test 5m', sector: 'IT', candles: [{ ts: baseSec + 15 * 86400, o: 115, h: 118, l: 114, c: 117, v: 1300 }] },
     ], { stampPullMeta: false });
-    const after4th = store.getIntradayCandleRow(sym);
-    assert.deepEqual(after4th.days, ['2026-12-23', '2026-12-24', '2026-12-25']);
-    assert.equal(after4th.candleCount, 3);
+    const after16 = store.getIntradayCandleRow(sym);
+    assert.equal(after16.days.length, 15);
+    assert.equal(after16.days[0], '2026-12-02');
+    assert.equal(after16.days[14], '2026-12-16');
+    assert.equal(after16.candleCount, 15);
+
+    // Realtime Kite WebSocket 5m aggregator: in-place forming bar, incremental volume delta, 15:30 fold, rollover & flush
+    const { ingestKiteTickBatch, flushIntradayWsBarsNow, resetIntradayWsEngine } = await import('../server/utils/intradayWsEngine.mjs');
+    resetIntradayWsEngine();
+    const allow = new Set([sym]);
+    const t1 = Math.floor(Date.parse('2026-12-16T09:16:10+05:30') / 1000);
+    const t2 = Math.floor(Date.parse('2026-12-16T09:18:45+05:30') / 1000);
+    const t3 = Math.floor(Date.parse('2026-12-16T09:20:05+05:30') / 1000);
+    const tick1 = { sym, ltp: 119.5, volume: 50000, exchangeTs: t1, close: 115 };
+    const r1 = ingestKiteTickBatch([tick1], { allowedNiftySyms: allow, persist: false });
+    assert.equal(r1.updated, 1);
+    assert.equal(tick1.bar.istTime, '09:15', '09:16:10 tick must fold into 09:15 bucket');
+    assert.equal(tick1.bar.h, 119.5);
+    assert.equal(tick1.bar.v, 1300, 'First WS tick mid-session must anchor cumulative vol without spiking bar volume');
+
+    const tick2 = { sym, ltp: 113.2, volume: 51250, exchangeTs: t2, close: 115 };
+    ingestKiteTickBatch([tick2], { allowedNiftySyms: allow, persist: false });
+    assert.equal(tick2.bar.istTime, '09:15');
+    assert.equal(tick2.bar.l, 113.2);
+    assert.equal(tick2.bar.v, 2550, 'Subsequent WS tick must add exact incremental volume delta (1250)');
+
+    const tick3 = { sym, ltp: 121.0, volume: 52000, exchangeTs: t3, close: 115 };
+    const r3 = ingestKiteTickBatch([tick3], { allowedNiftySyms: allow, persist: false });
+    assert.equal(r3.rolledOver, true, '09:20:05 tick must roll over to fresh 09:20 5m bar');
+    assert.equal(tick3.bar.istTime, '09:20');
+    assert.equal(tick3.bar.o, 121.0);
+    assert.equal(tick3.bar.v, 750);
+
+    flushIntradayWsBarsNow();
+    const persistedAfterWs = store.getIntradayCandleRow(sym);
+    assert.equal(persistedAfterWs.candles[persistedAfterWs.candles.length - 1].istTime, '09:20');
+    assert.equal(persistedAfterWs.ltp, 121.0);
+    resetIntradayWsEngine();
     db.prepare('DELETE FROM intraday_candles WHERE sym = ?').run(sym);
   });
 
@@ -5451,6 +5473,244 @@ describe('Consolidated Security Audit backend & DB regressions (H1, H3, H4, M1-M
           assert.equal(store.updateOtherAssetNav(wlSub12, navAsset27, { nav: 2e9, navDate: '2026-12-26' }), false);
           db.prepare("INSERT OR REPLACE INTO ipos (id, name, market, status, open_date, close_date, listing_date) VALUES ('us-flip-27', 'US Flip 27', 'US', 'upcoming', '2020-01-01', NULL, '2020-01-15')").run();
           assert.equal(store.pruneExpiredIpos(14, { force: true }).flipped, 1);
+
+          // Security audit regressions: enforceVerifiedReady strips forged market fields, parseCookies first-wins, prompts avoid inline cash/fx, WS engine fail-closed & rollover preservation
+          store.saveWatchlist(wlSub12, [{ sym: 'SECWL28', market: 'IN', exch: 'NSE', status: 'ready', ltp: 1500, signal: 'Buy', score: 75, tech: { rsi: 55 } }]);
+          const forgedWl = store.saveWatchlist(wlSub12, [
+            { sym: 'SECWL28', market: 'IN', exch: 'NSE', status: 'ready', ltp: 99999, signal: 'Strong Buy', score: 99, targetBuy: 1400, tech: { rsi: 10 } },
+            { sym: 'NEWFORGE28', market: 'IN', exch: 'NSE', status: 'ready', ltp: 88888, signal: 'Strong Buy', score: 99 },
+          ], { enforceVerifiedReady: true });
+          const kept28 = forgedWl.items.find((x) => x.sym === 'SECWL28');
+          const new28 = forgedWl.items.find((x) => x.sym === 'NEWFORGE28');
+          assert.equal(kept28.ltp, 1500, 'enforceVerifiedReady must preserve DB ltp on ready watchlist item');
+          assert.equal(kept28.targetBuy, 1400, 'enforceVerifiedReady must still allow user-editable targetBuy');
+          assert.equal(new28.status, 'pending_fetch');
+          assert.equal(new28.ltp, undefined, 'enforceVerifiedReady must strip forged market fields on new watchlist items');
+          const { parseCookies: pc28 } = await import('../server/security.mjs');
+          assert.equal(pc28({ headers: { cookie: 'kitedesk_session=first; kitedesk_session=tossed' } }).kitedesk_session, 'first', 'parseCookies must follow RFC 6265 first-cookie-wins');
+          const { buildZerodhaSyncPrompt: bz28, buildIndmoneySyncPrompt: bi28 } = await import('../server/prompts.mjs');
+          const zp28 = bz28('eval_u28', 'u@example.com', { allocateTemp: false });
+          const ip28 = bi28('eval_u28', 'u@example.com', { allocateTemp: false });
+          assert.ok(!zp28.includes('--cash <') && !ip28.includes('--usd-inr <'), 'Sync prompts must pass cash/usd_inr via --meta-file instead of inline shell flags');
+          assert.throws(() => bz28('', 'u@example.com', { allocateTemp: false }), /Invalid userSub/);
+          const { ingestKiteTickBatch: ikb28, resetIntradayWsEngine: rwe28 } = await import('../server/utils/intradayWsEngine.mjs');
+          rwe28();
+          const emptyFilt28 = ikb28([{ sym: 'PRIVSYM28', ltp: 500, ts: Date.parse('2026-12-24T10:05:00+05:30') }], { allowedNiftySyms: new Set(), persist: false });
+          assert.equal(emptyFilt28.updated, 0, 'ingestKiteTickBatch must fail closed when allowedNiftySyms is an empty Set');
+          rwe28();
+
+          // Live-price Trade Book backend regressions: foldLiveQuoteInto5mResult, multi-strategy logged sync, and syncAndListIntradayTradeBook
+          const {
+            foldLiveQuoteInto5mResult,
+            syncAndListIntradayTradeBook,
+            invalidateIntradayCache,
+          } = await import('../server/utils/intradayFetcher.mjs');
+          const { hasDirtyIntradayWsBars, flushIntradayWsBarsIfDirty } = await import('../server/utils/intradayWsEngine.mjs');
+
+          const fBaseTs = Math.floor(Date.parse('2026-12-28T10:05:00+05:30') / 1000);
+          const fParsed = {
+            sym: 'RELIANCE',
+            prevClose: 1000,
+            ltp: 1010,
+            candles: [
+              { ts: fBaseTs - 300, istDate: '2026-12-28', istTime: '10:00', o: 1002, h: 1008, l: 1000, c: 1006, v: 5000 },
+              { ts: fBaseTs, istDate: '2026-12-28', istTime: '10:05', o: 1006, h: 1012, l: 1005, c: 1010, v: 6000 },
+            ],
+          };
+          const foldedSame = foldLiveQuoteInto5mResult(fParsed, 1025, Date.parse('2026-12-28T10:08:30+05:30'));
+          assert.equal(foldedSame.candles.length, 2, 'Live quote in same 5m window must update forming candle in place');
+          assert.equal(foldedSame.candles[1].h, 1025);
+          assert.equal(foldedSame.candles[1].c, 1025);
+          assert.equal(foldedSame.ltp, 1025);
+          assert.equal(foldedSame.dayPct, 2.5);
+          const foldedNext = foldLiveQuoteInto5mResult(fParsed, 1030, Date.parse('2026-12-28T10:11:15+05:30'));
+          assert.equal(foldedNext.candles.length, 3, 'Live quote in next 5m bucket must append single 10:10 bar');
+          assert.equal(foldedNext.candles[2].istTime, '10:10');
+          assert.equal(foldedNext.ltp, 1030);
+
+          // listLoggedIntradayTradeBookStrategies returns all distinct logged strategies for user
+          const tbLiveDay = '2026-12-28';
+          const tbLiveNow = new Date('2026-12-28T10:15:00+05:30');
+          store.syncIntradayTradeBookForUser(wlSub12, [
+            {
+              tradeDate: tbLiveDay, symbol: 'RELIANCE', strategyId: 'gap_fill_reversion', strategyName: 'Opening Gap-Fill Mean Reversion',
+              signal: 'BUY', isReversal: false, candleTs: fBaseTs, candleTimeIst: '10:05',
+              price: 1000, stopLoss: 985, target: 1030, reason: 'Gap-Fill', status: 'OPEN', exitPrice: 1005, exitTs: fBaseTs, exitTimeIst: '10:05', pnlPct: 0.5,
+            },
+            {
+              tradeDate: tbLiveDay, symbol: 'TCS', strategyId: 'ttm_squeeze_break', strategyName: 'TTM Volatility Squeeze Breakout',
+              signal: 'SELL', isReversal: false, candleTs: fBaseTs, candleTimeIst: '10:05',
+              price: 4000, stopLoss: 4050, target: 3920, reason: 'Squeeze', status: 'OPEN', exitPrice: 3990, exitTs: fBaseTs, exitTimeIst: '10:05', pnlPct: 0.25,
+            },
+          ], { nowDate: tbLiveNow, ignoreClearedWatermark: true });
+          const loggedStrats = store.listLoggedIntradayTradeBookStrategies(wlSub12, tbLiveDay);
+          assert.equal(loggedStrats.includes('gap_fill_reversion'), true);
+          assert.equal(loggedStrats.includes('ttm_squeeze_break'), true);
+
+          // syncAndListIntradayTradeBook returns stats & handles invalid filter cleanly
+          invalidateIntradayCache();
+          const liveTbResp = syncAndListIntradayTradeBook(wlSub12, { nowDate: tbLiveNow });
+          assert.ok(liveTbResp.stats && typeof liveTbResp.stats.total === 'number', 'syncAndListIntradayTradeBook must return computed stats');
+          const invalidTbResp = syncAndListIntradayTradeBook(wlSub12, { symbol: 'BAD!', nowDate: tbLiveNow });
+          assert.deepEqual(invalidTbResp.items, [], 'Invalid symbol filter must still return empty items');
+          assert.equal(hasDirtyIntradayWsBars(), false);
+          assert.equal(flushIntradayWsBarsIfDirty(0).flushed, 0);
+
+          // End-to-end audit backend regressions: NSE+BSE dual-exchange volume isolation, rawCandles live fold, REST reconcile across WS rollover, needsPostCloseReconcile
+          const { needsPostCloseReconcile } = await import('../server/utils/intradayFetcher.mjs');
+          rwe28();
+          const nseTok = 738561;
+          const bseTok = 128083204;
+          const tColl = Date.parse('2026-12-28T10:05:10+05:30');
+          const collTicks = [
+            { token: nseTok, sym: 'SYNTHCOLL28', exch: 'NSE', ltp: 1700, volume: 10_000_000, ts: tColl },
+            { token: bseTok, sym: 'SYNTHCOLL28', exch: 'BSE', ltp: 1699, volume: 250_000, ts: tColl + 1000 },
+            { token: nseTok, sym: 'SYNTHCOLL28', exch: 'NSE', ltp: 1701, volume: 10_005_000, ts: tColl + 2000 },
+          ];
+          const c1 = ikb28(collTicks, { allowedNiftySyms: new Set(['SYNTHCOLL28']), allowedNiftyTokens: new Set([nseTok]), nowMs: tColl + 2000, persist: false });
+          assert.equal(c1.updated, 2, 'BSE tick for a Nifty 50 stock must be ignored by intraday WS engine');
+          assert.equal(collTicks[1].bar, undefined, 'Rejected BSE tick must not receive an NSE bar snapshot');
+          assert.equal(collTicks[2].bar?.v, 5000, 'BSE cumulative volume must not reset NSE lastCumVol or inflate NSE bar volume');
+          assert.equal(collTicks[2].bar?.l, 1700, 'BSE price must not contaminate NSE bar low');
+          rwe28();
+
+          // Authoritative REST pull must still replace a completed WS bar even after WS has rolled into the next 5m bucket
+          const restRollSym = 'SYNTHROLL28';
+          try {
+            const b1000 = Math.floor(Date.parse('2026-12-28T10:00:00+05:30') / 1000);
+            const b1005 = b1000 + 300;
+            store.upsertIntradayCandlesBatch([{
+              sym: restRollSym,
+              name: 'Synth Roll',
+              sector: 'IT',
+              ltp: 1010,
+              prevClose: 1000,
+              candles: [
+                { ts: b1000, istDate: '2026-12-28', istTime: '10:00', o: 1000, h: 1005, l: 999, c: 1004, v: 999999999 },
+                { ts: b1005, istDate: '2026-12-28', istTime: '10:05', o: 1004, h: 1010, l: 1003, c: 1010, v: 500 },
+              ],
+            }], { triggerSource: 'kite_ws_live', stampPullMeta: false });
+            store.upsertIntradayCandlesBatch([{
+              sym: restRollSym,
+              name: 'Synth Roll',
+              sector: 'IT',
+              ltp: 1004,
+              prevClose: 1000,
+              candles: [
+                { ts: b1000, istDate: '2026-12-28', istTime: '10:00', o: 1000, h: 1006, l: 998, c: 1004, v: 12345 },
+              ],
+            }], { triggerSource: 'scheduled_reconcile', stampPullMeta: false });
+            const mergedRoll = store.getIntradayCandleRow(restRollSym);
+            const healed1000 = mergedRoll?.candles?.find((c) => c.ts === b1000);
+            const kept1005 = mergedRoll?.candles?.find((c) => c.ts === b1005);
+            assert.equal(healed1000?.v, 12345, 'Authoritative REST pull must overwrite inflated WS volume on completed bar even when WS already rolled to 10:05');
+            assert.equal(kept1005?.c, 1010, 'Newer WS forming bar must remain intact when REST reconciles an earlier completed bar');
+          } finally {
+            db.prepare('DELETE FROM intraday_candles WHERE sym = ?').run(restRollSym);
+          }
+
+          const foldedWithRaw = foldLiveQuoteInto5mResult(
+            { ...fParsed, rawCandles: fParsed.candles.slice() },
+            1026.5,
+            Date.parse('2026-12-28T10:08:30+05:30')
+          );
+          assert.equal(foldedWithRaw.rawCandles.length, 3, 'foldLiveQuoteInto5mResult must append live tick to rawCandles');
+          assert.equal(foldedWithRaw.rawCandles[2].c, 1026.5);
+
+          assert.equal(needsPostCloseReconcile({ lastPulledAt: '2026-12-28T09:57:00.000Z' }, Date.parse('2026-12-28T15:32:00+05:30')), true, 'Should require post-close reconcile at 15:32 IST when last pull was 15:27 IST');
+          assert.equal(needsPostCloseReconcile({ lastPulledAt: '2026-12-28T10:02:00.000Z' }, Date.parse('2026-12-28T15:33:00+05:30')), false, 'Should skip post-close reconcile once pulled after 15:31 IST');
+
+          // IPO YouTube video matcher, RSS parser, and ipo_video_analyses DB persistence regressions
+          const { matchVideosToIpos, parseYoutubeRssXml } = await import('../server/utils/ipoVideoScanner.mjs');
+          const rssSample = `<feed><entry><yt:videoId>SlfUMqgZ4S8</yt:videoId><title>Oswal Cables IPO Review | Oswal Cables IPO latest GMP | Transline Technologies | Upcoming IPO GMP</title><published>2026-12-27T17:12:15+00:00</published></entry><entry><yt:videoId>bad</yt:videoId><title>Invalid ID</title></entry></feed>`;
+          const rssParsed = parseYoutubeRssXml(rssSample);
+          assert.equal(rssParsed.length, 1);
+          assert.equal(rssParsed[0].videoId, 'SlfUMqgZ4S8');
+
+          const mockIpos = [
+            { id: 'test-oswal', name: 'Oswal Cables Ltd.', market: 'IN' },
+            { id: 'test-transline', name: 'Transline Technologies Ltd.', market: 'IN' },
+            { id: 'test-supreet', name: 'Supreet Chemicals Ltd.', market: 'IN' },
+            { id: 'test-sagar', name: 'Sagar Defence Engineering Ltd.', market: 'IN' },
+            { id: 'test-krishna', name: 'Krishna Buildspace Ltd.', market: 'IN' },
+            { id: 'test-anjali', name: 'Anjali Labtech Ltd.', market: 'IN' },
+            { id: 'test-us', name: 'Oswal US Corp', market: 'US' },
+          ];
+          const mockVideos = [
+            { videoId: 'SlfUMqgZ4S8', title: 'Oswal Cables IPO Review | Oswal Cables IPO latest GMP | Transline Technologies | Upcoming IPO GMP' },
+            { videoId: 'YHCNDam2g9A', title: '3 IPO comparison | Supreet chemicals vs sagar Defence vs Krishna Buildspace | Latest IPO GMP' },
+            { videoId: 'c6YRNAzgbfM', title: 'Anjali Labtech IPO Listing Day Strategy | Upcoming IPO | IPO allotment' },
+          ];
+          const vidMatches = matchVideosToIpos(mockVideos, mockIpos);
+          const pairSet = new Set(vidMatches.map((m) => `${m.ipo.id}:${m.video.videoId}:${m.video.videoType}`));
+          assert.equal(pairSet.has('test-oswal:SlfUMqgZ4S8:review'), true, 'Primary subject Oswal Cables must match');
+          assert.equal(pairSet.has('test-transline:SlfUMqgZ4S8:review'), false, 'Trailing SEO tag Transline Technologies must NOT false-match Oswal review');
+          assert.equal(pairSet.has('test-us:SlfUMqgZ4S8:review'), false, 'US IPOs must never match India YouTube channel videos');
+          assert.equal(pairSet.has('test-supreet:YHCNDam2g9A:comparison'), true);
+          assert.equal(pairSet.has('test-sagar:YHCNDam2g9A:comparison'), true);
+          assert.equal(pairSet.has('test-krishna:YHCNDam2g9A:comparison'), true);
+          assert.equal(pairSet.has('test-anjali:c6YRNAzgbfM:listing_strategy'), true);
+
+          const testIpoVidId = 'eval_ipo_vid_2026';
+          try {
+            const wRes = store.upsertIpoVideoAnalyses([
+              { ipoId: testIpoVidId, videoId: 'bad_id', verdictCode: 'AVOID', summary: 'Should reject' },
+              {
+                ipoId: testIpoVidId, videoId: 'AbCdEfGhIj1', videoTitle: 'Eval IPO Review', videoType: 'review',
+                publishedAt: '2026-12-27T10:00:00Z', verdictCode: 'APPLY_BOTH', verdictLabel: 'Apply Both',
+                expectedListingGain: '20–30%', summary: 'Deep LLM review summary', keyPositives: ['Strong ROE'], keyRisks: ['High P/E'],
+                analysisSource: 'llm_transcript',
+              },
+              {
+                ipoId: testIpoVidId, videoId: 'AbCdEfGhIj2', videoTitle: 'Eval IPO Listing Day Strategy', videoType: 'listing_strategy',
+                publishedAt: '2026-12-28T08:00:00Z', verdictCode: 'APPLY_BOTH', verdictLabel: 'Listing Plan',
+                listingStrategy: 'Book 50% on listing, hold 50%', summary: 'Listing strategy summary',
+                analysisSource: 'llm_transcript',
+              },
+            ]);
+            assert.equal(wRes.written, 2, 'Only valid 11-char YouTube video IDs should persist');
+            // auto_transcript must NOT downgrade an existing llm_transcript row
+            store.upsertIpoVideoAnalyses([{
+              ipoId: testIpoVidId, videoId: 'AbCdEfGhIj1', videoTitle: 'Eval IPO Review', videoType: 'review',
+              verdictCode: 'NEUTRAL', verdictLabel: 'Preview', summary: 'Auto preview should not overwrite LLM',
+              analysisSource: 'auto_transcript',
+            }]);
+            const rowsBack = store.listIpoVideoAnalyses(testIpoVidId);
+            assert.equal(rowsBack.length, 2);
+            const revRow = rowsBack.find((r) => r.videoId === 'AbCdEfGhIj1');
+            assert.equal(revRow?.verdictCode, 'APPLY_BOTH', 'auto_transcript must not overwrite llm_transcript verdict');
+            assert.equal(revRow?.videoUrl, 'https://www.youtube.com/watch?v=AbCdEfGhIj1');
+            const summaryObj = store.buildIpoVideoSummary(rowsBack);
+            assert.equal(summaryObj?.verdictCode, 'APPLY_BOTH');
+            assert.equal(summaryObj?.listingStrategy, 'Book 50% on listing, hold 50%');
+            assert.equal(summaryObj?.videoCount, 2);
+
+            // #68-4 regression: pruneExpiredIpos must cascade orphan ipo_video_analyses cleanup
+            const expIpoId = 'eval_expired_ipo_prune_2025';
+            try {
+              db.prepare(
+                `INSERT OR REPLACE INTO ipos (id, name, sym, market, status, close_date, listing_date)
+                 VALUES (?, 'Expired Eval IPO', 'EXPEVAL', 'IN', 'closed', '2025-01-01', '2025-01-05')`
+              ).run(expIpoId);
+              store.upsertIpoVideoAnalyses([{
+                ipoId: expIpoId, videoId: 'ZyXwVuTsRq9', videoTitle: 'Expired IPO Review', videoType: 'review',
+                verdictCode: 'AVOID', summary: 'Expired', analysisSource: 'llm_transcript',
+              }]);
+              assert.equal(store.listIpoVideoAnalyses(expIpoId).length, 1);
+              store.pruneExpiredIpos(14, '2026-12-28');
+              assert.equal(store.listIpoVideoAnalyses(expIpoId).length, 0, 'pruneExpiredIpos must delete orphaned ipo_video_analyses rows');
+            } finally {
+              db.prepare('DELETE FROM ipo_video_analyses WHERE ipo_id = ?').run(expIpoId);
+              db.prepare('DELETE FROM ipos WHERE id = ?').run(expIpoId);
+            }
+
+            // #68-5 regression: getKiteTickerStatus defaults isAdmin=false (fail-closed)
+            const { getKiteTickerStatus } = await import('../server/utils/kiteTicker.mjs');
+            const defaultKtStatus = getKiteTickerStatus();
+            assert.equal('lastError' in defaultKtStatus ? defaultKtStatus.lastError : null, null, 'getKiteTickerStatus() with default args must fail closed (isAdmin=false)');
+          } finally {
+            db.prepare('DELETE FROM ipo_video_analyses WHERE ipo_id = ?').run(testIpoVidId);
+          }
         } finally {
           store.deleteUserAccount(wlSub12);
         }
