@@ -7,6 +7,7 @@ export const KITE_API_KEY_RE = /^[A-Za-z0-9]{8,40}$/;
 export const KITE_SECRET_RE = /^[A-Za-z0-9]{12,80}$/;
 export const KITE_REQ_TOKEN_RE = /^[A-Za-z0-9]{12,80}$/;
 export const KITE_INSTRUMENT_RE = /^[A-Z]{2,10}:[A-Z0-9][A-Z0-9._&-]{0,23}$/;
+export const KITE_QUOTE_INSTRUMENT_RE = /^[A-Z]{2,10}:[A-Z0-9](?:[A-Z0-9._&-]| [A-Z0-9]){0,28}$/;
 const KITE_RESET_HHMM_IST = '06:00';
 const ISO_TS_WITH_TZ_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:?\d{2})$/;
 const ISO_NAIVE_TS_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?$/;

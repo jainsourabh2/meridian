@@ -2767,5 +2767,12 @@ describe('Static security & UI contract invariants', () => {
     assert.ok(stratSrc.includes('MAX_ORB_ADR_USED_EXHAUSTION = 0.95') && stratSrc.includes('b.c > oLo && b.c > vw'), 'evalOrbTrap must enforce ADR <= 95% and VWAP confirmation');
     assert.ok(stratSrc.includes('adx == null || adx < 12 || adx > 28') && stratSrc.includes('stD === 1 && bar15Trend >= 0'), 'evalTtmSqueeze must enforce warmed-up ADX 12-28 and SuperTrend+15m HTF alignment');
     assert.ok(stratSrc.includes('(vw3 == null || vw <= vw3)') && stratSrc.includes('gapPct >= -0.25') && stratSrc.includes('abVwapPct >= 42'), 'evalVwapReclaim, evalMacdTight, and evalBbRangeReversion must retain forensic turnaround, counter-gap, and side-breadth guards');
+
+    // 38. Nifty & BankNifty Option Chain invariants: apiGet/apiPost only, unmount/race guards, role="alert", strict route validation & readBody limit
+    const ocTabSrc = read('src/components/OptionChainTab.jsx');
+    assert.ok(ocTabSrc.includes("apiGet(`/api/market/option-chain?") && ocTabSrc.includes("apiPost('/api/market/option-chain/refresh'") && !ocTabSrc.includes('fetch('), 'OptionChainTab must use apiGet/apiPost and never raw fetch');
+    assert.ok(ocTabSrc.includes('useMountedRef') && ocTabSrc.includes('reqSeqRef') && ocTabSrc.includes('role="alert"'), 'OptionChainTab must guard async state updates and expose accessible error alerts');
+    const ocRouteSrc = read('server/routes/optionChain.mjs');
+    assert.ok(ocRouteSrc.includes("'/api/market/option-chain'") && ocRouteSrc.includes("'/api/market/option-chain/refresh'") && ocRouteSrc.includes('readBody(req, 4 * 1024)') && ocRouteSrc.includes('optchain_get:') && ocRouteSrc.includes('optchain_ref:'), 'Option Chain routes must enforce rate limits, strict symbol/expiry/strikes validation, and explicit readBody byte limits');
   });
 });

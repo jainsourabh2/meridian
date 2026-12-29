@@ -28,6 +28,7 @@ const PulseTab = lazy(TAB_LOADERS.pulse);
 const WealthTab = lazy(TAB_LOADERS.wealth);
 const GlobalCuesTab = lazy(TAB_LOADERS.globalcues);
 const IntradayTab = lazy(TAB_LOADERS.intraday);
+const OptionChainTab = lazy(TAB_LOADERS.optionchain);
 const NiftyIndicesTab = lazy(TAB_LOADERS.indices);
 
 function TabRouter({
@@ -404,6 +405,13 @@ function TabRouter({
             liveStreamStatus={liveStreamStatus}
             liveTicks={liveTicks}
             onToggleLiveStream={onToggleLiveStream}
+          />
+        )}
+
+        {tab === 'optionchain' && (
+          <OptionChainTab
+            marketStatus={marketStatus}
+            onToast={showToast}
           />
         )}
 

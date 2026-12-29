@@ -7,6 +7,12 @@ const INDICATOR_SYNC_META_KEY = 'indicator_eod_sync_json';
 const INDICATOR_HEALTH_META_KEY = 'indicator_health_json';
 const KITE_CONNECT_META_KEY = 'kite_connect_config_json';
 const IPO_VIDEO_SCAN_META_KEY = 'ipo_video_scan_json';
+const OPTION_CHAIN_META_KEYS = new Set([
+  'option_chain_nfo_master_json',
+  'option_chain_snap_nifty_json',
+  'option_chain_snap_banknifty_json',
+  'option_chain_prevoi_json',
+]);
 
 function mapGlobalSnapshotRow(r) {
   if (!r) return null;
@@ -351,4 +357,20 @@ export function hasScheduledIpoVideoScanForDay(day) {
   if (!safeDay) return false;
   const cur = getIpoVideoScanMeta();
   return cur.lastScheduledDay === safeDay;
+}
+
+export function getOptionChainMeta(metaKey) {
+  if (!OPTION_CHAIN_META_KEYS.has(metaKey)) return null;
+  const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(metaKey);
+  const parsed = parseJsonSafe(row?.value, null);
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? stripUnsafeKeys(parsed) : null;
+}
+
+export function saveOptionChainMeta(metaKey, payload) {
+  if (!OPTION_CHAIN_META_KEYS.has(metaKey)) return null;
+  const safeObj = payload && typeof payload === 'object' && !Array.isArray(payload) ? stripUnsafeKeys(payload) : {};
+  db.prepare(
+    'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+  ).run(metaKey, JSON.stringify(safeObj));
+  return safeObj;
 }

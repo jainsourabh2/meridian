@@ -8,6 +8,7 @@ import { isPlainObject, requestPinnedHttps, resolvePublicHttpsTarget } from './h
 import {
   KITE_API_KEY_RE,
   KITE_INSTRUMENT_RE,
+  KITE_QUOTE_INSTRUMENT_RE,
   KITE_SECRET_RE,
   extractKiteRequestToken,
   getKiteExpiresHint,
@@ -432,6 +433,110 @@ export async function fetchKiteOhlcQuotes(instruments = []) {
     }
   }
   return { ok: true, data: combined };
+}
+
+/**
+ * Fetch batched full quotes (LTP, OHLC, Volume, OI, oi_day_high/low, depth) from api.kite.trade/quote.
+ * Supports NSE index names (e.g. "NSE:NIFTY 50", "NSE:NIFTY BANK", "NSE:INDIA VIX") and NFO derivatives.
+ */
+export async function fetchKiteFullQuotes(instruments = []) {
+  const cleanList = [...new Set(
+    (Array.isArray(instruments) ? instruments : [])
+      .map((s) => String(s || '').trim().toUpperCase().replace(/\s+/g, ' '))
+      .filter((s) => KITE_QUOTE_INSTRUMENT_RE.test(s))
+  )];
+  if (!cleanList.length) return { ok: true, data: {} };
+
+  const combined = {};
+  const CHUNK = 450;
+  for (let i = 0; i < cleanList.length; i += CHUNK) {
+    if (i > 0) {
+      await new Promise((r) => setTimeout(r, KITE_QUOTE_CHUNK_GAP_MS));
+    }
+    const batch = cleanList.slice(i, i + CHUNK);
+    const qs = batch.map((inst) => `i=${encodeURIComponent(inst)}`).join('&');
+    const resp = await kiteApiRequest(`/quote?${qs}`, {
+      method: 'GET',
+      requireSession: true,
+      timeoutMs: 14_000,
+      maxBytes: 8 * 1024 * 1024,
+    });
+    if (!resp.ok) {
+      return { ok: false, tokenExpired: resp.tokenExpired, error: resp.error };
+    }
+    if (isPlainObject(resp.data)) {
+      Object.assign(combined, resp.data);
+    }
+  }
+  return { ok: true, data: combined };
+}
+
+/**
+ * Fetch the official daily NFO instruments CSV dump from api.kite.trade/instruments/NFO.
+ */
+export async function fetchKiteNfoInstrumentsCsv() {
+  const st = readKiteStateInternal();
+  const headers = { 'X-Kite-Version': '3', Accept: 'text/csv,*/*' };
+  if (st.sessionActive && st.apiKey && st.accessToken) {
+    headers.Authorization = `token ${st.apiKey}:${st.accessToken}`;
+  }
+  try {
+    const target = await resolveKiteApiTarget('/instruments/NFO');
+    const resp = await requestPinnedHttps(target, {
+      method: 'GET',
+      headers,
+      timeoutMs: 18_000,
+      maxBytes: 18 * 1024 * 1024,
+    });
+    if (!resp.ok || !resp.text || !resp.text.includes('instrument_token')) {
+      return {
+        ok: false,
+        status: resp.status || 502,
+        error: `Kite NFO instruments download failed (HTTP ${resp.status || 502}).`,
+      };
+    }
+    return { ok: true, csv: resp.text };
+  } catch (err) {
+    cachedKiteTarget = { target: null, expiresAt: 0 };
+    return {
+      ok: false,
+      status: 502,
+      error: String(err?.message || 'Kite NFO instruments request failed.').slice(0, 180),
+    };
+  }
+}
+
+/**
+ * Fetch daily historical candles WITH open interest (?oi=1) for an NFO contract token.
+ * Used to hydrate exact previous-session EOD Open Interest for Change-in-OI calculation.
+ */
+export async function fetchKiteHistoricalDailyWithOi(instrumentToken, { lookbackDays = 8 } = {}) {
+  const tok = optNum(instrumentToken);
+  if (tok == null || !Number.isInteger(tok) || tok <= 0) return { ok: false, error: 'Invalid instrument token' };
+  const rawLookback = optNum(lookbackDays);
+  const safeLookback = Math.max(2, Math.min(30, Math.floor(rawLookback != null && rawLookback > 0 ? rawLookback : 8)));
+  const toDay = formatIstQueryDate(new Date());
+  const fromDay = shiftIsoDate(toDay, -safeLookback);
+  if (!fromDay || !toDay) return { ok: false, error: 'Could not compute date window' };
+  const qs = `from=${encodeURIComponent(`${fromDay} 09:00:00`)}&to=${encodeURIComponent(`${toDay} 15:45:00`)}&oi=1`;
+  let resp = await kiteApiRequest(`/instruments/historical/${tok}/day?${qs}`, {
+    method: 'GET',
+    requireSession: true,
+    timeoutMs: 10_000,
+    maxBytes: 256 * 1024,
+  });
+  if (!resp.ok && resp.status === 429) {
+    await new Promise((r) => setTimeout(r, 1000));
+    resp = await kiteApiRequest(`/instruments/historical/${tok}/day?${qs}`, {
+      method: 'GET',
+      requireSession: true,
+      timeoutMs: 10_000,
+      maxBytes: 256 * 1024,
+    });
+  }
+  if (!resp.ok) return resp;
+  const candles = Array.isArray(resp.data?.candles) ? resp.data.candles : [];
+  return { ok: true, candles };
 }
 
 function formatIstQueryDate(date) {

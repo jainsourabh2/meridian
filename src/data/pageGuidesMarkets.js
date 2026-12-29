@@ -53,7 +53,33 @@ export const MARKETS_PAGE_GUIDES = {
       'When your daily Zerodha Kite Connect session is active, 15 trading days of official 5m history backfill automatically and live wss://ws.kite.trade ticks update active 5m candles and strategy evaluations in real time.',
       'Use Alpha Consensus for maximum 10-pillar net return or Trend Sniper for low-drawdown 9-pillar trend, liquidity-sweep & range entries with zero overnight gap-fade exposure; toggle EMA 200 and CPR to inspect multi-day structure.',
     ],
-    relatedTabs: ['globalcues', 'indices', 'technicals'],
+    relatedTabs: ['globalcues', 'optionchain', 'indices', 'technicals'],
+  },
+  optionchain: {
+    id: 'optionchain',
+    title: 'Nifty & BankNifty Option Chain & Deep Analysis',
+    group: 'Markets',
+    tagline: 'Official Kite NFO Option Chain for NIFTY 50 & BANKNIFTY with real-time Black-Scholes IV, Greeks, Max Pain, OI Walls, Dealer Net GEX, 25Δ IV Skew, and spot-derived scenario playbooks.',
+    summary:
+      'Analyze live NIFTY 50 and BANKNIFTY derivatives positioning directly from official Zerodha Kite Connect NFO quotes across all active weekly and monthly expiries. Every refresh computes Black-Scholes Implied Volatility and Greeks (Delta, Gamma, Theta, Vega), Overall/Near-Spot/Volume PCR, Call Resistance & Put Support OI Walls, Max Pain payout curve, Dealer Net Gamma Exposure (GEX) & Gamma Flip, ATM Straddle 1σ expected move from current spot, Futures Basis & Annualized Carry, 25-Delta IV Skew, 6 spot-derived institutional insights, and 3 read-only educational payoff playbooks.',
+    benefits: [
+      { title: 'Spot-anchored institutional positioning in one view', detail: 'Combines live Index Spot, Nearest Future Basis, India VIX regime, ATM Straddle 1σ expected move, and a 6-pillar Composite Derivatives Bias score (−100 to +100) so you read the full derivatives picture in seconds.' },
+      { title: 'Dealer Gamma (GEX), Max Pain & OI Wall Guardrails', detail: 'Reveals whether dealers are in Positive Gamma (volatility compression and pinning) or Negative Gamma (breakout acceleration), along with exact Support/Resistance OI walls and Max Pain pull.' },
+      { title: 'Interactive SVG visualizations & Strike Inspector', detail: 'Switch across OI Walls, IV Smile & Skew, and Dealer Net GEX + Max Pain charts, or click any strike row in the symmetric Calls | Strike | Puts table to inspect full Greeks, Intrinsic vs Time Value, and Bid/Ask liquidity.' },
+      { title: '1-click CSV & Markdown Deep Analysis export', detail: 'Export the live option chain grid as CSV or download a complete Markdown (.md) derivatives brief covering spot, expected range, key walls, insights, and playbooks.' },
+    ],
+    steps: [
+      { title: 'Pick NIFTY 50 or BANKNIFTY & an Active Expiry', detail: 'Toggle between NIFTY 50 and BANKNIFTY in the top toolbar, choose any active weekly or monthly expiry (with DTE count), and set your strike window (±10, ±15, or ±20 strikes around ATM).' },
+      { title: 'Read the Spot, Futures, VIX & Expected Move Strip', detail: 'Check live Spot vs Nearest Future basis, India VIX volatility regime, and the ATM Straddle 1σ expected move corridor to calibrate realistic expiry range expectations.' },
+      { title: 'Check the Composite Bias Score & Deep Derived Insights', detail: 'Inspect the 6-pillar scorecard and the 6 "What Can Be Derived From Current Spot & Option Chain" insight cards to spot OI wall traps, Max Pain gravity, and IV skew extremes.' },
+      { title: 'Explore OI Walls, IV Smile & Dealer GEX Charts', detail: 'Use the interactive 3-tab SVG charts to visualize Call vs Put OI concentration, Put-Call IV skew curvature, and positive vs negative Dealer GEX strikes relative to Spot.' },
+      { title: 'Inspect Strikes & Toggle Greeks in the Option Chain Table', detail: 'Toggle Greeks (Δ Γ Θ) or Bid/Ask columns, use Jump ATM to recenter on spot, click any strike row for a side-by-side CE/PE deep inspector, or export CSV / Markdown report.' },
+    ],
+    proTips: [
+      'When Dealer Net GEX is strongly positive and Spot sits near Max Pain inside major OI walls, iron-condor / mean-reversion regimes typically outperform breakout chasing.',
+      'Near-Spot PCR (±8 strikes around ATM) often reacts faster to institutional intraday shifts than total chain OI PCR, which can be anchored by far-OTM round-number hedges.',
+    ],
+    relatedTabs: ['intraday', 'globalcues', 'indices', 'intelligence'],
   },
   indices: {
     id: 'indices',

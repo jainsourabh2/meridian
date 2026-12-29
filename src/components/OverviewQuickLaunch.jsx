@@ -22,6 +22,7 @@ const QUICK_LAUNCH_GROUPS = [
     items: [
       ['globalcues', null, 'Global Cues (08:15 IST + WhatsApp)'],
       ['intraday', null, 'Intraday 5m Desk & Post-Day Forensics (10 Net+ Strategies · MIS Tax · 15:20 Settle)'],
+      ['optionchain', null, 'Nifty & BankNifty Option Chain & Deep Analysis (Greeks · Max Pain · GEX · IV Skew)'],
       ['indices', 'india', 'Nifty 50 / 100 / 500'],
       ['indices', 'us', 'Nasdaq 100 & S&P 500'],
       ['indices', 'breadth', 'Market Breadth & Regime'],

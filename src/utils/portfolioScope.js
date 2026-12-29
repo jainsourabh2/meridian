@@ -329,7 +329,7 @@ const NAV_GROUPS = [
   {
     id: 'markets',
     label: 'Markets',
-    tip: 'Global cues, Nifty 50 5-min intraday desk & trade book, Nifty 500, US Nasdaq/S&P, screener, breadth, RRG, IPOs & calendars',
+    tip: 'Global cues, Nifty 50 5-min intraday desk, Nifty & BankNifty Option Chain, Nifty 500, US Nasdaq/S&P, screener, breadth, RRG, IPOs & calendars',
     items: [
       {
         id: 'globalcues',
@@ -342,6 +342,12 @@ const NAV_GROUPS = [
         label: 'Intraday 5m',
         desc: 'Nifty 50 5-min candles (15d), realtime Kite WS & daily trade book',
         keywords: 'intraday 5m 5-min candles nifty 50 live chart websocket vwap ema200 cpr supertrend orb bollinger macd buy sell reversal trade book 15d',
+      },
+      {
+        id: 'optionchain',
+        label: 'Option chain',
+        desc: 'Nifty & BankNifty live chain, Greeks, IV skew, Max Pain & Dealer GEX',
+        keywords: 'option chain nifty banknifty bank nifty calls puts ce pe oi pcr max pain gamma gex iv skew greeks delta theta straddle futures basis kite nfo',
       },
       {
         id: 'indices',

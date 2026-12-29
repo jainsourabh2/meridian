@@ -9,6 +9,7 @@ import { createAntigravityConversation } from '../prompts.mjs';
 import { triggerNiftyPriceRefreshAsync, triggerUsPriceRefreshAsync } from './indices.mjs';
 import { handleGlobalCuesRoutes } from './globalCues.mjs';
 import { handleIntradayRoutes } from './intraday.mjs';
+import { handleOptionChainRoutes } from './optionChain.mjs';
 import { handleWatchlistRoutes } from './watchlist.mjs';
 import { isPlainObject, parsePythonJsonTail, trySendNotModified } from '../utils/http.mjs';
 import { sendVersionedJson } from '../utils/responseCache.mjs';
@@ -110,6 +111,7 @@ function redactIndicatorHealthForNonAdmin(rawHealth, rawCanonical) {
 export async function handleMarketRoutes(req, res, url, ctx) {
   if (await handleGlobalCuesRoutes(req, res, url, ctx)) return true;
   if (await handleIntradayRoutes(req, res, url, ctx)) return true;
+  if (await handleOptionChainRoutes(req, res, url, ctx)) return true;
   if (await handleWatchlistRoutes(req, res, url, ctx)) return true;
   const { session, sub } = ctx;
 

@@ -5318,4 +5318,120 @@ describe('Consolidated Security Audit frontend regressions (M5, M6, M9, L1)', ()
     const mdOut = formatPostDayAnalysisMarkdown(report);
     assert.ok(mdOut.includes('# Intraday Post-Day Analysis') && mdOut.includes('WINSELL') && mdOut.includes('What Did Not Work & Why'));
   });
+
+  it('computes Nifty & BankNifty Option Chain IV, Greeks, Max Pain, PCR, OI Walls, Dealer GEX, Skew, Deep Insights & Markdown Report accurately', async () => {
+    const {
+      RISK_FREE_RATE,
+      solveImpliedVolPct,
+      computeMaxPain,
+      analyzeOptionChain,
+      formatOptionChainMarkdown,
+    } = await import('../src/utils/optionChainAnalytics.js');
+    const { parseNfoIndexMasterCsv } = await import('../server/utils/optionChainFetcher.mjs');
+
+    // 1. Round-trip IV solver parity against Black-Scholes
+    const bsCall = blackScholes({ spot: 25000, strike: 25100, daysToExpiry: 7, rate: RISK_FREE_RATE, vol: 0.145, type: 'call' });
+    const solvedCallIv = solveImpliedVolPct({ marketPrice: bsCall.price, spot: 25000, strike: 25100, daysToExpiry: 7, type: 'call' });
+    assert.ok(solvedCallIv != null && Math.abs(solvedCallIv - 14.5) < 0.15, `Expected Call IV ~14.5%, got ${solvedCallIv}`);
+
+    const bsPut = blackScholes({ spot: 25000, strike: 24800, daysToExpiry: 7, rate: RISK_FREE_RATE, vol: 0.165, type: 'put' });
+    const solvedPutIv = solveImpliedVolPct({ marketPrice: bsPut.price, spot: 25000, strike: 24800, daysToExpiry: 7, type: 'put' });
+    assert.ok(solvedPutIv != null && Math.abs(solvedPutIv - 16.5) < 0.15, `Expected Put IV ~16.5%, got ${solvedPutIv}`);
+
+    // Sub-intrinsic / zero price returns null cleanly
+    assert.equal(solveImpliedVolPct({ marketPrice: 0, spot: 25000, strike: 25000, daysToExpiry: 7, type: 'call' }), null);
+
+    // 2. Synthetic NIFTY chain with realistic BS prices, skew, walls, and Max Pain
+    const spot = 25015.40;
+    const dte = 7;
+    const strikes = [24500, 24600, 24700, 24800, 24900, 25000, 25100, 25200, 25300, 25400, 25500];
+    const callOiByK = { 24500: 100000, 24600: 120000, 24700: 150000, 24800: 250000, 24900: 450000, 25000: 1200000, 25100: 1600000, 25200: 2200000, 25300: 5000000, 25400: 1900000, 25500: 2400000 };
+    const putOiByK = { 24500: 1400000, 24600: 1800000, 24700: 2500000, 24800: 6200000, 24900: 2800000, 25000: 3200000, 25100: 900000, 25200: 400000, 25300: 200000, 25400: 100000, 25500: 80000 };
+
+    const rawRows = strikes.map((k) => {
+      // Realistic downside put skew: lower strikes trade at higher IV
+      const skewAdj = (25000 - k) / 10000; // +0.02 at 24800, -0.02 at 25200
+      const cVol = Math.max(0.08, 0.135 + skewAdj * 0.45);
+      const pVol = Math.max(0.08, 0.140 + skewAdj * 0.75);
+      const cPx = blackScholes({ spot, strike: k, daysToExpiry: dte, rate: RISK_FREE_RATE, vol: cVol, type: 'call' }).price;
+      const pPx = blackScholes({ spot, strike: k, daysToExpiry: dte, rate: RISK_FREE_RATE, vol: pVol, type: 'put' }).price;
+      return {
+        strike: k,
+        ce: {
+          tradingsymbol: `NIFTY27JAN${k}CE`,
+          ltp: Number(cPx.toFixed(2)),
+          prevClose: Number((cPx * 1.05).toFixed(2)),
+          oi: callOiByK[k],
+          prevOi: Math.round(callOiByK[k] * 0.9),
+          volume: Math.round(callOiByK[k] * 0.5),
+          bid: Number((cPx * 0.995).toFixed(2)),
+          ask: Number((cPx * 1.005).toFixed(2)),
+        },
+        pe: {
+          tradingsymbol: `NIFTY27JAN${k}PE`,
+          ltp: Number(pPx.toFixed(2)),
+          prevClose: Number((pPx * 0.94).toFixed(2)),
+          oi: putOiByK[k],
+          prevOi: Math.round(putOiByK[k] * 0.85),
+          volume: Math.round(putOiByK[k] * 0.6),
+          bid: Number((pPx * 0.995).toFixed(2)),
+          ask: Number((pPx * 1.005).toFixed(2)),
+        },
+      };
+    });
+
+    const mp = computeMaxPain(rawRows);
+    assert.ok(mp.maxPainStrike >= 24800 && mp.maxPainStrike <= 25300 && mp.curve.length === strikes.length);
+
+    const analysis = analyzeOptionChain({
+      symbol: 'NIFTY',
+      expiry: '2027-01-05',
+      lotSize: 65,
+      spot,
+      spotPrevClose: 24910.00,
+      spotOpen: 24950.00,
+      spotHigh: 25040.00,
+      spotLow: 24920.00,
+      future: { tradingsymbol: 'NIFTY27JANFUT', expiry: '2027-01-25', ltp: 25140.00, oi: 12500000, volume: 4200000 },
+      vix: { ltp: 13.80, prevClose: 14.10 },
+      rawRows,
+      oiChangeBasis: 'prev_close',
+      nowDate: new Date('2026-12-29T10:30:00+05:30'),
+    });
+
+    assert.equal(analysis.symbol, 'NIFTY');
+    assert.equal(analysis.summary.atmStrike, 25000);
+    assert.equal(analysis.summary.supportWall.strike, 24800);
+    assert.equal(analysis.summary.resistanceWall.strike, 25300);
+    assert.ok(analysis.summary.pcrOi > 1.15 && analysis.summary.pcrNear > 1.15, `Expected bullish PCR > 1.15, got ${analysis.summary.pcrOi}/${analysis.summary.pcrNear}`);
+    assert.ok(analysis.summary.atmStraddle > 0 && analysis.summary.expectedMovePts > 0);
+    assert.ok(analysis.summary.expectedRangeLow < spot && analysis.summary.expectedRangeHigh > spot);
+    assert.ok(analysis.summary.ivSkewPts > 0, `Expected positive put skew, got ${analysis.summary.ivSkewPts}`);
+    assert.equal(analysis.pillars.length, 6);
+    assert.ok(analysis.derivedInsights.length === 6);
+    assert.equal(analysis.playbooks.length, 3);
+    assert.ok(analysis.rows.find((r) => r.strike === 25000).isAtm);
+    assert.ok(analysis.rows.find((r) => r.strike === 25300).isMaxCallOi);
+    assert.ok(analysis.rows.find((r) => r.strike === 24800).isMaxPutOi);
+
+    const ocMd = formatOptionChainMarkdown(analysis);
+    assert.ok(ocMd.includes('# NIFTY 50 Option Chain Deep Analysis') && ocMd.includes('24800') && ocMd.includes('25300'));
+
+    // 3. Kite NFO CSV parser extracts only NIFTY & BANKNIFTY options/futures cleanly
+    const sampleCsv = [
+      'instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick_size,lot_size,instrument_type,segment,exchange',
+      '1001,1,NIFTY27JANFUT,NIFTY,0,2027-01-25,0,0.05,65,FUT,NFO-FUT,NFO',
+      '1002,2,NIFTY2710525000CE,NIFTY,0,2027-01-05,25000,0.05,65,CE,NFO-OPT,NFO',
+      '1003,3,NIFTY2710525000PE,NIFTY,0,2027-01-05,25000,0.05,65,PE,NFO-OPT,NFO',
+      '2001,4,BANKNIFTY27JANFUT,BANKNIFTY,0,2027-01-25,0,0.05,30,FUT,NFO-FUT,NFO',
+      '2002,5,BANKNIFTY27JAN63000CE,BANKNIFTY,0,2027-01-25,63000,0.05,30,CE,NFO-OPT,NFO',
+      '3001,6,RELIANCE27JAN1500CE,RELIANCE,0,2027-01-25,1500,0.05,500,CE,NFO-OPT,NFO',
+    ].join('\n');
+    const master = parseNfoIndexMasterCsv(sampleCsv, '2026-12-29');
+    assert.ok(master && master.symbols.NIFTY.expiries.includes('2027-01-05') && master.symbols.BANKNIFTY.expiries.includes('2027-01-25'));
+    assert.equal(master.symbols.NIFTY.lotSize, 65);
+    assert.equal(master.symbols.BANKNIFTY.lotSize, 30);
+    assert.equal(master.symbols.NIFTY.contractsByExpiry['2027-01-05'].length, 2);
+    assert.equal(master.symbols.RELIANCE, undefined);
+  });
 });

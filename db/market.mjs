@@ -7,6 +7,7 @@ export {
   getIpoVideoScanMeta,
   getKiteConnectMeta,
   getLatestGlobalMarketSnapshot,
+  getOptionChainMeta,
   getUsdInrMeta,
   hasScheduledGlobalSnapshotForDay,
   hasScheduledIndicatorSyncForDay,
@@ -17,6 +18,7 @@ export {
   saveIndicatorSyncMeta,
   saveIpoVideoScanMeta,
   saveKiteConnectMeta,
+  saveOptionChainMeta,
   saveUsdInrMeta,
 } from './marketGlobal.mjs';
 import { getIpoVideoScanMeta } from './marketGlobal.mjs';

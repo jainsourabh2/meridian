@@ -52,7 +52,7 @@ function sanitizeSettings(raw) {
     defaultMarket: pick(s.defaultMarket, ['ALL', 'IN', 'US'], DEFAULT_USER_SETTINGS.defaultMarket),
     defaultTab: pick(
       s.defaultTab,
-      ['overview', 'brief', 'holdings', 'networth', 'analytics', 'intelligence', 'wealth', 'pulse', 'losers', 'fundamentals', 'technicals', 'compare', 'sectors', 'tax', 'globalcues', 'intraday', 'indices', 'ipos', 'actions', 'earnings', 'watchlist', 'alerts', 'holidays', 'queue', 'learn'],
+      ['overview', 'brief', 'holdings', 'networth', 'analytics', 'intelligence', 'wealth', 'pulse', 'losers', 'fundamentals', 'technicals', 'compare', 'sectors', 'tax', 'globalcues', 'intraday', 'optionchain', 'indices', 'ipos', 'actions', 'earnings', 'watchlist', 'alerts', 'holidays', 'queue', 'learn'],
       DEFAULT_USER_SETTINGS.defaultTab
     ),
     usCurrency: pick(s.usCurrency, ['USD', 'INR'], DEFAULT_USER_SETTINGS.usCurrency),

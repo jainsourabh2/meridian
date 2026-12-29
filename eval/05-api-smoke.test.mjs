@@ -182,7 +182,7 @@ describe(`Live HTTP API smoke tests (${BASE})`, { skip: !serverReachable && !REQ
     // Verify server is still healthy afterward and new labs endpoints require auth
     const after = await fetch(`${BASE}/api/auth/me`);
     assert.equal(after.status, 200);
-    for (const ep of ['/api/market/fx', '/api/market/global-cues', '/api/indices/breadth', '/api/labs/paper', '/api/labs/filings', '/api/wealth/scheduler', '/api/wealth/amfi/search?q=parag']) {
+    for (const ep of ['/api/market/fx', '/api/market/global-cues', '/api/market/option-chain', '/api/indices/breadth', '/api/labs/paper', '/api/labs/filings', '/api/wealth/scheduler', '/api/wealth/amfi/search?q=parag']) {
       const r = await fetch(`${BASE}${ep}`);
       assert.equal(r.status, 401, `Expected 401 for unauthenticated ${ep}, got ${r.status}`);
     }
@@ -190,6 +190,7 @@ describe(`Live HTTP API smoke tests (${BASE})`, { skip: !serverReachable && !REQ
       '/api/market/fx/refresh',
       '/api/market/global-cues/refresh',
       '/api/market/global-cues/send-whatsapp',
+      '/api/market/option-chain/refresh',
       '/api/indices/screener',
       '/api/analytics/tax-lots/adjust-action',
       '/api/labs/paper',

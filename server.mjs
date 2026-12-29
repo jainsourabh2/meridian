@@ -122,6 +122,8 @@ const KNOWN_API_PATHS = new Set([
   '/api/market/intraday/stock',
   '/api/market/intraday/tradebook',
   '/api/market/intraday/tradebook/clear',
+  '/api/market/option-chain',
+  '/api/market/option-chain/refresh',
   '/api/patterns',
   '/api/portfolio',
   '/api/prices/refresh',
