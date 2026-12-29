@@ -10,7 +10,7 @@ import {
   formatIntradayExitReason,
   round2ZeroSafe,
 } from './intradayConstants.js';
-import { formatIstHhmmssFromSec } from './intradayIndicators.js';
+import { formatIstHhmmssFromSec, getPurgeCutoffDate } from './intradayIndicators.js';
 import {
   computeIntradayIndicators,
   evaluateIntradayStrategy,
@@ -477,14 +477,19 @@ export function applyLiveTicksToIntraday(data, liveTicks, { isNseOpen = false, s
               const nextSigs = Array.isArray(nextSelected.strategyEval.signals)
                 ? nextSelected.strategyEval.signals.map(remapSig).filter(Boolean)
                 : nextSelected.strategyEval.signals;
+              const cutoffDay = getPurgeCutoffDate(new Date(nowMs)).cutoffExclusive;
               const nextTodaySigs = Array.isArray(nextSelected.strategyEval.todaySignals)
-                ? nextSelected.strategyEval.todaySignals.map(remapSig).filter(Boolean)
+                ? nextSelected.strategyEval.todaySignals
+                    .map(remapSig)
+                    .filter((s) => Boolean(s && (!s.istDate || s.istDate >= cutoffDay)))
                 : nextSelected.strategyEval.todaySignals;
+              const nextLatestToday = Array.isArray(nextTodaySigs) ? (nextTodaySigs[nextTodaySigs.length - 1] || null) : null;
               remappedFields = {
                 signals: nextSigs,
                 todaySignals: nextTodaySigs,
                 latestSignal: remapSig(nextSelected.strategyEval.latestSignal) || (Array.isArray(nextSigs) ? nextSigs[nextSigs.length - 1] || null : null),
-                latestTodaySignal: remapSig(nextSelected.strategyEval.latestTodaySignal) || (Array.isArray(nextTodaySigs) ? nextTodaySigs[nextTodaySigs.length - 1] || null : null),
+                latestTodaySignal: nextLatestToday,
+                ...(rolledNewDay && !nextLatestToday ? { sessionBias: 'FLAT', activePosition: 'FLAT', activeEntry: null } : {}),
               };
             }
             nextEval = {

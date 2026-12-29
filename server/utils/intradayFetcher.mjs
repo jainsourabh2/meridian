@@ -110,8 +110,9 @@ function getCachedIntradayEvaluation(nowDate = new Date()) {
   const meta = store.getIntradayPullMeta();
   const baseSig = store.getIntradayCandleCacheSig();
   const { day: nowDay, hhmm: nowHhmm } = getIstDateAndHhmm(nowDate);
+  const { cutoffExclusive: cutoffDay } = getPurgeCutoffDate(nowDate);
   const settlePhase = nowHhmm >= INTRADAY_AUTO_SETTLE_HHMM ? '1520+' : 'pre1520';
-  const sig = baseSig ? `${baseSig}|${nowDay}|${settlePhase}` : '';
+  const sig = baseSig ? `${baseSig}|${nowDay}|${cutoffDay}|${settlePhase}` : '';
   if (intradayEvalCache.sig === sig && sig) {
     return { meta, cache: intradayEvalCache };
   }
@@ -146,7 +147,10 @@ function getCachedIntradayEvaluation(nowDate = new Date()) {
       ]);
     }
   }
-  const latestBreadth = latestBreadthTs ? marketBreadthByTs.get(latestBreadthTs) : null;
+  const rawLatestBreadth = latestBreadthTs ? marketBreadthByTs.get(latestBreadthTs) : null;
+  const latestBreadth = rawLatestBreadth
+    ? { ...rawLatestBreadth, isCurrentSession: Boolean(rawLatestBreadth.day && rawLatestBreadth.day >= cutoffDay) }
+    : null;
 
   const benchById = new Map();
   const evalByStrategy = new Map();
@@ -1018,6 +1022,7 @@ export function buildIntradayWorkspacePayload(
       pullIntervalSec: INTRADAY_PULL_INTERVAL_MS / 1000,
       wsReconcileSec: INTRADAY_WS_RECONCILE_MS / 1000,
       activeTradeDate,
+      cutoffDay: purge.cutoffExclusive,
       isMarketLive: isNseIntradayLiveNow(nowDate),
       kiteSessionActive: isKiteSessionActive(),
       wsStreaming: Boolean(wsStatus.intradayRealtimeActive),

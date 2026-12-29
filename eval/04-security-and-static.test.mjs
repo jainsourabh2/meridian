@@ -2749,5 +2749,10 @@ describe('Static security & UI contract invariants', () => {
     assert.ok(read('server/utils/indexRefresher.mjs').includes('360_000'), 'indexRefresher must provide >=360s timeout headroom for full 500+ stock index rebuilds');
     const indSyncDrift = read('server/utils/indicatorSync.mjs');
     assert.ok(indSyncDrift.includes('let inIdxOk = true;') && indSyncDrift.includes('let usIdxOk = true;') && indSyncDrift.includes('if (portfolioMkt)'), 'indicatorSync must skip advancing portfolio holdings for any market whose full index rebuild failed');
+
+    // 35. Intraday morning 08:30 IST scanner reset invariants: eval cache keyed by cutoffDay, scanner never falls back to dateless prior-day signal
+    assert.ok(read('server/utils/intradayFetcher.mjs').includes('${baseSig}|${nowDay}|${cutoffDay}|${settlePhase}'), 'intradayFetcher cache key must include 08:30 IST cutoffDay');
+    const scanPaneSrc = read('src/components/IntradayScannerPane.jsx');
+    assert.ok(scanPaneSrc.includes('const todaySig = st?.latestTodaySignal || null;') && !scanPaneSrc.includes('st?.latestTodaySignal || st?.latestSignal'), 'IntradayScannerPane must not fall back to dateless prior-day latestSignal on scanner rows');
   });
 });

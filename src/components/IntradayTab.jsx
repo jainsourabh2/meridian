@@ -16,6 +16,7 @@ import {
   INTRADAY_MAX_DAYS,
   INTRADAY_PULL_INTERVAL_MS,
 } from '../utils/intradayConstants';
+import { getPurgeCutoffDate } from '../utils/intradayIndicators';
 import { applyLiveTicksToIntraday } from '../utils/intradayLiveOverlay';
 import { optNum } from '../utils/safePrimitives';
 import { useMountedRef } from '../hooks/useMountedRef';
@@ -116,6 +117,45 @@ export default function IntradayTab({
   useEffect(() => {
     loadWorkspace(selectedSymRef.current, strategyIdRef.current, true);
     return () => { navSeqRef.current += 1; };
+  }, [loadWorkspace]);
+
+  // Auto-reset an open overnight tab the moment IST crosses the 08:30 morning reset boundary
+  // (or when NSE transitions into pre-market/open), so prior-day signals never linger on screen.
+  const loadedCutoffRef = useRef('');
+  loadedCutoffRef.current = data?.meta?.cutoffDay || '';
+  const prevMarketStateRef = useRef(marketStatus?.state || '');
+  useEffect(() => {
+    const nextState = marketStatus?.state || '';
+    const prevState = prevMarketStateRef.current;
+    prevMarketStateRef.current = nextState;
+    if (
+      prevState &&
+      prevState !== nextState &&
+      (nextState === 'preopen' || nextState === 'open') &&
+      !refreshingRef.current &&
+      !clearingRef.current
+    ) {
+      loadWorkspace(selectedSymRef.current, strategyIdRef.current, false);
+    }
+  }, [marketStatus?.state, loadWorkspace]);
+
+  useEffect(() => {
+    const checkRollover = () => {
+      if (document.visibilityState !== 'visible') return;
+      const loadedCutoff = loadedCutoffRef.current;
+      if (!loadedCutoff || refreshingRef.current || clearingRef.current) return;
+      const { cutoffExclusive } = getPurgeCutoffDate(new Date());
+      if (cutoffExclusive && cutoffExclusive > loadedCutoff) {
+        loadedCutoffRef.current = cutoffExclusive;
+        loadWorkspace(selectedSymRef.current, strategyIdRef.current, false);
+      }
+    };
+    const timer = setInterval(checkRollover, 30_000);
+    document.addEventListener('visibilitychange', checkRollover);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', checkRollover);
+    };
   }, [loadWorkspace]);
 
   const triggerPull = useCallback(async ({ mode = 'manual', force = false, syncAllStrategies = false } = {}) => {
@@ -473,7 +513,10 @@ export default function IntradayTab({
         </span>
         {meta.latestBreadth && (
           <span className="num">
-            Nifty 50 Breadth: <strong className={meta.latestBreadth.aboveVwapPct >= 52 ? 'pos' : meta.latestBreadth.aboveVwapPct <= 48 ? 'neg' : ''}>{meta.latestBreadth.aboveVwapPct}% &gt; VWAP</strong>
+            {meta.latestBreadth.isCurrentSession === false
+              ? `Prev Breadth (${meta.latestBreadth.day || 'Last session'}): `
+              : 'Nifty 50 Breadth: '}
+            <strong className={meta.latestBreadth.aboveVwapPct >= 52 ? 'pos' : meta.latestBreadth.aboveVwapPct <= 48 ? 'neg' : ''}>{meta.latestBreadth.aboveVwapPct}% &gt; VWAP</strong>
           </span>
         )}
         <span>

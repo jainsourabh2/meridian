@@ -3384,6 +3384,33 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
     const bbExpEv = evaluateIntradayStrategy(bbBars, 'bb_rsi_reversion', { ...bbIndOk, adrUsed: bbIndOk.adrUsed.map(() => 0.95) }, bbNeutralBr);
     assert.equal(bbOkEv.signals.length, 1, 'BB Range Reversion must trigger on non-expanded range day (ADR <= 85%)');
     assert.equal(bbExpEv.signals.length, 0, 'BB Range Reversion must skip range-expansion day (ADR > 85%)');
+
+    // Morning 08:30 IST reset guard: yesterday's signals must NOT carry over into Today's scanner menu,
+    // sessionBias, latestTodaySignal, or todayCount once IST reaches 08:30 on the next day before NSE open.
+    // (autoSettleProfitFixture's trading session day is 2026-12-23)
+    const sameDayPostClose = evaluateIntradayStrategy(autoSettleProfitFixture, 'gap_fill_reversion', null, null, {
+      nowDate: new Date('2026-12-23T15:25:00+05:30'),
+    });
+    assert.equal(sameDayPostClose.sessionBias, 'SELL', 'Same-day post-close retains today sessionBias');
+    assert.equal(sameDayPostClose.stats.todayCount, 1);
+    assert.ok(sameDayPostClose.latestTodaySignal, 'Same-day post-close retains latestTodaySignal');
+
+    const nextDayPreReset = evaluateIntradayStrategy(autoSettleProfitFixture, 'gap_fill_reversion', null, null, {
+      nowDate: new Date('2026-12-24T08:15:00+05:30'),
+    });
+    assert.equal(nextDayPreReset.sessionBias, 'SELL', 'Before 08:30 IST morning reset, prior session matches Trade Book');
+    assert.equal(nextDayPreReset.stats.todayCount, 1);
+
+    const nextDayPreMarket = evaluateIntradayStrategy(autoSettleProfitFixture, 'gap_fill_reversion', null, null, {
+      nowDate: new Date('2026-12-24T08:50:00+05:30'),
+    });
+    assert.equal(nextDayPreMarket.sessionBias, 'FLAT', 'After 08:30 IST before pre-market, yesterday signals must reset sessionBias to FLAT');
+    assert.equal(nextDayPreMarket.activePosition, 'FLAT');
+    assert.equal(nextDayPreMarket.stats.todayCount, 0, 'After 08:30 IST before pre-market, todayCount must reset to 0');
+    assert.equal(nextDayPreMarket.todaySignals.length, 0);
+    assert.equal(nextDayPreMarket.latestTodaySignal, null, 'After 08:30 IST before pre-market, latestTodaySignal must be null');
+    assert.equal(nextDayPreMarket.signals.length, 1, '15D historical signals must remain intact on the chart');
+    assert.ok(nextDayPreMarket.latestSignal, '15D latestSignal must remain available for historical chart strip');
   });
 });
 

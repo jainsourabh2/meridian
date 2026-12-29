@@ -124,7 +124,7 @@ export const IntradayStatsStrip = memo(function IntradayStatsStrip({ stats = {},
         <span className="intraday-stat-lbl">Latest Trade &amp; Settlement</span>
         <strong className="num">
           {latestSignal && latestSettle
-            ? `${latestSignal.signal} @ ${fmtPrice(latestSignal.price)} (${latestSignal.istTime}) → ${latestSettle.badge}${latestSignal.pnlPct != null ? ` ${fmtSigned(latestSignal.pnlPct)}` : ''}`
+            ? `${latestSignal.signal} @ ${fmtPrice(latestSignal.price)} (${latestSignal.istDate ? `${latestSignal.istDate} ` : ''}${latestSignal.istTime}) → ${latestSettle.badge}${latestSignal.pnlPct != null ? ` ${fmtSigned(latestSignal.pnlPct)}` : ''}`
             : 'No signal in window'}
         </strong>
       </div>

@@ -756,11 +756,11 @@ export function evaluateIntradayStrategy(
 
   // Auto-settle any still-open trade when wall-clock IST has reached 15:20 (10 mins before 15:30 close)
   // or moved past the candle's trading date; otherwise mark-to-market the active OPEN leg cleanly.
+  const nowDate = opts?.nowDate instanceof Date && !Number.isNaN(opts.nowDate.getTime()) ? opts.nowDate : null;
   const lastIdx = candles.length - 1;
   const lastBar = lastIdx >= 0 ? candles[lastIdx] : null;
   let openMtmPct = null;
   if (pos && lastBar) {
-    const nowDate = opts?.nowDate instanceof Date && !Number.isNaN(opts.nowDate.getTime()) ? opts.nowDate : null;
     const nowParts = nowDate ? getIstDateAndHhmm(nowDate) : null;
     const shouldClockAutoSettle = Boolean(
       nowParts &&
@@ -819,7 +819,11 @@ export function evaluateIntradayStrategy(
   const autoSettledHits = allEvalTrades.filter((t) => t.exitType === 'CLOSED').length;
 
   const latestDay = days.length ? days[days.length - 1] : '';
-  const todaySignals = latestDay ? signals.filter((s) => s.istDate === latestDay) : [];
+  // Respect the 08:30 IST morning reset boundary whenever wall-clock nowDate is supplied so prior-day
+  // signals never bleed into Today's scanner menu, BUY/SELL bias counts, or Today filter before NSE open.
+  const sessionCutoffDay = nowDate ? getPurgeCutoffDate(nowDate).cutoffExclusive : latestDay;
+  const activeSessionDay = latestDay && latestDay >= sessionCutoffDay ? latestDay : '';
+  const todaySignals = activeSessionDay ? signals.filter((s) => s.istDate === activeSessionDay) : [];
   const latestSignal = signals.length ? signals[signals.length - 1] : null;
   const latestTodaySignal = todaySignals.length ? todaySignals[todaySignals.length - 1] : null;
   const sessionBias = pos ? pos.side : (latestTodaySignal ? latestTodaySignal.signal : 'FLAT');

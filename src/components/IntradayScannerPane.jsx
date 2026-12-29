@@ -67,20 +67,24 @@ export default function IntradayScannerPane({
         {filteredStocks.length === 0 ? (
           <div className="intraday-scanner-empty">
             <Activity size={16} />
-            <span>No Nifty 50 stocks match this filter.</span>
+            <span>
+              {scannerFilter === 'SIGNALS'
+                ? 'No signals fired yet today — resets daily at 08:30 IST before NSE open.'
+                : 'No Nifty 50 stocks match this filter.'}
+            </span>
           </div>
         ) : (
           filteredStocks.map((st) => {
             const sym = String(st?.sym || '');
             const isSel = sym === selectedSym;
-            const sig = st?.latestTodaySignal || st?.latestSignal;
+            const todaySig = st?.latestTodaySignal || null;
             const bias = effectiveBias(st);
             const dp = optNum(st?.dayPct);
-            const sigPnl = optNum(sig?.pnlPct);
-            const rawExit = st?.latestTodaySignal?.status && st.latestTodaySignal.status !== 'OPEN'
-              ? String(st.latestTodaySignal.status)
+            const sigPnl = optNum(todaySig?.pnlPct);
+            const rawExit = todaySig?.status && todaySig.status !== 'OPEN'
+              ? String(todaySig.status)
               : (st?.activePosition && st.activePosition !== 'FLAT' ? 'OPEN' : '');
-            const todaySettle = st?.latestTodaySignal ? describeTradeSettlement(st.latestTodaySignal) : null;
+            const todaySettle = todaySig ? describeTradeSettlement(todaySig) : null;
             const exitCode = todaySettle?.code || rawExit;
             const exitLabel = todaySettle
               ? todaySettle.shortBadge
@@ -109,8 +113,8 @@ export default function IntradayScannerPane({
                     )}
                   </span>
                   <span className="intraday-row-sub btn-blk">
-                    {sig
-                      ? `${sig.signal} @ ${sig.istTime || '—'}${sigPnl != null ? ` (${sigPnl >= 0 ? '+' : ''}${sigPnl.toFixed(2)}%)` : ''}`
+                    {todaySig
+                      ? `${todaySig.signal} @ ${todaySig.istTime || '—'}${sigPnl != null ? ` (${sigPnl >= 0 ? '+' : ''}${sigPnl.toFixed(2)}%)` : ''}`
                       : (st?.sector || 'Nifty 50')}
                     {st?.todaySignalCount > 0 ? ` · ${st.todaySignalCount} today` : ''}
                   </span>
