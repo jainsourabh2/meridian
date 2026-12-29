@@ -2754,5 +2754,12 @@ describe('Static security & UI contract invariants', () => {
     assert.ok(read('server/utils/intradayFetcher.mjs').includes('${baseSig}|${nowDay}|${cutoffDay}|${settlePhase}'), 'intradayFetcher cache key must include 08:30 IST cutoffDay');
     const scanPaneSrc = read('src/components/IntradayScannerPane.jsx');
     assert.ok(scanPaneSrc.includes('const todaySig = st?.latestTodaySignal || null;') && !scanPaneSrc.includes('st?.latestTodaySignal || st?.latestSignal'), 'IntradayScannerPane must not fall back to dateless prior-day latestSignal on scanner rows');
+
+    // 36. Post-Day Intraday Analysis invariants: apiGet + unmount/race guards + role="alert" + strict backend query validation
+    const pdaUiSrc = read('src/components/IntradayPostDayAnalysis.jsx');
+    assert.ok(pdaUiSrc.includes("apiGet(`/api/market/intraday/post-day-analysis?") && !pdaUiSrc.includes('fetch('), 'IntradayPostDayAnalysis must use apiGet and never raw fetch');
+    assert.ok(pdaUiSrc.includes('useMountedRef') && pdaUiSrc.includes('reqSeqRef') && pdaUiSrc.includes('role="alert"'), 'IntradayPostDayAnalysis must guard async state updates and expose accessible alert errors');
+    const intraRouteSrc = read('server/routes/intraday.mjs');
+    assert.ok(intraRouteSrc.includes("'/api/market/intraday/post-day-analysis'") && intraRouteSrc.includes("intraday_pda:${sub}") && intraRouteSrc.includes('INTRADAY_CAPITAL_PRESETS.includes'), 'Intraday post-day-analysis route must rate-limit and validate date/scope/capital');
   });
 });

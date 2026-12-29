@@ -1,8 +1,10 @@
 import * as store from '../../db.mjs';
 import {
   DEFAULT_INTRADAY_STRATEGY_ID,
+  DEFAULT_INTRADAY_TRADE_CAPITAL,
   INTRADAY_AUTO_SETTLE_HHMM,
   INTRADAY_BAR_SEC,
+  INTRADAY_CAPITAL_PRESETS,
   INTRADAY_CLOSE_TICK_HHMM,
   INTRADAY_FIRST_BAR_HHMM,
   INTRADAY_KITE_LOOKBACK_DAYS,
@@ -10,8 +12,10 @@ import {
   INTRADAY_MAX_DAYS,
   INTRADAY_PULL_INTERVAL_MS,
   INTRADAY_WS_RECONCILE_MS,
+  computeIntradayTradeCosts,
   computeTradeBookStats,
 } from '../../src/utils/intradayConstants.js';
+import { buildIntradayPostDayAnalysis } from '../../src/utils/intradayPostDayAnalysis.js';
 import {
   INTRADAY_STRATEGIES,
   buildTradeBookEntriesForDay,
@@ -1042,5 +1046,170 @@ export function buildIntradayWorkspacePayload(
       purgedCount: purge.purgedCount,
       stats: computeTradeBookStats(tbItems),
     },
+  };
+}
+
+/**
+ * Build a complete Post-Day Intraday Forensic Analysis for a chosen IST trading date
+ * across either the user's logged Daily Trade Book or any of the 10 strategies across Nifty 50,
+ * plus a 10-strategy same-day scoreboard.
+ */
+export function buildIntradayPostDayPayload(
+  sub,
+  {
+    date = '',
+    scope = 'AUTO',
+    strategyId = DEFAULT_INTRADAY_STRATEGY_ID,
+    capitalPerTrade = DEFAULT_INTRADAY_TRADE_CAPITAL,
+    nowDate = new Date(),
+  } = {}
+) {
+  const strategy = resolveIntradayStrategy(strategyId);
+  const rawCap = optNum(capitalPerTrade);
+  const safeCap = rawCap != null && INTRADAY_CAPITAL_PRESETS.includes(rawCap)
+    ? rawCap
+    : DEFAULT_INTRADAY_TRADE_CAPITAL;
+  const { cache } = getCachedIntradayEvaluation(nowDate);
+  const { rows, rowBySym, indicatorsBySym, marketBreadthByTs, evalByStrategy, enrichedStrategies } = cache;
+
+  const daySet = new Set();
+  for (let i = 0; i < rows.length; i += 1) {
+    const ds = rows[i]?.days;
+    if (Array.isArray(ds)) {
+      for (let j = 0; j < ds.length; j += 1) {
+        if (ds[j]) daySet.add(ds[j]);
+      }
+    }
+  }
+  const hasSub = typeof sub === 'string' && Boolean(sub.trim());
+  const tbRes = hasSub
+    ? store.listIntradayTradeBook(sub, { nowDate, skipPurge: true })
+    : { items: [] };
+  const tbItemsAll = overlayLiveEvalOnTradeBookItems(tbRes.items || [], cache);
+  const tbCountByDate = new Map();
+  for (let i = 0; i < tbItemsAll.length; i += 1) {
+    const td = tbItemsAll[i]?.tradeDate;
+    if (td) {
+      daySet.add(td);
+      tbCountByDate.set(td, (tbCountByDate.get(td) || 0) + 1);
+    }
+  }
+  const availableDates = [...daySet].sort().reverse();
+  const tradeBookDate = tbItemsAll[0]?.tradeDate || null;
+  const tradeBookCount = tradeBookDate ? (tbCountByDate.get(tradeBookDate) || 0) : 0;
+
+  const requestedDate = typeof date === 'string' ? date.trim() : '';
+  const targetDate = (requestedDate && daySet.has(requestedDate))
+    ? requestedDate
+    : (tradeBookDate && tbCountByDate.get(tradeBookDate) > 0
+        ? tradeBookDate
+        : (availableDates[0] || ''));
+
+  const tbForDate = targetDate ? tbItemsAll.filter((it) => it.tradeDate === targetDate) : [];
+  const normScope = scope === 'TRADEBOOK' || scope === 'STRATEGY' ? scope : 'AUTO';
+  const resolvedScope = normScope === 'TRADEBOOK'
+    ? 'TRADEBOOK'
+    : (normScope === 'STRATEGY'
+        ? 'STRATEGY'
+        : (tbForDate.length > 0 ? 'TRADEBOOK' : 'STRATEGY'));
+
+  let scopedTrades = [];
+  if (resolvedScope === 'TRADEBOOK') {
+    scopedTrades = tbForDate;
+  } else if (targetDate) {
+    for (let i = 0; i < rows.length; i += 1) {
+      const r = rows[i];
+      if (!r?.candles?.length) continue;
+      const ind = indicatorsBySym.get(r.sym) || null;
+      const cachedEv = evalByStrategy.get(strategy.id)?.get(r.sym) || null;
+      const entries = buildTradeBookEntriesForDay(
+        r.sym,
+        r.candles,
+        strategy.id,
+        targetDate,
+        ind,
+        cachedEv,
+        marketBreadthByTs,
+        { nowDate }
+      );
+      for (let j = 0; j < entries.length; j += 1) scopedTrades.push(entries[j]);
+    }
+  }
+
+  // Same-session 10-strategy comparison scoreboard (zero extra indicator work; reuses evalByStrategy)
+  const strategyScoreboard = [];
+  if (targetDate) {
+    for (let si = 0; si < enrichedStrategies.length; si += 1) {
+      const s = enrichedStrategies[si];
+      let tradesCnt = 0;
+      let netWins = 0;
+      let grossInr = 0;
+      let chargesInr = 0;
+      let netInr = 0;
+      let winSum = 0;
+      let lossSum = 0;
+      for (let ri = 0; ri < rows.length; ri += 1) {
+        const r = rows[ri];
+        const cachedEv = evalByStrategy.get(s.id)?.get(r.sym) || null;
+        if (!cachedEv?.signals?.length) continue;
+        const entries = buildTradeBookEntriesForDay(
+          r.sym,
+          r.candles,
+          s.id,
+          targetDate,
+          indicatorsBySym.get(r.sym) || null,
+          cachedEv,
+          marketBreadthByTs,
+          { nowDate }
+        );
+        for (let k = 0; k < entries.length; k += 1) {
+          const c = computeIntradayTradeCosts(entries[k], { capitalPerTrade: safeCap });
+          if (!c) continue;
+          tradesCnt += 1;
+          grossInr += c.grossPnlInr;
+          chargesInr += c.totalCharges;
+          netInr += c.netPnlInr;
+          if (c.netPnlInr > 0) { netWins += 1; winSum += c.netPnlInr; }
+          else lossSum += Math.abs(c.netPnlInr);
+        }
+      }
+      strategyScoreboard.push({
+        id: s.id,
+        shortName: s.shortName,
+        name: s.name,
+        category: s.category,
+        trades: tradesCnt,
+        netWins,
+        winRatePct: tradesCnt ? (Number(((netWins / tradesCnt) * 100).toFixed(1)) || 0) : null,
+        grossPnlInr: Number(grossInr.toFixed(2)) || 0,
+        totalChargesInr: Number(chargesInr.toFixed(2)) || 0,
+        netPnlInr: Number(netInr.toFixed(2)) || 0,
+        netProfitFactor: lossSum > 0 ? (Number((winSum / lossSum).toFixed(2)) || 0) : (winSum > 0 ? 99 : null),
+      });
+    }
+    strategyScoreboard.sort((a, b) => b.netPnlInr - a.netPnlInr);
+  }
+
+  const analysis = buildIntradayPostDayAnalysis({
+    tradeDate: targetDate,
+    trades: scopedTrades,
+    rowBySym,
+    marketBreadthByTs,
+    capitalPerTrade: safeCap,
+    scope: resolvedScope,
+    strategyId: strategy.id,
+    strategyName: strategy.name,
+  });
+
+  return {
+    ok: true,
+    availableDates: availableDates.map((d) => ({
+      date: d,
+      tradeBookCount: tbCountByDate.get(d) || 0,
+    })),
+    tradeBookDate,
+    tradeBookCount,
+    strategyScoreboard,
+    analysis,
   };
 }

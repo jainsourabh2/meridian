@@ -5234,5 +5234,88 @@ describe('Consolidated Security Audit frontend regressions (M5, M6, M9, L1)', ()
     for (const badIso of ['+275760-09-13T00:00:00.000Z', 'invalid-date', '', null, 12345]) {
       assert.equal(formatIstHhmmssFromIso(badIso), '', `formatIstHhmmssFromIso must return empty string for ${String(badIso)}`);
     }
+
+    // 8. Post-Day Intraday Forensic Analysis engine (tape regime, MFE/MAE, giveback guard, charge-eaten wins, post-stop validation, Markdown debrief)
+    const {
+      analyzeSessionTape,
+      buildIntradayPostDayAnalysis,
+      classifyIntradaySetupPillar,
+      formatPostDayAnalysisMarkdown,
+    } = await import('../src/utils/intradayPostDayAnalysis.js');
+
+    assert.equal(classifyIntradaySetupPillar('PDH Liquidity Sweep rejection @ 10:15', 'alpha_consensus', 'Alpha Consensus'), 'PDH/PDL Liquidity Sweep');
+    assert.equal(classifyIntradaySetupPillar('Gap-Down Reversion + VWAP reclaim', 'alpha_consensus', 'Alpha Consensus'), 'Gap-Fill Reversion');
+
+    const day = '2026-12-29';
+    const mkTs = (hhmm) => Math.floor(Date.parse(`${day}T${hhmm}:00+05:30`) / 1000);
+    const barsTimes = ['09:15', '09:30', '10:00', '10:30', '11:30', '12:30', '13:30', '14:30', '15:20'];
+    const brSeries = [
+      { hhmm: '09:15', gap: 0.15, ret: 0.15, br: 82 },
+      { hhmm: '09:30', gap: 0.15, ret: 0.42, br: 88 },
+      { hhmm: '10:00', gap: 0.15, ret: 0.30, br: 70 },
+      { hhmm: '10:30', gap: 0.15, ret: 0.05, br: 52 },
+      { hhmm: '11:30', gap: 0.15, ret: -0.18, br: 40 },
+      { hhmm: '12:30', gap: 0.15, ret: -0.35, br: 32 },
+      { hhmm: '13:30', gap: 0.15, ret: -0.42, br: 26 },
+      { hhmm: '14:30', gap: 0.15, ret: -0.48, br: 22 },
+      { hhmm: '15:20', gap: 0.15, ret: -0.52, br: 20 },
+    ];
+    const pdaBreadth = new Map(brSeries.map((b) => [
+      mkTs(b.hhmm),
+      { day, niftyGapPct: b.gap, niftyRetOpenPct: b.ret, aboveVwapPct: b.br },
+    ]));
+    const mkCandles = (closes, highs = null, lows = null) => barsTimes.map((hhmm, idx) => ({
+      ts: mkTs(hhmm),
+      istDate: day,
+      istTime: hhmm,
+      o: closes[idx],
+      h: highs ? highs[idx] : closes[idx],
+      l: lows ? lows[idx] : closes[idx],
+      c: closes[idx],
+      v: 10_000,
+    }));
+    const pdaRows = new Map([
+      // SELL target winner
+      ['WINSELL', { sym: 'WINSELL', sector: 'Auto', candles: mkCandles([1000, 1005, 1000, 995, 990, 985, 980, 980, 978], [1005, 1006, 1002, 996, 992, 987, 982, 981, 980], [998, 1000, 996, 992, 986, 982, 978, 977, 975]) }],
+      // Morning BUY caught in breadth flip (straight-to-SL, tiny MFE < 0.25% -> zero profit giveback)
+      ['BUYFLIP', { sym: 'BUYFLIP', sector: 'Pharma', candles: mkCandles([1000, 1000, 998, 995, 990, 985, 982, 980, 975], [1001, 1001, 999, 996, 991, 986, 983, 981, 976], [999, 999, 996, 993, 989, 984, 980, 978, 974]) }],
+      // Tiny gross winner flipped net-negative by Zerodha MIS charges
+      ['TINYWIN', { sym: 'TINYWIN', sector: 'IT', candles: mkCandles([1000, 1000, 1000, 1000.2, 1000.3, 1000.4, 1000.4, 1000.4, 1000.4], [1001, 1001, 1001, 1001, 1001, 1001, 1001, 1001, 1001], [999.5, 999.5, 999.5, 999.8, 999.9, 1000, 1000, 1000, 1000]) }],
+      // Profit giveback loser: BUY rallied +0.9% before reversing to -0.4%
+      ['GIVEBACK', { sym: 'GIVEBACK', sector: 'Metals', candles: mkCandles([1000, 1000, 1009, 1006, 1002, 998, 997, 996, 996], [1001, 1001, 1010, 1007, 1003, 999, 998, 997, 997], [999, 999, 1000, 1004, 1000, 997, 996, 995, 995]) }],
+    ]);
+
+    const tape = analyzeSessionTape(day, pdaBreadth, pdaRows);
+    assert.equal(tape.regimeCode, 'MORNING_RALLY_BEAR_REVERSAL');
+    assert.equal(tape.breadth0930, 88);
+    assert.equal(tape.breadthClose, 20);
+
+    const report = buildIntradayPostDayAnalysis({
+      tradeDate: day,
+      scope: 'TRADEBOOK',
+      strategyId: 'alpha_consensus',
+      strategyName: 'Alpha Consensus',
+      capitalPerTrade: 100_000,
+      rowBySym: pdaRows,
+      marketBreadthByTs: pdaBreadth,
+      trades: [
+        { id: 't1', symbol: 'WINSELL', tradeDate: day, candleTs: mkTs('10:00'), candleTimeIst: '10:00', exitTs: mkTs('13:30'), exitTimeIst: '13:30', signal: 'SELL', price: 1000, stopLoss: 1010, target: 980, exitPrice: 980, status: 'TARGET', reason: 'PDH Liquidity Sweep rejection' },
+        { id: 't2', symbol: 'BUYFLIP', tradeDate: day, candleTs: mkTs('09:30'), candleTimeIst: '09:30', exitTs: mkTs('11:30'), exitTimeIst: '11:30', signal: 'BUY', price: 1000, stopLoss: 990, target: 1020, exitPrice: 990, status: 'STOP', reason: 'VWAP Reclaim breakout' },
+        { id: 't3', symbol: 'TINYWIN', tradeDate: day, candleTs: mkTs('10:30'), candleTimeIst: '10:30', exitTs: mkTs('15:20'), exitTimeIst: '15:20', signal: 'BUY', price: 1000, stopLoss: 990, target: 1020, exitPrice: 1000.4, status: 'CLOSED', reason: 'Tight CPR Breakout' },
+        { id: 't4', symbol: 'GIVEBACK', tradeDate: day, candleTs: mkTs('09:30'), candleTimeIst: '09:30', exitTs: mkTs('15:20'), exitTimeIst: '15:20', signal: 'BUY', price: 1000, stopLoss: 990, target: 1020, exitPrice: 996, status: 'CLOSED', reason: 'TTM Squeeze Breakout' },
+      ],
+    });
+    assert.equal(report.summary.totalTrades, 4);
+    assert.equal(report.summary.netWins, 1);
+    assert.equal(report.summary.chargeEatenCount, 1);
+    const bySym = new Map(report.trades.map((t) => [t.symbol, t]));
+    assert.equal(bySym.get('WINSELL').causeCode, 'TARGET_CLEAN');
+    assert.equal(bySym.get('BUYFLIP').causeCode, 'TAPE_REVERSAL');
+    assert.equal(bySym.get('BUYFLIP').givebackPct, 0, 'Straight-to-SL loser with <0.25% MFE must not report profit giveback');
+    assert.equal(bySym.get('TINYWIN').causeCode, 'CHARGE_EATEN_GROSS_WIN');
+    assert.ok(bySym.get('GIVEBACK').givebackPct >= 1.0, 'Peak +1.0% to -0.4% trade must report >=1% profit giveback');
+    assert.ok(report.whatWorked.length >= 1 && report.whatDidNotWork.length >= 2 && report.takeaways.length >= 1);
+    const mdOut = formatPostDayAnalysisMarkdown(report);
+    assert.ok(mdOut.includes('# Intraday Post-Day Analysis') && mdOut.includes('WINSELL') && mdOut.includes('What Did Not Work & Why'));
   });
 });

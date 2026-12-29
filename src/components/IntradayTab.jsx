@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import '../styles/features-intraday.css';
 import {
   Clock,
+  FileSearch,
   Loader2,
   Pause,
   Play,
@@ -22,6 +23,7 @@ import { optNum } from '../utils/safePrimitives';
 import { useMountedRef } from '../hooks/useMountedRef';
 import IntradayAutoPullPill from './IntradayAutoPullPill';
 import IntradayChart from './IntradayChart';
+import IntradayPostDayAnalysis from './IntradayPostDayAnalysis';
 import IntradayScannerPane from './IntradayScannerPane';
 import IntradayStrategyGrid from './IntradayStrategyGrid';
 import IntradayTradeBook from './IntradayTradeBook';
@@ -67,6 +69,8 @@ export default function IntradayTab({
   const strategyIdRef = useRef(strategyId);
   const loadedSymRef = useRef(selectedSym);
   const loadedStratRef = useRef(strategyId);
+  const chartPaneRef = useRef(null);
+  const postDayRef = useRef(null);
 
   const applyPayload = useCallback((res, incrementPull = false, { preserveTradeBook = false } = {}) => {
     if (!mountedRef.current || !res?.ok) return;
@@ -301,6 +305,15 @@ export default function IntradayTab({
     }
   }, [mountedRef, applyPayload, onToast]);
 
+  const handleJumpToTradeChart = useCallback((sym, nextStrat = null) => {
+    handleSelectStock(sym, nextStrat);
+    chartPaneRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }, [handleSelectStock]);
+
+  const handleScrollToPostDay = useCallback(() => {
+    postDayRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, []);
+
   const handleClearTradeBook = useCallback(async () => {
     if (refreshingRef.current || clearingRef.current) return;
     clearingRef.current = true;
@@ -481,6 +494,15 @@ export default function IntradayTab({
           <button
             type="button"
             className="btn btn-sm"
+            onClick={handleScrollToPostDay}
+            title="Jump to Post-Day Intraday Analysis (what worked, what failed, and causal reasons)"
+          >
+            <FileSearch size={13} aria-hidden="true" />
+            Post-Day Analysis
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
             onClick={() => {
               const next = !autoPull;
               if (next) setPullResetSeq((n) => n + 1);
@@ -566,7 +588,7 @@ export default function IntradayTab({
           onSelectStock={handleSelectStock}
         />
 
-        <div className="intraday-chart-pane">
+        <div className="intraday-chart-pane" ref={chartPaneRef}>
           <IntradayChart
             stock={liveData?.selectedStock}
             strategyId={strategyId}
@@ -594,6 +616,17 @@ export default function IntradayTab({
         onSyncAllStrategies={handleSyncAllStrategies}
         onClearBook={handleClearTradeBook}
       />
+
+      {/* Post-Day Intraday Forensic Analysis */}
+      <div ref={postDayRef}>
+        <IntradayPostDayAnalysis
+          activeStrategyId={strategyId}
+          strategies={strategies}
+          refreshVersion={`${meta.lastPulledAt || ''}|${pullCount}|${liveData?.tradeBook?.items?.length || 0}`}
+          onSelectEntry={handleJumpToTradeChart}
+          onToast={onToast}
+        />
+      </div>
     </section>
   );
 }
