@@ -11,6 +11,7 @@ import {
   INTRADAY_LAST_BAR_HHMM,
   INTRADAY_MAX_DAYS,
   INTRADAY_PULL_INTERVAL_MS,
+  INTRADAY_PURGE_HHMM,
   INTRADAY_WS_RECONCILE_MS,
   computeIntradayTradeCosts,
   computeTradeBookStats,
@@ -1072,17 +1073,19 @@ export function buildIntradayPostDayPayload(
   const { cache } = getCachedIntradayEvaluation(nowDate);
   const { rows, rowBySym, indicatorsBySym, marketBreadthByTs, evalByStrategy, enrichedStrategies } = cache;
 
-  const daySet = new Set();
+  const candleDaySet = new Set();
   for (let i = 0; i < rows.length; i += 1) {
     const ds = rows[i]?.days;
     if (Array.isArray(ds)) {
       for (let j = 0; j < ds.length; j += 1) {
-        if (ds[j]) daySet.add(ds[j]);
+        if (ds[j]) candleDaySet.add(ds[j]);
       }
     }
   }
+  const daySet = new Set(candleDaySet);
   const hasSub = typeof sub === 'string' && Boolean(sub.trim());
-  const { cutoffExclusive } = getPurgeCutoffDate(nowDate);
+  const { cutoffExclusive, hhmm } = getPurgeCutoffDate(nowDate);
+  if (cutoffExclusive) daySet.add(cutoffExclusive);
   const tbRes = hasSub
     ? store.listIntradayTradeBook(sub, { nowDate, skipPurge: true })
     : { items: [] };
@@ -1097,28 +1100,47 @@ export function buildIntradayPostDayPayload(
     }
   }
   const availableDates = [...daySet].sort().reverse();
+  const candleDates = [...candleDaySet].sort().reverse();
   const tradeBookDate = tbItemsAll[0]?.tradeDate || null;
   const tradeBookCount = tradeBookDate ? (tbCountByDate.get(tradeBookDate) || 0) : 0;
 
   const requestedDate = typeof date === 'string' ? date.trim() : '';
-  const targetDate = (requestedDate && daySet.has(requestedDate))
-    ? requestedDate
-    : (tradeBookDate && tbCountByDate.get(tradeBookDate) > 0
-        ? tradeBookDate
-        : (availableDates[0] || ''));
+  const hasExplicitDate = Boolean(requestedDate && daySet.has(requestedDate));
+  const normScope = scope === 'TRADEBOOK' || scope === 'STRATEGY' ? scope : 'AUTO';
+
+  // Mirror the 08:30 IST Trade Book morning clearance: on default load (no explicit historical date picked),
+  // keep Post-Day Analysis anchored to the active session cutoffExclusive in TRADEBOOK mode so prior-day
+  // debriefs automatically clear at 08:30 IST (and on manual Clear Book) instead of falling back to yesterday's replay.
+  let targetDate = '';
+  if (hasExplicitDate) {
+    targetDate = requestedDate;
+  } else if (normScope === 'STRATEGY') {
+    targetDate = candleDaySet.has(cutoffExclusive) ? cutoffExclusive : (candleDates[0] || cutoffExclusive || availableDates[0] || '');
+  } else {
+    targetDate = (tradeBookDate && tradeBookDate >= cutoffExclusive && tbCountByDate.get(tradeBookDate) > 0)
+      ? tradeBookDate
+      : (cutoffExclusive || availableDates[0] || '');
+  }
 
   const tbForDate = targetDate ? tbItemsAll.filter((it) => it.tradeDate === targetDate) : [];
-  const normScope = scope === 'TRADEBOOK' || scope === 'STRATEGY' ? scope : 'AUTO';
+  const isCurrentSessionTarget = Boolean(cutoffExclusive && targetDate === cutoffExclusive);
   const resolvedScope = normScope === 'TRADEBOOK'
     ? 'TRADEBOOK'
     : (normScope === 'STRATEGY'
         ? 'STRATEGY'
-        : (tbForDate.length > 0 ? 'TRADEBOOK' : 'STRATEGY'));
+        : (tbForDate.length > 0
+            ? 'TRADEBOOK'
+            : (hasExplicitDate && !isCurrentSessionTarget ? 'STRATEGY' : 'TRADEBOOK')));
+
+  const targetHasCandles = Boolean(targetDate && candleDaySet.has(targetDate));
+  const clearedForSession = Boolean(resolvedScope === 'TRADEBOOK' && tbForDate.length === 0 && isCurrentSessionTarget);
+  const morningCleared = Boolean(clearedForSession && hhmm >= INTRADAY_PURGE_HHMM && !targetHasCandles);
+  const lastHistoricalDate = candleDates.find((d) => !cutoffExclusive || d < cutoffExclusive) || null;
 
   let scopedTrades = [];
   if (resolvedScope === 'TRADEBOOK') {
     scopedTrades = tbForDate;
-  } else if (targetDate) {
+  } else if (targetDate && targetHasCandles) {
     for (let i = 0; i < rows.length; i += 1) {
       const r = rows[i];
       if (!r?.candles?.length) continue;
@@ -1140,7 +1162,7 @@ export function buildIntradayPostDayPayload(
 
   // Same-session 10-strategy comparison scoreboard (zero extra indicator work; reuses evalByStrategy)
   const strategyScoreboard = [];
-  if (targetDate) {
+  if (targetDate && targetHasCandles) {
     for (let si = 0; si < enrichedStrategies.length; si += 1) {
       const s = enrichedStrategies[si];
       let tradesCnt = 0;
@@ -1208,9 +1230,16 @@ export function buildIntradayPostDayPayload(
     availableDates: availableDates.map((d) => ({
       date: d,
       tradeBookCount: tbCountByDate.get(d) || 0,
+      isCurrentSession: Boolean(cutoffExclusive && d === cutoffExclusive),
+      hasCandles: candleDaySet.has(d),
     })),
     tradeBookDate,
     tradeBookCount,
+    cutoffDay: cutoffExclusive || null,
+    purgeHhmmIst: INTRADAY_PURGE_HHMM,
+    morningCleared,
+    clearedForSession,
+    lastHistoricalDate,
     strategyScoreboard,
     analysis,
   };

@@ -5708,6 +5708,83 @@ describe('Consolidated Security Audit backend & DB regressions (H1, H3, H4, M1-M
             const { getKiteTickerStatus } = await import('../server/utils/kiteTicker.mjs');
             const defaultKtStatus = getKiteTickerStatus();
             assert.equal('lastError' in defaultKtStatus ? defaultKtStatus.lastError : null, null, 'getKiteTickerStatus() with default args must fail closed (isAdmin=false)');
+
+            // Post-Day Intraday Analysis 08:30 IST morning clearance + manual Clear Book regression
+            const { buildIntradayPostDayPayload, invalidateIntradayCache: invPda } = await import('../server/utils/intradayFetcher.mjs');
+            const pdaSub = `eval_pda_clear_${Date.now()}`;
+            const pdaSym = 'SYNTHPDA30';
+            try {
+              const tPrev0915 = Math.floor(Date.parse('2026-12-30T09:15:00+05:30') / 1000);
+              const tPrev1015 = Math.floor(Date.parse('2026-12-30T10:15:00+05:30') / 1000);
+              const tPrev1520 = Math.floor(Date.parse('2026-12-30T15:20:00+05:30') / 1000);
+              store.upsertIntradayCandlesBatch([{
+                sym: pdaSym,
+                name: 'Synth PDA Co',
+                sector: 'IT',
+                ltp: 1020,
+                prevClose: 1000,
+                candles: [
+                  { ts: tPrev0915, istDate: '2026-12-30', istTime: '09:15', o: 1000, h: 1006, l: 998, c: 1004, v: 5000 },
+                  { ts: tPrev1015, istDate: '2026-12-30', istTime: '10:15', o: 1004, h: 1018, l: 1002, c: 1016, v: 8000 },
+                  { ts: tPrev1520, istDate: '2026-12-30', istTime: '15:20', o: 1020, h: 1022, l: 1018, c: 1020, v: 6000 },
+                ],
+              }], { triggerSource: 'test_pda', stampPullMeta: false });
+              store.syncIntradayTradeBookForUser(pdaSub, [{
+                tradeDate: '2026-12-30',
+                symbol: pdaSym,
+                strategyId: 'vwap_ema',
+                strategyName: 'VWAP Reclaim',
+                signal: 'BUY',
+                candleTs: tPrev1015,
+                candleTimeIst: '10:15',
+                price: 1005,
+                stopLoss: 995,
+                target: 1020,
+                exitPrice: 1020,
+                exitTs: tPrev1520,
+                exitTimeIst: '15:20',
+                status: 'TARGET',
+                pnlPct: 1.49,
+                reason: 'VWAP Pullback Reclaim',
+              }], { nowDate: new Date('2026-12-30T16:00:00+05:30') });
+              invPda();
+
+              // 1) Before 08:30 IST next morning (08:29 IST Dec 31): prior-day Trade Book & Post-Day Analysis stay visible
+              const before0830 = buildIntradayPostDayPayload(pdaSub, { nowDate: new Date('2026-12-31T08:29:00+05:30') });
+              assert.equal(before0830.analysis.tradeDate, '2026-12-30');
+              assert.equal(before0830.analysis.scope, 'TRADEBOOK');
+              assert.equal(before0830.analysis.summary.totalTrades, 1);
+              assert.equal(before0830.morningCleared, false);
+
+              // 2) At 08:30 IST next morning (Dec 31): Post-Day Analysis clears alongside Trade Book (no stale Dec 30 replay!)
+              const at0830 = buildIntradayPostDayPayload(pdaSub, { nowDate: new Date('2026-12-31T08:30:00+05:30') });
+              assert.equal(at0830.analysis.tradeDate, '2026-12-31', 'At 08:30 IST, Post-Day Analysis must roll to today and clear prior-day debrief');
+              assert.equal(at0830.analysis.scope, 'TRADEBOOK');
+              assert.equal(at0830.analysis.summary.totalTrades, 0);
+              assert.equal(at0830.morningCleared, true);
+              assert.equal(at0830.clearedForSession, true);
+              assert.deepEqual(at0830.strategyScoreboard, [], 'Morning-cleared state before NSE open must have empty strategyScoreboard');
+              assert.equal(at0830.analysis.tape.barCount, 0);
+
+              // 3) Explicitly picking a historical session date still runs Strategy Replay diagnostics
+              const histReplay = buildIntradayPostDayPayload(pdaSub, { date: '2026-12-30', scope: 'AUTO', nowDate: new Date('2026-12-31T08:35:00+05:30') });
+              assert.equal(histReplay.analysis.tradeDate, '2026-12-30');
+              assert.equal(histReplay.analysis.scope, 'STRATEGY');
+              assert.equal(histReplay.morningCleared, false);
+              assert.ok(histReplay.strategyScoreboard.length > 0);
+
+              // 4) Manual Clear Book during the trading day also clears Post-Day Analysis instead of falling back to Strategy Replay
+              store.clearIntradayTradeBook(pdaSub, { recordWatermark: true, nowDate: new Date('2026-12-30T16:05:00+05:30') });
+              const afterClear = buildIntradayPostDayPayload(pdaSub, { nowDate: new Date('2026-12-30T16:06:00+05:30') });
+              assert.equal(afterClear.analysis.tradeDate, '2026-12-30');
+              assert.equal(afterClear.analysis.scope, 'TRADEBOOK');
+              assert.equal(afterClear.analysis.summary.totalTrades, 0);
+              assert.equal(afterClear.clearedForSession, true);
+            } finally {
+              db.prepare('DELETE FROM intraday_candles WHERE sym = ?').run(pdaSym);
+              store.deleteUserAccount(pdaSub);
+              invPda();
+            }
           } finally {
             db.prepare('DELETE FROM ipo_video_analyses WHERE ipo_id = ?').run(testIpoVidId);
           }

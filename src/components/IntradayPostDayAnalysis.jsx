@@ -71,6 +71,7 @@ function toneClass(tone) {
 const IntradayPostDayAnalysis = memo(function IntradayPostDayAnalysis({
   activeStrategyId = DEFAULT_INTRADAY_STRATEGY_ID,
   strategies = [],
+  resetSignal = '',
   refreshVersion = '',
   onSelectEntry,
   onToast,
@@ -90,6 +91,7 @@ const IntradayPostDayAnalysis = memo(function IntradayPostDayAnalysis({
   const mountedRef = useMountedRef();
   const reqSeqRef = useRef(0);
   const userPickedStrategyRef = useRef(false);
+  const prevResetSignalRef = useRef(resetSignal);
 
   // Follow the active chart strategy until the user manually overrides the replay strategy picker
   useEffect(() => {
@@ -97,6 +99,20 @@ const IntradayPostDayAnalysis = memo(function IntradayPostDayAnalysis({
       setReplayStrategyId(activeStrategyId);
     }
   }, [activeStrategyId]);
+
+  // Auto-clear Post-Day Analysis state whenever the 08:30 IST morning boundary rolls over or the Trade Book is cleared
+  useEffect(() => {
+    if (prevResetSignalRef.current && resetSignal && resetSignal !== prevResetSignalRef.current) {
+      setSelectedDate('');
+      setScope('AUTO');
+      setOutcomeFilter('ALL');
+      setCauseFilter('ALL');
+      setTradeQuery('');
+    }
+    if (resetSignal) {
+      prevResetSignalRef.current = resetSignal;
+    }
+  }, [resetSignal]);
 
   const fetchAnalysis = useCallback(async ({
     date = selectedDate,
@@ -157,14 +173,18 @@ const IntradayPostDayAnalysis = memo(function IntradayPostDayAnalysis({
     [availableDates, analysis?.tradeDate, selectedDate]
   );
   const selectedDateTbCount = activeDateMeta?.tradeBookCount || 0;
-  const resolvedScope = analysis?.scope || (scope === 'AUTO' ? (selectedDateTbCount > 0 ? 'TRADEBOOK' : 'STRATEGY') : scope);
+  const resolvedScope = analysis?.scope || (scope === 'AUTO' ? 'TRADEBOOK' : scope);
+  const purgeHhmmIst = payload?.purgeHhmmIst || '08:30';
+  const morningCleared = Boolean(payload?.morningCleared);
+  const clearedForSession = Boolean(payload?.clearedForSession);
+  const lastHistoricalDate = payload?.lastHistoricalDate || null;
 
   const handleDateChange = (nextDate) => {
     const meta = availableDates.find((d) => d.date === nextDate);
     setSelectedDate(nextDate);
     setOutcomeFilter('ALL');
     setCauseFilter('ALL');
-    if (meta && meta.tradeBookCount > 0) {
+    if (meta && (meta.tradeBookCount > 0 || meta.isCurrentSession)) {
       setScope('AUTO');
     } else {
       setScope('STRATEGY');
@@ -241,7 +261,7 @@ const IntradayPostDayAnalysis = memo(function IntradayPostDayAnalysis({
                 {analysis.tradeDate} · {resolvedScope === 'TRADEBOOK' ? 'Logged Trade Book' : (analysis.strategyName || 'Strategy Replay')}
               </span>
             )}
-            {summary?.sessionGrade && (
+            {summary?.sessionGrade && summary.totalTrades > 0 && (
               <span
                 className={`intraday-pda-grade-pill ${toneClass(summary.sessionGrade.tone)}`}
                 title={`Session Grade: ${summary.sessionGrade.label}`}
@@ -252,7 +272,8 @@ const IntradayPostDayAnalysis = memo(function IntradayPostDayAnalysis({
           </h3>
           <p className="intraday-pda-sub">
             Forensic post-session debrief of what worked, what failed, and why — combining Nifty 50 tape regime, VWAP breadth shifts,
-            trade-level MFE/MAE &amp; profit giveback, post-stop follow-through, and exact Zerodha NSE MIS charges.
+            trade-level MFE/MAE &amp; profit giveback, post-stop follow-through, and exact Zerodha NSE MIS charges. Auto-clears at{' '}
+            <strong>{purgeHhmmIst} IST</strong> every morning along with the Daily Trade Book.
           </p>
         </div>
 
@@ -291,7 +312,14 @@ const IntradayPostDayAnalysis = memo(function IntradayPostDayAnalysis({
           >
             {availableDates.map((d) => (
               <option key={d.date} value={d.date}>
-                {d.date}{d.tradeBookCount > 0 ? ` (${d.tradeBookCount} logged)` : ''}
+                {d.date}
+                {d.tradeBookCount > 0
+                  ? ` (${d.tradeBookCount} logged)`
+                  : d.isCurrentSession && !d.hasCandles
+                  ? ` (Today · cleared at ${purgeHhmmIst} IST)`
+                  : d.isCurrentSession
+                  ? ' (Today)'
+                  : ''}
               </option>
             ))}
           </select>
@@ -373,7 +401,8 @@ const IntradayPostDayAnalysis = memo(function IntradayPostDayAnalysis({
 
       {analysis && summary && tape && (
         <>
-          {/* Session Tape & Regime Banner */}
+          {/* Session Tape & Regime Banner (hidden when morning-cleared before today's first candle) */}
+          {tape.barCount > 0 && (
           <div className={`intraday-pda-tape ${toneClass(tape.regimeTone)}`}>
             <div className="intraday-pda-tape-main">
               <div className="intraday-pda-tape-head">
@@ -428,26 +457,60 @@ const IntradayPostDayAnalysis = memo(function IntradayPostDayAnalysis({
               )}
             </div>
           </div>
+          )}
 
-          {/* Empty Trades Notice (e.g., Logged Trade Book on a historical purged date or cleared book) */}
+          {/* Empty / Morning-Cleared State */}
           {summary.totalTrades === 0 ? (
             <div className="intraday-pda-empty">
-              <p>
-                No {resolvedScope === 'TRADEBOOK' ? 'logged Trade Book' : 'strategy'} trades recorded for{' '}
-                <strong>{analysis.tradeDate}</strong>.
-                {resolvedScope === 'TRADEBOOK' && (
-                  <> Daily Trade Book rows auto-clear at 08:30 IST next morning — switch to{' '}
-                    <button
-                      type="button"
-                      className="intraday-pda-link-btn"
-                      onClick={() => handleScopeChange('STRATEGY')}
-                    >
-                      Strategy Replay (Nifty 50)
-                    </button>{' '}
-                    to run full post-day diagnostics on this historical session.
-                  </>
-                )}
-              </p>
+              {morningCleared ? (
+                <p>
+                  Post-Day Intraday Analysis cleared at <strong>{purgeHhmmIst} IST</strong> along with the Daily Trade Book for today&apos;s session (<strong>{analysis.tradeDate}</strong>).
+                  Insights will populate automatically once today&apos;s intraday trades are logged
+                  {lastHistoricalDate ? (
+                    <> — or{' '}
+                      <button
+                        type="button"
+                        className="intraday-pda-link-btn"
+                        onClick={() => handleDateChange(lastHistoricalDate)}
+                      >
+                        review {lastHistoricalDate} Strategy Replay
+                      </button>
+                      .
+                    </>
+                  ) : '.'}
+                </p>
+              ) : (
+                <p>
+                  No {resolvedScope === 'TRADEBOOK' ? 'logged Trade Book' : 'strategy'} trades recorded for{' '}
+                  <strong>{analysis.tradeDate}</strong>.
+                  {resolvedScope === 'TRADEBOOK' && (
+                    <> Daily Trade Book &amp; Post-Day Analysis auto-clear at {purgeHhmmIst} IST every morning
+                      {clearedForSession && tape.barCount === 0 && lastHistoricalDate ? (
+                        <> —{' '}
+                          <button
+                            type="button"
+                            className="intraday-pda-link-btn"
+                            onClick={() => handleDateChange(lastHistoricalDate)}
+                          >
+                            review {lastHistoricalDate} Strategy Replay
+                          </button>
+                        </>
+                      ) : (
+                        <> — switch to{' '}
+                          <button
+                            type="button"
+                            className="intraday-pda-link-btn"
+                            onClick={() => handleScopeChange('STRATEGY')}
+                          >
+                            Strategy Replay (Nifty 50)
+                          </button>{' '}
+                          to run full post-day diagnostics on this session.
+                        </>
+                      )}
+                    </>
+                  )}
+                </p>
+              )}
             </div>
           ) : (
             <>

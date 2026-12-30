@@ -44,6 +44,7 @@ export default function IntradayTab({
   const [refreshing, setRefreshing] = useState(false);
   const [syncingAll, setSyncingAll] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const [clearSeq, setClearSeq] = useState(0);
   const [selectedSym, setSelectedSym] = useState('RELIANCE');
   const [strategyId, setStrategyId] = useState(DEFAULT_INTRADAY_STRATEGY_ID);
   const [autoPull, setAutoPull] = useState(true);
@@ -324,6 +325,7 @@ export default function IntradayTab({
       const r = await apiPost('/api/market/intraday/tradebook/clear', {});
       if (!mountedRef.current) return;
       if (r?.ok) {
+        setClearSeq((n) => n + 1);
         onToast?.(`Cleared ${r.cleared ?? 0} trade book entries`);
         setData((prev) =>
           prev
@@ -476,7 +478,7 @@ export default function IntradayTab({
           <p className="sheet-desc">
             Realtime Kite WebSocket 5-minute candlesticks &amp; multi-day v5 strategies across all{' '}
             <strong>{meta.stockCount || stocks.length || 50} Nifty 50</strong> stocks (<strong>{retainedDaysCount} trading days</strong> history
-            {retainedDays.length ? `: ${retainedDays[0]} → ${retainedDays[retainedDays.length - 1]}` : ''} for EMA200, Daily EMA5, CPR &amp; Slot RVOL), with live in-place bar evaluation and an auto-clearing daily Trade Book (purges every morning at{' '}
+            {retainedDays.length ? `: ${retainedDays[0]} → ${retainedDays[retainedDays.length - 1]}` : ''} for EMA200, Daily EMA5, CPR &amp; Slot RVOL), with live in-place bar evaluation and an auto-clearing daily Trade Book &amp; Post-Day Analysis (purges every morning at{' '}
             <strong>{meta.purgeHhmmIst || '08:30'} IST</strong>).
           </p>
         </div>
@@ -642,7 +644,8 @@ export default function IntradayTab({
         <IntradayPostDayAnalysis
           activeStrategyId={strategyId}
           strategies={strategies}
-          refreshVersion={`${meta.lastPulledAt || ''}|${pullCount}|${liveData?.tradeBook?.items?.length || 0}`}
+          resetSignal={`${meta.cutoffDay || ''}|${clearSeq}`}
+          refreshVersion={`${meta.cutoffDay || ''}|${clearSeq}|${meta.lastPulledAt || ''}|${pullCount}|${liveData?.tradeBook?.items?.length || 0}`}
           onSelectEntry={handleJumpToTradeChart}
           onToast={onToast}
         />

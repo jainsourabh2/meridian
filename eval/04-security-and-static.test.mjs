@@ -2813,5 +2813,10 @@ describe('Static security & UI contract invariants', () => {
     assert.ok(read('sync_nifty_indices.py').includes('--kite-daily-file') && read('sync_nifty_indices.py').includes('_extract_kite_benchmarks'), 'sync_nifty_indices must support --kite-daily-file and Kite benchmark quotes');
     assert.ok(read('server/utils/globalCuesFetcher.mjs').includes('KITE_INDIA_CUE_MAPPINGS') && read('server/utils/globalCuesFetcher.mjs').includes('fetchKiteIndexQuotesWithSparkline'), 'globalCuesFetcher must fetch ^NSEI/^NSEBANK/^INDIAVIX from Kite Connect first with Yahoo fallback');
     assert.ok(read('server/routes/watchlist.mjs').includes('fetchIndianWatchlistDirectlyViaKite') && read('save_watchlist_item.py').includes('--fetch-screener') && read('src/hooks/useWatchlist.js').includes('data.directKite'), 'Watchlist fetch must use direct Kite Connect + Screener.in for Indian symbols');
+
+    // 43. Post-Day Intraday Analysis 08:30 IST morning clearance & Trade Book clear synchronization invariants
+    const ifSrc43 = read('server/utils/intradayFetcher.mjs');
+    assert.ok(ifSrc43.includes('morningCleared') && ifSrc43.includes('clearedForSession') && ifSrc43.includes('INTRADAY_PURGE_HHMM'), 'buildIntradayPostDayPayload must enforce 08:30 IST morning clearance and session clear flags');
+    assert.ok(read('src/components/IntradayTab.jsx').includes('resetSignal={`${meta.cutoffDay || \'\'}|${clearSeq}`}') && read('src/components/IntradayPostDayAnalysis.jsx').includes('prevResetSignalRef'), 'IntradayTab and IntradayPostDayAnalysis must reset analysis state on 08:30 IST rollover and Trade Book clear');
   });
 });
