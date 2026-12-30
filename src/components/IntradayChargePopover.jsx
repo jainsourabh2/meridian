@@ -32,7 +32,7 @@ export function buildChargePopoverData(chargeTip, filtered, capitalPerTrade, net
       chargesPct: effPct,
       grossPnlInr: netSummary.totalGrossPnlInr,
       netPnlInr: netSummary.totalNetPnlInr,
-      netPnlPct: netSummary.netPnlPctSum,
+      netPnlPct: netSummary.totalNetPnlPct ?? netSummary.netPnlPctSum,
     };
   }
   const row = filtered.find((r) => r.id === chargeTip.rowId);

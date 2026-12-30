@@ -471,7 +471,8 @@ def refresh_index_quotes(conn, in_quotes, us_quotes, skip_nifty):
             fetch_remote=(not skip_nifty and bool(in_quotes)),
         )
         nifty_updated = int(n_res.get("updatedCount") or 0)
-    except Exception:
+    except Exception as exc:
+        print(f"[update_live_prices:nifty_idx] {exc}", file=sys.stderr)
         nifty_updated = 0
     try:
         import sync_us_indices as sui
@@ -481,7 +482,8 @@ def refresh_index_quotes(conn, in_quotes, us_quotes, skip_nifty):
             fetch_remote=(not skip_nifty and bool(us_quotes)),
         )
         us_idx_updated = int(u_res.get("updatedCount") or 0)
-    except Exception:
+    except Exception as exc:
+        print(f"[update_live_prices:us_idx] {exc}", file=sys.stderr)
         us_idx_updated = 0
     return nifty_updated, us_idx_updated
 
@@ -494,16 +496,20 @@ def _sync_broker_holdings_prices(conn, sub, holdings, fx):
             continue
         is_us = h.get("market") == "US" or str(h.get("exch") or "").upper() in US_EXCH
         bare_sym = h_sym[:-3] if is_us and h_sym.upper().endswith(".US") else h_sym
+        ltp_val = _num_or(h.get("ltp"), 0.0)
+        close_val = _num_or(h.get("close"), 0.0)
         if is_us:
             conn.execute(
                 """UPDATE broker_holdings
-                   SET ltp = ?, close = ?, ltp_usd = COALESCE(?, ltp_usd), usd_inr = ?
+                   SET ltp = ?, close = ?, ltp_usd = COALESCE(?, ltp_usd), usd_inr = ?,
+                       pnl = ROUND((? - COALESCE(avg, 0)) * COALESCE(qty, 0), 2)
                    WHERE sub = ? AND market = 'US' AND (sym = ? OR sym = ?)""",
                 (
-                    _num_or(h.get("ltp"), 0.0),
-                    _num_or(h.get("close"), 0.0),
+                    ltp_val,
+                    close_val,
                     _pos_float(h.get("ltpUsd")),
                     fx,
+                    ltp_val,
                     sub,
                     h_sym,
                     bare_sym,
@@ -512,11 +518,13 @@ def _sync_broker_holdings_prices(conn, sub, holdings, fx):
         else:
             conn.execute(
                 """UPDATE broker_holdings
-                   SET ltp = ?, close = ?
+                   SET ltp = ?, close = ?,
+                       pnl = ROUND((? - COALESCE(avg, 0)) * COALESCE(qty, 0), 2)
                    WHERE sub = ? AND market = 'IN' AND sym = ?""",
                 (
-                    _num_or(h.get("ltp"), 0.0),
-                    _num_or(h.get("close"), 0.0),
+                    ltp_val,
+                    close_val,
+                    ltp_val,
                     sub,
                     h_sym,
                 ),

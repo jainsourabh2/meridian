@@ -42,16 +42,32 @@ def persist_us_full_sync(conn, stocks_meta, screener, benchmarks, details, nasda
         )
         scored_items.append((sym, meta, ratios, ltp, prev_close, chg, pct, vol, mcap, tier, fund, tech, series, f_score, t_score, total_score, signal, reason, score_bd))
 
-    fallback_day = db.ist_now().strftime("%Y-%m-%d")
+    try:
+        from zoneinfo import ZoneInfo
+        from datetime import datetime as _dt
+        fallback_day = _dt.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
+    except Exception:
+        fallback_day = db.ist_now().strftime("%Y-%m-%d")
     bench_rows = [
         isp.build_benchmark_row(code, default_name, benchmarks, counts[code], fallback_day, now, include_extras=False)
-        for code, default_name in (("NASDAQ100", "Nasdaq 100"), ("SP500", "S&P 500 (SPY)"))
+        for code, default_name in (("NASDAQ100", "Nasdaq 100"), ("SP500", "S&P 500"))
     ]
 
     stock_rows = []
     chart_rows = []
     split_chart_ratios = {}
     canon_records = []
+    existing_us = {
+        r["sym"]: (isc.safe_float(r["ltp_usd"]), isc.safe_float(r["close_usd"]), isc.safe_float(r["mcap_usd"]))
+        for r in conn.execute("SELECT sym, ltp_usd, close_usd, mcap_usd FROM us_index_stocks").fetchall()
+    }
+    populated_prices = sum(1 for item in scored_items if (item[3] or 0) > 0)
+    if existing_us and scored_items and (populated_prices / len(scored_items)) < 0.80:
+        return {
+            "ok": False,
+            "mode": "full",
+            "error": f"US full sync aborted: only {populated_prices}/{len(scored_items)} symbols had valid prices (upstream outage guard).",
+        }
     with db.write_tx(conn):
         prev_canon = {
             r["sym"]: (
@@ -66,6 +82,14 @@ def persist_us_full_sync(conn, stocks_meta, screener, benchmarks, details, nasda
             for r in conn.execute("SELECT sym, ltp, close, fund_source, tech_source, quality_flags_json, fundamentals_json, tech_json FROM market_instruments WHERE market = 'US'").fetchall()
         }
         for sym, meta, ratios, ltp, prev_close, chg, pct, vol, mcap, tier, fund, tech, series, f_score, t_score, total_score, signal, reason, score_bd in scored_items:
+            prev_us_ltp, prev_us_close, prev_us_mcap = existing_us.get(sym, (None, None, None))
+            if (ltp is None or ltp <= 0) and prev_us_ltp and prev_us_ltp > 0:
+                ltp = prev_us_ltp
+                prev_close = prev_us_close if (prev_us_close and prev_us_close > 0) else prev_us_ltp
+                chg = 0.0
+                pct = 0.0
+            if mcap is None and prev_us_mcap is not None:
+                mcap = prev_us_mcap
             prev_f, prev_t, prev_ltp, prev_close_canon, prev_f_src, prev_t_src, prev_flags = prev_canon.get(sym, (None, None, None, None, "", "", []))
             used_nasdaq = bool(isinstance(ratios, dict) and ratios.get("_nasdaqFallback"))
             prev_had_nasdaq = (isinstance(prev_flags, list) and "NASDAQ_FALLBACK" in prev_flags) or prev_f_src == "nasdaq"
@@ -270,6 +294,8 @@ def apply_us_price_updates(conn, screener, benchmarks, us_quotes=None):
                 lv = isc.parse_numeric(b.get("last_value"))
                 if lv is None or lv <= 0:
                     continue
+                if code == "SP500" and lv < 1500:
+                    continue
                 pc = isc.parse_numeric(b.get("prev_close"))
                 pc = pc if (pc is not None and pc > 0) else lv
                 pts = isc.parse_numeric(b.get("points_change"))
@@ -278,11 +304,17 @@ def apply_us_price_updates(conn, screener, benchmarks, us_quotes=None):
                 pct_chg = isc.parse_numeric(b.get("pct_change"))
                 if pct_chg is None:
                     pct_chg = round((pts / pc) * 100.0, 2) if pc > 0 else 0.0
+                try:
+                    from zoneinfo import ZoneInfo
+                    from datetime import datetime as _dt
+                    us_fallback_day = _dt.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
+                except Exception:
+                    us_fallback_day = db.ist_now().strftime("%Y-%m-%d")
                 conn.execute(
                     """UPDATE index_benchmarks
-                       SET last_value = ?, prev_close = ?, points_change = ?, pct_change = ?, as_of = ?, updated_at = ?
+                       SET name = COALESCE(NULLIF(?, ''), name), last_value = ?, prev_close = ?, points_change = ?, pct_change = ?, as_of = ?, updated_at = ?
                        WHERE code = ?""",
-                    (lv, pc, pts, pct_chg, b.get("as_of") or db.ist_now().strftime("%Y-%m-%d"), now, code),
+                    (b.get("name") or "", lv, pc, pts, pct_chg, b.get("as_of") or us_fallback_day, now, code),
                 )
                 bench_updated += 1
 

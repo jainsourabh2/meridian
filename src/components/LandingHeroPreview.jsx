@@ -146,7 +146,7 @@ export default function LandingHeroPreview() {
               </button>
             ))}
           </div>
-          {!isNiftyPreview && !isOptChainPreview && !isGlobalPreview && !isIntradayPreview && !isPostDayPreview && !isIpoPreview && (
+          {previewMkt !== 'IN' && !isNiftyPreview && !isOptChainPreview && !isGlobalPreview && !isIntradayPreview && !isPostDayPreview && !isIpoPreview && (
             <div className="segmented lp-preview-toggle" role="group" aria-label="Preview US currency">
               <button type="button" aria-pressed={previewUsd} className={`seg-btn ${previewUsd ? 'active' : ''}`} onClick={() => setPreviewUsd(true)}>US: $</button>
               <button type="button" aria-pressed={!previewUsd} className={`seg-btn ${!previewUsd ? 'active' : ''}`} onClick={() => setPreviewUsd(false)}>US: ₹</button>

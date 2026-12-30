@@ -68,6 +68,7 @@ HEADER_ALIASES = {
         "qtyavailable", "holdingqty",
     },
     "t1_qty": {"t1qty", "t1quantity", "t1"},
+    "collateral_qty": {"collateralqty", "collateralquantity", "pledgedqty", "pledgedquantity"},
     "avg": {
         "avgcost", "avgprice", "averageprice", "averagebuyprice", "buyavg",
         "buyavgprice", "buyprice", "avgbuyprice", "costprice", "averagecost",
@@ -144,6 +145,8 @@ def parse_holdings_csv(csv_path, by_sym, by_name):
             break
     if header_idx < 0:
         raise ValueError("Could not find a valid holdings header row. Include columns like Symbol, Qty, Avg. cost, and LTP.")
+    qty_hdr = norm_header(rows[header_idx][mapping["qty"]]) if "qty" in mapping and mapping["qty"] < len(rows[header_idx]) else ""
+    qty_already_total = qty_hdr in ("totalqty", "totalquantity", "netqty", "netquantity", "closingqty", "closingbalance")
 
     out = []
     for r in rows[header_idx + 1 :]:
@@ -218,6 +221,8 @@ def parse_holdings_csv(csv_path, by_sym, by_name):
         isin_clean = re.sub(r"[\x00-\x1f\x7f]+", "", get("isin")).strip()[:32]
 
         qty = max(0.0, parse_num(get("qty"))) + max(0.0, parse_num(get("t1_qty")))
+        if not qty_already_total:
+            qty += max(0.0, parse_num(get("collateral_qty")))
         if not math.isfinite(qty) or qty <= 0 or qty > MAX_ABS_NUM:
             continue
         avg = max(0.0, parse_num(get("avg")))

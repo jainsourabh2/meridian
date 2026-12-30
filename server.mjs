@@ -235,6 +235,8 @@ const server = http.createServer(async (req, res) => {
       res.statusCode = 500;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.end(JSON.stringify({ error: 'Internal server error' }));
+    } else if (!res.writableEnded && !res.destroyed) {
+      res.destroy();
     }
   }
 });

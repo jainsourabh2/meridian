@@ -138,6 +138,10 @@ export function ingestKiteTickBatch(
     let volDelta = 0;
     if (cumVol != null && cumVol >= 0) {
       if (isNewDay || st.day !== parts.istDate) {
+        // On the opening 09:15 bar of a new session, preserve opening-auction + first-tick volume
+        if (parts.istTime === INTRADAY_FIRST_BAR_HHMM) {
+          volDelta = Math.round(cumVol);
+        }
         st.lastCumVol = cumVol;
       } else if (st.lastCumVol == null) {
         // First WS tick observed mid-session: anchor cumulative baseline without attributing full morning volume to this 5m bar
@@ -257,7 +261,7 @@ export function reconcileIntradayWsFromRest(rows) {
         o: isRealRestBar && optNum(restLast.o) > 0 ? restLast.o : st.bar.o,
         h: Math.max(optNum(restLast.h) || 0, optNum(st.bar.h) || 0) || st.bar.h,
         l: Math.min(optNum(restLast.l) || Infinity, optNum(st.bar.l) || Infinity),
-        v: isRealRestBar && restV > 0 ? Math.round(restV) : (optNum(st.bar.v) || 0),
+        v: isRealRestBar && restV > 0 ? Math.max(Math.round(restV), optNum(st.bar.v) || 0) : (optNum(st.bar.v) || 0),
       };
       if (!Number.isFinite(st.bar.l) || st.bar.l <= 0) st.bar.l = restLast.l || st.bar.c;
     }

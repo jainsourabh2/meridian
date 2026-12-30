@@ -26,7 +26,7 @@ import {
 } from './portfolioLiveOverlay.js';
 import { optNum } from './safePrimitives.js';
 
-function buildBreadthMapFromMeta(meta, lastBarTs) {
+function buildBreadthMapFromMeta(meta, lastBarTs, lastBarDate = '') {
   const series = Array.isArray(meta?.breadthSeries) ? meta.breadthSeries : null;
   if (!series || !series.length) return null;
   const map = new Map();
@@ -41,8 +41,12 @@ function buildBreadthMapFromMeta(meta, lastBarTs) {
       nifty15mMomPct: optNum(entry[3]) ?? 0,
     });
   }
-  if (meta?.latestBreadth && lastBarTs && !map.has(lastBarTs)) {
-    map.set(lastBarTs, meta.latestBreadth);
+  const lb = meta?.latestBreadth;
+  const lbMatchesDay = Boolean(
+    lb && lb.isCurrentSession !== false && (!lastBarDate || !lb.day || lb.day === lastBarDate)
+  );
+  if (lbMatchesDay && lastBarTs && !map.has(lastBarTs)) {
+    map.set(lastBarTs, lb);
   }
   return map.size > 0 ? map : null;
 }
@@ -144,7 +148,8 @@ export function applyLiveTicksToTradeBook(
             liveUpdated: true,
           };
         }
-        if (cur.status !== 'OPEN') return cur;
+        // Authoritative causal strategy evaluation already governs this selected stock + strategy row
+        return cur;
       }
     }
 
@@ -195,8 +200,11 @@ export function applyLiveTicksToTradeBook(
     const tgt = posNum(cur.target, null);
     const srvBar = tick.bar && typeof tick.bar === 'object' ? tick.bar : null;
     const srvBarTs = srvBar ? optNum(srvBar.ts) : null;
-    // Use forming bar high/low ONLY on candles strictly after the entry candle so pre-entry intra-bar wicks never cause false stops
+    const tickBucketTs = srvBarTs ?? (Math.floor(tickSec / INTRADAY_BAR_SEC) * INTRADAY_BAR_SEC);
+    // Use forming bar high/low and trigger SL/Target ONLY on candles strictly after the entry candle
+    // so causal entry-bar-close semantics match intradayStrategies.js
     const postEntryBar = Boolean(srvBar && srvBarTs != null && srvBarTs > cur.candleTs);
+    const canEvaluateBarExits = !(cur.candleTs > 0) || tickBucketTs > cur.candleTs;
     const barOpen = postEntryBar ? posNum(srvBar.o, ltp) : ltp;
     const barHigh = postEntryBar ? Math.max(ltp, posNum(srvBar.h, ltp)) : ltp;
     const barLow = postEntryBar ? Math.min(ltp, posNum(srvBar.l, ltp)) : ltp;
@@ -204,7 +212,7 @@ export function applyLiveTicksToTradeBook(
     const liveTimeSecIst = formatIstHhmmssFromSec(Math.max(tickSec, tickReceiptSec)) || liveTimeIst;
 
     // Precedence matches intradayStrategies.js:
-    // (1) 15:20 IST (10m pre-close) auto-settlement at current price irrespective of P&L
+    // (1) 15:20 IST (10m pre-close) auto-settlement (use 15:20 candle open when present to match strategy engine)
     const reachedAutoSettle = Boolean(
       (liveTimeIst && liveTimeIst >= INTRADAY_AUTO_SETTLE_HHMM) ||
       (cur.tradeDate && nowParts.day === cur.tradeDate && nowParts.hhmm >= INTRADAY_AUTO_SETTLE_HHMM)
@@ -213,15 +221,16 @@ export function applyLiveTicksToTradeBook(
       const settleTime = liveTimeIst && liveTimeIst >= INTRADAY_AUTO_SETTLE_HHMM && liveTimeIst <= INTRADAY_CLOSE_TICK_HHMM
         ? liveTimeIst
         : (clampedNowHhmm >= INTRADAY_AUTO_SETTLE_HHMM ? clampedNowHhmm : INTRADAY_AUTO_SETTLE_HHMM);
+      const settlePx = srvBar?.istTime === INTRADAY_AUTO_SETTLE_HHMM ? posNum(srvBar.o, ltp) : ltp;
       changed = true;
-      return makeSettledTradeRow(cur, 'CLOSED', ltp, settleTime, entryPx, {
+      return makeSettledTradeRow(cur, 'CLOSED', settlePx, settleTime, entryPx, {
         exitTs: tickSec,
         closeTag: 'AUTO_SETTLE_1520',
       });
     }
 
-    // (2) Conservative Stop-Loss check BEFORE Target
-    const slHit = sl != null && (isBuy ? barLow <= sl : barHigh >= sl);
+    // (2) Conservative Stop-Loss check BEFORE Target (only strictly after entry 5m bar closes)
+    const slHit = canEvaluateBarExits && sl != null && (isBuy ? barLow <= sl : barHigh >= sl);
     if (slHit) {
       changed = true;
       return makeSettledTradeRow(cur, 'STOP', isBuy ? Math.min(barOpen, sl) : Math.max(barOpen, sl), liveTimeIst, entryPx, {
@@ -229,8 +238,8 @@ export function applyLiveTicksToTradeBook(
       });
     }
 
-    // (3) Target Hit check
-    const tgtHit = tgt != null && (isBuy ? barHigh >= tgt : barLow <= tgt);
+    // (3) Target Hit check (only strictly after entry 5m bar closes)
+    const tgtHit = canEvaluateBarExits && tgt != null && (isBuy ? barHigh >= tgt : barLow <= tgt);
     if (tgtHit) {
       changed = true;
       return makeSettledTradeRow(cur, 'TARGET', tgt, liveTimeIst, entryPx, {
@@ -276,7 +285,246 @@ export function applyLiveTicksToTradeBook(
  * Strictly folds live ticks into the single active 5m NSE bucket (`09:15–15:25 IST`) with zero interim bars,
  * guards against non-positive bar prices, preserves full 15D breadth history, and prunes to `INTRADAY_MAX_DAYS`.
  */
-export function applyLiveTicksToIntraday(data, liveTicks, { isNseOpen = false, strategyId = null, nowMs = Date.now() } = {}) {
+export function applyLiveTickToSelectedStock(
+  selectedStock,
+  tick,
+  { meta = null, activeStrategyId = null, isNseOpen = false, strategyId = null, nowMs = Date.now(), baseUpdatedAtMs = NaN } = {}
+) {
+  if (!selectedStock || !tick || typeof tick !== 'object') {
+    return { selectedStock, didReEvalSelected: false };
+  }
+  const ltp = !isTickStaleAgainstBase(tick, baseUpdatedAtMs) ? optNum(tick?.ltp) : null;
+  if (ltp == null || ltp <= 0) return { selectedStock, didReEvalSelected: false };
+
+  const prevClose = posNum(tick?.close, null) ?? posNum(selectedStock.prevClose, 0);
+  const dayChg = prevClose > 0 ? (Number((ltp - prevClose).toFixed(2)) || 0) : (optNum(tick?.dayChg) ?? selectedStock.dayChg);
+  const dayPct = prevClose > 0 ? (Number(((dayChg / prevClose) * 100).toFixed(2)) || 0) : (optNum(tick?.dayPct) ?? selectedStock.dayPct);
+  let nextCandles = selectedStock.candles;
+  let nextDays = selectedStock.days;
+
+  const srvBar = tick?.bar && typeof tick.bar === 'object' ? tick.bar : null;
+  const barO = posNum(srvBar?.o, ltp);
+  const barH = posNum(srvBar?.h, ltp);
+  const barL = posNum(srvBar?.l, ltp);
+  const barC = posNum(srvBar?.c, ltp);
+  const barV = optNum(srvBar?.v);
+
+  let nextSessOpen = selectedStock.sessionOpen;
+  let nextSessHigh = selectedStock.sessionHigh;
+  let nextSessLow = selectedStock.sessionLow;
+  let rolledNewDay = false;
+
+  if (isNseOpen && Array.isArray(nextCandles) && nextCandles.length > 0) {
+    const rawSec = srvBar && optNum(srvBar.ts) != null ? Math.floor(optNum(srvBar.ts)) : resolveTickEpochSec(tick, nowMs);
+    const rawParts = formatIstParts(rawSec);
+    let bucketTs = Math.floor(rawSec / INTRADAY_BAR_SEC) * INTRADAY_BAR_SEC;
+    if (rawParts.istTime === INTRADAY_CLOSE_TICK_HHMM) bucketTs -= INTRADAY_BAR_SEC;
+    const parts = formatIstParts(bucketTs);
+    const last = nextCandles[nextCandles.length - 1];
+    const lastTs = optNum(last?.ts);
+    if (
+      last &&
+      lastTs != null &&
+      parts.istDate &&
+      parts.istDate >= last.istDate &&
+      parts.istTime >= INTRADAY_FIRST_BAR_HHMM &&
+      parts.istTime <= INTRADAY_LAST_BAR_HHMM
+    ) {
+      if (bucketTs === lastTs) {
+        const prevH = posNum(last.h, barC);
+        const prevL = posNum(last.l, barC);
+        const prevV = optNum(last.v) ?? 0;
+        const nextH = Math.max(prevH, barH, barC);
+        const nextL = Math.min(prevL, barL, barC);
+        const nextV = barV != null && barV >= prevV ? Math.round(barV) : prevV;
+        if (nextH !== last.h || nextL !== last.l || barC !== last.c || nextV !== prevV) {
+          nextCandles = nextCandles.slice();
+          nextCandles[nextCandles.length - 1] = {
+            ...last,
+            h: nextH,
+            l: nextL,
+            c: barC,
+            v: nextV,
+          };
+        }
+      } else if (bucketTs > lastTs && (parts.istDate === last.istDate ? bucketTs - lastTs <= INTRADAY_BAR_SEC * 2 : true)) {
+        rolledNewDay = Boolean(parts.istDate && parts.istDate !== last.istDate);
+        const appended = {
+          ts: bucketTs,
+          istDate: parts.istDate,
+          istTime: parts.istTime,
+          o: barO,
+          h: Math.max(barO, barH, barL, barC),
+          l: Math.min(barO, barH, barL, barC),
+          c: barC,
+          v: barV != null && barV >= 0 ? Math.round(barV) : 0,
+        };
+        const combined = [...nextCandles, appended];
+        if (rolledNewDay || !Array.isArray(nextDays) || !nextDays.length || nextDays[nextDays.length - 1] !== parts.istDate) {
+          const pruned = pruneCandlesToMaxDays(combined, INTRADAY_MAX_DAYS);
+          nextCandles = pruned.candles;
+          nextDays = pruned.days;
+        } else {
+          nextCandles = combined;
+        }
+        if (rolledNewDay) {
+          nextSessOpen = appended.o;
+          nextSessHigh = appended.h;
+          nextSessLow = appended.l;
+        }
+      }
+      if (!rolledNewDay && bucketTs >= lastTs) {
+        const curHi = posNum(nextSessHigh, null);
+        const curLo = posNum(nextSessLow, null);
+        if (curHi != null) nextSessHigh = Math.max(curHi, ltp, barH);
+        if (curLo != null) nextSessLow = Math.min(curLo, ltp, barL);
+      }
+    }
+  }
+
+  let didReEvalSelected = false;
+  let nextEval = selectedStock.strategyEval;
+  if (nextCandles !== selectedStock.candles && selectedStock.strategyEval) {
+    const effStratId = strategyId || selectedStock.strategyEval?.strategy?.id || activeStrategyId;
+    if (effStratId && Array.isArray(nextCandles) && nextCandles.length >= 2) {
+      const ind = computeIntradayIndicators(nextCandles);
+      const lastBar = nextCandles[nextCandles.length - 1];
+      const fullBreadthMap = buildBreadthMapFromMeta(meta, lastBar?.ts, lastBar?.istDate || '');
+      const overlays = {
+        vwap: roundArr(ind.vwap, 2),
+        ema9: roundArr(ind.ema9, 2),
+        ema21: roundArr(ind.ema21, 2),
+        ema200: roundArr(ind.ema200 || [], 2),
+        dailyEma5: roundArr(ind.dailyEma5 || [], 2),
+        cprTc: roundArr(ind.cprTc || [], 2),
+        cprBc: roundArr(ind.cprBc || [], 2),
+        stLine: roundArr(ind.stLine, 2),
+        stDir: ind.stDir,
+        bbUp: roundArr(ind.bbUp, 2),
+        bbMid: roundArr(ind.bbMid, 2),
+        bbLo: roundArr(ind.bbLo, 2),
+        orbHigh: roundArr(ind.orbHigh, 2),
+        orbLow: roundArr(ind.orbLow, 2),
+        prevDayClose: roundArr(ind.prevDayClose || [], 2),
+        rsi14: roundArr(ind.rsi14, 1),
+      };
+      if (fullBreadthMap) {
+        const ev = evaluateIntradayStrategy(nextCandles, effStratId, ind, fullBreadthMap, { nowDate: new Date(nowMs) });
+        didReEvalSelected = true;
+        nextEval = {
+          strategy: ev.strategy,
+          signals: ev.signals,
+          todaySignals: ev.todaySignals,
+          latestSignal: ev.latestSignal,
+          latestTodaySignal: ev.latestTodaySignal,
+          activePosition: ev.activePosition,
+          sessionBias: ev.sessionBias,
+          activeEntry: ev.activeEntry,
+          latestSnapshot: ev.latestSnapshot,
+          stats: ev.stats,
+          overlays,
+        };
+      } else {
+        const li = nextCandles.length - 1;
+        const prevSnap = selectedStock.strategyEval.latestSnapshot || {};
+        const roundOpt = (v, dp = 2) => (v != null && Number.isFinite(v) ? (Number(v.toFixed(dp)) || 0) : null);
+        let remappedFields = {};
+        if (nextCandles[0]?.ts !== selectedStock.candles?.[0]?.ts) {
+          const tsToIdx = new Map();
+          for (let k = 0; k < nextCandles.length; k += 1) {
+            if (nextCandles[k]?.ts != null) tsToIdx.set(nextCandles[k].ts, k);
+          }
+          const remapSig = (s) => {
+            if (!s || !tsToIdx.has(s.ts)) return null;
+            const mappedIdx = tsToIdx.get(s.ts);
+            const mappedExitIdx = s.exitTs != null && tsToIdx.has(s.exitTs) ? tsToIdx.get(s.exitTs) : null;
+            return {
+              ...s,
+              idx: mappedIdx,
+              ...(s.exitIdx !== undefined || mappedExitIdx != null ? { exitIdx: mappedExitIdx } : {}),
+            };
+          };
+          const nextSigs = Array.isArray(selectedStock.strategyEval.signals)
+            ? selectedStock.strategyEval.signals.map(remapSig).filter(Boolean)
+            : selectedStock.strategyEval.signals;
+          const cutoffDay = getPurgeCutoffDate(new Date(nowMs)).cutoffExclusive;
+          const nextTodaySigs = Array.isArray(selectedStock.strategyEval.todaySignals)
+            ? selectedStock.strategyEval.todaySignals
+                .map(remapSig)
+                .filter((s) => Boolean(s && (!s.istDate || s.istDate >= cutoffDay)))
+            : selectedStock.strategyEval.todaySignals;
+          const nextLatestToday = Array.isArray(nextTodaySigs) ? (nextTodaySigs[nextTodaySigs.length - 1] || null) : null;
+          remappedFields = {
+            signals: nextSigs,
+            todaySignals: nextTodaySigs,
+            latestSignal: remapSig(selectedStock.strategyEval.latestSignal) || (Array.isArray(nextSigs) ? nextSigs[nextSigs.length - 1] || null : null),
+            latestTodaySignal: nextLatestToday,
+            ...(rolledNewDay && !nextLatestToday ? { sessionBias: 'FLAT', activePosition: 'FLAT', activeEntry: null } : {}),
+          };
+        }
+        nextEval = {
+          ...selectedStock.strategyEval,
+          ...remappedFields,
+          latestSnapshot: {
+            ...prevSnap,
+            ts: lastBar.ts,
+            istDate: lastBar.istDate,
+            istTime: lastBar.istTime,
+            open: lastBar.o,
+            high: lastBar.h,
+            low: lastBar.l,
+            close: lastBar.c,
+            volume: lastBar.v ?? prevSnap.volume ?? 0,
+            vwap: roundOpt(ind.vwap[li], 2) ?? prevSnap.vwap ?? null,
+            ema9: roundOpt(ind.ema9[li], 2) ?? prevSnap.ema9 ?? null,
+            ema21: roundOpt(ind.ema21[li], 2) ?? prevSnap.ema21 ?? null,
+            ema200: roundOpt(ind.ema200?.[li], 2) ?? prevSnap.ema200 ?? null,
+            rsi14: roundOpt(ind.rsi14[li], 1) ?? prevSnap.rsi14 ?? null,
+            stDir: ind.stDir[li] ?? prevSnap.stDir ?? 0,
+          },
+          overlays,
+        };
+      }
+    }
+  }
+
+  const unchanged = (
+    ltp === selectedStock.ltp &&
+    prevClose === selectedStock.prevClose &&
+    nextSessOpen === selectedStock.sessionOpen &&
+    nextSessHigh === selectedStock.sessionHigh &&
+    nextSessLow === selectedStock.sessionLow &&
+    nextCandles === selectedStock.candles &&
+    nextEval === selectedStock.strategyEval
+  );
+  if (unchanged) {
+    return { didReEvalSelected: false, selectedStock };
+  }
+
+  return {
+    didReEvalSelected,
+    selectedStock: {
+      ...selectedStock,
+      ltp,
+      prevClose,
+      dayChg,
+      dayPct,
+      days: nextDays,
+      latestDay: Array.isArray(nextDays) && nextDays.length ? nextDays[nextDays.length - 1] : selectedStock.latestDay,
+      sessionOpen: nextSessOpen,
+      sessionHigh: nextSessHigh,
+      sessionLow: nextSessLow,
+      candles: nextCandles,
+      strategyEval: nextEval,
+    },
+  };
+}
+
+export function applyLiveTicksToIntraday(
+  data,
+  liveTicks,
+  { isNseOpen = false, strategyId = null, nowMs = Date.now(), precomputedSelected = null } = {}
+) {
   if (!data || !liveTicks || typeof liveTicks !== 'object' || !Object.keys(liveTicks).length) return data;
   const baseUpdatedAtMs = Date.parse(data.meta?.lastPulledAt || '');
 
@@ -290,255 +538,52 @@ export function applyLiveTicksToIntraday(data, liveTicks, { isNseOpen = false, s
         const ltp = optNum(tick?.ltp);
         if (ltp == null || ltp <= 0 || ltp === s.ltp) return s;
         stocksChanged = true;
-        const prevClose = optNum(s.prevClose) || optNum(tick?.close) || 0;
+        const prevClose = posNum(tick?.close, null) ?? posNum(s.prevClose, 0);
         const dayChg = prevClose > 0 ? (Number((ltp - prevClose).toFixed(2)) || 0) : (optNum(tick?.dayChg) ?? s.dayChg);
         const dayPct = prevClose > 0 ? (Number(((dayChg / prevClose) * 100).toFixed(2)) || 0) : (optNum(tick?.dayPct) ?? s.dayPct);
-        return { ...s, ltp, dayChg, dayPct };
+        return { ...s, ltp, prevClose, dayChg, dayPct };
       })
     : data.stocks;
 
   let nextSelected = data.selectedStock;
   let didReEvalSelected = false;
   const selSym = nextSelected?.sym ? String(nextSelected.sym).trim().toUpperCase().replace(/\.(?:IN|NS|BO)$/i, '') : '';
-  if (selSym && Object.hasOwn(liveTicks, selSym)) {
-    const tick = liveTicks[selSym];
-    const ltp = !isTickStaleAgainstBase(tick, baseUpdatedAtMs) ? optNum(tick?.ltp) : null;
-    if (ltp != null && ltp > 0) {
-      const prevClose = optNum(nextSelected.prevClose) || optNum(tick?.close) || 0;
-      const dayChg = prevClose > 0 ? (Number((ltp - prevClose).toFixed(2)) || 0) : (optNum(tick?.dayChg) ?? nextSelected.dayChg);
-      const dayPct = prevClose > 0 ? (Number(((dayChg / prevClose) * 100).toFixed(2)) || 0) : (optNum(tick?.dayPct) ?? nextSelected.dayPct);
-      let nextCandles = nextSelected.candles;
-      let nextDays = nextSelected.days;
+  if (precomputedSelected && precomputedSelected.selectedStock) {
+    nextSelected = precomputedSelected.selectedStock;
+    didReEvalSelected = Boolean(precomputedSelected.didReEvalSelected);
+  } else if (selSym && Object.hasOwn(liveTicks, selSym)) {
+    const res = applyLiveTickToSelectedStock(nextSelected, liveTicks[selSym], {
+      meta: data.meta,
+      activeStrategyId: data.activeStrategy?.id,
+      isNseOpen,
+      strategyId,
+      nowMs,
+      baseUpdatedAtMs,
+    });
+    nextSelected = res.selectedStock;
+    didReEvalSelected = res.didReEvalSelected;
+  }
 
-      const srvBar = tick?.bar && typeof tick.bar === 'object' ? tick.bar : null;
-      const barO = posNum(srvBar?.o, ltp);
-      const barH = posNum(srvBar?.h, ltp);
-      const barL = posNum(srvBar?.l, ltp);
-      const barC = posNum(srvBar?.c, ltp);
-      const barV = optNum(srvBar?.v);
-
-      let nextSessOpen = nextSelected.sessionOpen;
-      let nextSessHigh = nextSelected.sessionHigh;
-      let nextSessLow = nextSelected.sessionLow;
-      let rolledNewDay = false;
-
-      // Update the single forming 5-minute candle in place during NSE live hours
-      if (isNseOpen && Array.isArray(nextCandles) && nextCandles.length > 0) {
-        const rawSec = srvBar && optNum(srvBar.ts) != null ? Math.floor(optNum(srvBar.ts)) : resolveTickEpochSec(tick, nowMs);
-        const rawParts = formatIstParts(rawSec);
-        let bucketTs = Math.floor(rawSec / INTRADAY_BAR_SEC) * INTRADAY_BAR_SEC;
-        if (rawParts.istTime === INTRADAY_CLOSE_TICK_HHMM) bucketTs -= INTRADAY_BAR_SEC;
-        const parts = formatIstParts(bucketTs);
-        const last = nextCandles[nextCandles.length - 1];
-        const lastTs = optNum(last?.ts);
-        if (
-          last &&
-          lastTs != null &&
-          parts.istDate &&
-          parts.istDate >= last.istDate &&
-          parts.istTime >= INTRADAY_FIRST_BAR_HHMM &&
-          parts.istTime <= INTRADAY_LAST_BAR_HHMM
-        ) {
-          if (bucketTs === lastTs) {
-            const prevH = posNum(last.h, barC);
-            const prevL = posNum(last.l, barC);
-            const prevV = optNum(last.v) ?? 0;
-            const nextH = Math.max(prevH, barH, barC);
-            const nextL = Math.min(prevL, barL, barC);
-            const nextV = barV != null && barV >= prevV ? Math.round(barV) : prevV;
-            if (nextH !== last.h || nextL !== last.l || barC !== last.c || nextV !== prevV) {
-              nextCandles = nextCandles.slice();
-              nextCandles[nextCandles.length - 1] = {
-                ...last,
-                h: nextH,
-                l: nextL,
-                c: barC,
-                v: nextV,
-              };
-            }
-          } else if (bucketTs > lastTs && (parts.istDate === last.istDate ? bucketTs - lastTs <= INTRADAY_BAR_SEC * 2 : true)) {
-            rolledNewDay = Boolean(parts.istDate && parts.istDate !== last.istDate);
-            const appended = {
-              ts: bucketTs,
-              istDate: parts.istDate,
-              istTime: parts.istTime,
-              o: barO,
-              h: Math.max(barO, barH, barL, barC),
-              l: Math.min(barO, barH, barL, barC),
-              c: barC,
-              v: barV != null && barV >= 0 ? Math.round(barV) : 0,
-            };
-            const combined = [...nextCandles, appended];
-            if (rolledNewDay || !Array.isArray(nextDays) || !nextDays.length || nextDays[nextDays.length - 1] !== parts.istDate) {
-              const pruned = pruneCandlesToMaxDays(combined, INTRADAY_MAX_DAYS);
-              nextCandles = pruned.candles;
-              nextDays = pruned.days;
-            } else {
-              nextCandles = combined;
-            }
-            if (rolledNewDay) {
-              nextSessOpen = appended.o;
-              nextSessHigh = appended.h;
-              nextSessLow = appended.l;
-            }
-          }
-          if (!rolledNewDay && bucketTs >= lastTs) {
-            const curHi = posNum(nextSessHigh, null);
-            const curLo = posNum(nextSessLow, null);
-            if (curHi != null) nextSessHigh = Math.max(curHi, ltp, barH);
-            if (curLo != null) nextSessLow = Math.min(curLo, ltp, barL);
-          }
-        }
-      }
-
-      // Re-evaluate active intraday strategy live whenever WebSocket updates or rolls over the 5m candle
-      let nextEval = nextSelected.strategyEval;
-      if (nextCandles !== nextSelected.candles && nextSelected.strategyEval) {
-        const effStratId = strategyId || nextSelected.strategyEval?.strategy?.id || data.activeStrategy?.id;
-        if (effStratId && Array.isArray(nextCandles) && nextCandles.length >= 2) {
-          const ind = computeIntradayIndicators(nextCandles);
-          const lastBar = nextCandles[nextCandles.length - 1];
-          const fullBreadthMap = buildBreadthMapFromMeta(data.meta, lastBar?.ts);
-          const overlays = {
-            vwap: roundArr(ind.vwap, 2),
-            ema9: roundArr(ind.ema9, 2),
-            ema21: roundArr(ind.ema21, 2),
-            ema200: roundArr(ind.ema200 || [], 2),
-            dailyEma5: roundArr(ind.dailyEma5 || [], 2),
-            cprTc: roundArr(ind.cprTc || [], 2),
-            cprBc: roundArr(ind.cprBc || [], 2),
-            stLine: roundArr(ind.stLine, 2),
-            stDir: ind.stDir,
-            bbUp: roundArr(ind.bbUp, 2),
-            bbMid: roundArr(ind.bbMid, 2),
-            bbLo: roundArr(ind.bbLo, 2),
-            orbHigh: roundArr(ind.orbHigh, 2),
-            orbLow: roundArr(ind.orbLow, 2),
-            prevDayClose: roundArr(ind.prevDayClose || [], 2),
-            rsi14: roundArr(ind.rsi14, 1),
-          };
-          if (fullBreadthMap) {
-            const ev = evaluateIntradayStrategy(nextCandles, effStratId, ind, fullBreadthMap, { nowDate: new Date(nowMs) });
-            didReEvalSelected = true;
-            nextEval = {
-              strategy: ev.strategy,
-              signals: ev.signals,
-              todaySignals: ev.todaySignals,
-              latestSignal: ev.latestSignal,
-              latestTodaySignal: ev.latestTodaySignal,
-              activePosition: ev.activePosition,
-              sessionBias: ev.sessionBias,
-              activeEntry: ev.activeEntry,
-              latestSnapshot: ev.latestSnapshot,
-              stats: ev.stats,
-              overlays,
-            };
-            // Reflect live re-evaluated signal bias on the selected stock row in the Nifty 50 scanner
-            if (Array.isArray(nextStocks)) {
-              const idx = nextStocks.findIndex(
-                (s) => String(s?.sym || '').trim().toUpperCase().replace(/\.(?:IN|NS|BO)$/i, '') === selSym
-              );
-              if (idx >= 0) {
-                if (!stocksChanged) nextStocks = nextStocks.slice();
-                stocksChanged = true;
-                nextStocks[idx] = {
-                  ...nextStocks[idx],
-                  activePosition: ev.activePosition,
-                  sessionBias: ev.sessionBias,
-                  activeEntry: ev.activeEntry,
-                  latestSignal: ev.latestSignal,
-                  latestTodaySignal: ev.latestTodaySignal,
-                  todaySignalCount: ev.stats.todayCount,
-                  vwap: ev.latestSnapshot?.vwap ?? nextStocks[idx].vwap,
-                  rsi14: ev.latestSnapshot?.rsi14 ?? nextStocks[idx].rsi14,
-                };
-              }
-            }
-          } else {
-            const li = nextCandles.length - 1;
-            const prevSnap = nextSelected.strategyEval.latestSnapshot || {};
-            const roundOpt = (v, dp = 2) => (v != null && Number.isFinite(v) ? (Number(v.toFixed(dp)) || 0) : null);
-            let remappedFields = {};
-            if (nextCandles[0]?.ts !== nextSelected.candles?.[0]?.ts) {
-              const tsToIdx = new Map();
-              for (let k = 0; k < nextCandles.length; k += 1) {
-                if (nextCandles[k]?.ts != null) tsToIdx.set(nextCandles[k].ts, k);
-              }
-              const remapSig = (s) => {
-                if (!s || !tsToIdx.has(s.ts)) return null;
-                const mappedIdx = tsToIdx.get(s.ts);
-                const mappedExitIdx = s.exitTs != null && tsToIdx.has(s.exitTs) ? tsToIdx.get(s.exitTs) : null;
-                return {
-                  ...s,
-                  idx: mappedIdx,
-                  ...(s.exitIdx !== undefined || mappedExitIdx != null ? { exitIdx: mappedExitIdx } : {}),
-                };
-              };
-              const nextSigs = Array.isArray(nextSelected.strategyEval.signals)
-                ? nextSelected.strategyEval.signals.map(remapSig).filter(Boolean)
-                : nextSelected.strategyEval.signals;
-              const cutoffDay = getPurgeCutoffDate(new Date(nowMs)).cutoffExclusive;
-              const nextTodaySigs = Array.isArray(nextSelected.strategyEval.todaySignals)
-                ? nextSelected.strategyEval.todaySignals
-                    .map(remapSig)
-                    .filter((s) => Boolean(s && (!s.istDate || s.istDate >= cutoffDay)))
-                : nextSelected.strategyEval.todaySignals;
-              const nextLatestToday = Array.isArray(nextTodaySigs) ? (nextTodaySigs[nextTodaySigs.length - 1] || null) : null;
-              remappedFields = {
-                signals: nextSigs,
-                todaySignals: nextTodaySigs,
-                latestSignal: remapSig(nextSelected.strategyEval.latestSignal) || (Array.isArray(nextSigs) ? nextSigs[nextSigs.length - 1] || null : null),
-                latestTodaySignal: nextLatestToday,
-                ...(rolledNewDay && !nextLatestToday ? { sessionBias: 'FLAT', activePosition: 'FLAT', activeEntry: null } : {}),
-              };
-            }
-            nextEval = {
-              ...nextSelected.strategyEval,
-              ...remappedFields,
-              latestSnapshot: {
-                ...prevSnap,
-                ts: lastBar.ts,
-                istDate: lastBar.istDate,
-                istTime: lastBar.istTime,
-                open: lastBar.o,
-                high: lastBar.h,
-                low: lastBar.l,
-                close: lastBar.c,
-                volume: lastBar.v ?? prevSnap.volume ?? 0,
-                vwap: roundOpt(ind.vwap[li], 2) ?? prevSnap.vwap ?? null,
-                ema9: roundOpt(ind.ema9[li], 2) ?? prevSnap.ema9 ?? null,
-                ema21: roundOpt(ind.ema21[li], 2) ?? prevSnap.ema21 ?? null,
-                ema200: roundOpt(ind.ema200?.[li], 2) ?? prevSnap.ema200 ?? null,
-                rsi14: roundOpt(ind.rsi14[li], 1) ?? prevSnap.rsi14 ?? null,
-                stDir: ind.stDir[li] ?? prevSnap.stDir ?? 0,
-              },
-              overlays,
-            };
-          }
-        }
-      }
-
-      if (
-        ltp !== nextSelected.ltp ||
-        nextSessOpen !== nextSelected.sessionOpen ||
-        nextSessHigh !== nextSelected.sessionHigh ||
-        nextSessLow !== nextSelected.sessionLow ||
-        nextCandles !== nextSelected.candles ||
-        nextEval !== nextSelected.strategyEval
-      ) {
-        nextSelected = {
-          ...nextSelected,
-          ltp,
-          dayChg,
-          dayPct,
-          sessionOpen: nextSessOpen,
-          sessionHigh: nextSessHigh,
-          sessionLow: nextSessLow,
-          days: nextDays,
-          candles: nextCandles,
-          strategyEval: nextEval,
-        };
-      }
+  // Reflect live re-evaluated signal bias on the selected stock row in the Nifty 50 scanner
+  if (didReEvalSelected && nextSelected?.strategyEval && Array.isArray(nextStocks)) {
+    const ev = nextSelected.strategyEval;
+    const idx = nextStocks.findIndex(
+      (s) => String(s?.sym || '').trim().toUpperCase().replace(/\.(?:IN|NS|BO)$/i, '') === selSym
+    );
+    if (idx >= 0) {
+      if (!stocksChanged) nextStocks = nextStocks.slice();
+      stocksChanged = true;
+      nextStocks[idx] = {
+        ...nextStocks[idx],
+        activePosition: ev.activePosition,
+        sessionBias: ev.sessionBias,
+        activeEntry: ev.activeEntry,
+        latestSignal: ev.latestSignal,
+        latestTodaySignal: ev.latestTodaySignal,
+        todaySignalCount: ev.stats?.todayCount ?? nextStocks[idx].todaySignalCount,
+        vwap: ev.latestSnapshot?.vwap ?? nextStocks[idx].vwap,
+        rsi14: ev.latestSnapshot?.rsi14 ?? nextStocks[idx].rsi14,
+      };
     }
   }
 

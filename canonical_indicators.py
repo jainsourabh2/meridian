@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Canonical single-source-of-truth instrument store, typed indicator schema, and bad-data quarantine guard."""
+import datetime
 import math
 
 import db
@@ -30,6 +31,23 @@ IMPOSSIBLE_BOUNDS = {
 }
 SCALE_JUMP_KEYS = ("pe", "pb", "roe", "roce", "opm", "divYield")
 GOV_CAPPED_SYMS = frozenset({"MISHTANN", "TTML", "ASIANTILES", "MOREPENLAB-BE", "GOLDBEES"})
+KITE_STALE_FALLBACK_DAYS = 14
+
+
+def is_kite_expired_for_fallback(prev_dt, cand_dt, cand_bars):
+    """Allow full (>=200-bar) Bhavcopy to unfreeze a Kite row ONLY if Kite is >14 calendar days behind."""
+    if int(_safe_num(cand_bars, 0)) < 200 or not prev_dt or not cand_dt:
+        return False
+    p_iso = str(prev_dt).strip()[:10]
+    c_iso = str(cand_dt).strip()[:10]
+    if not p_iso or not c_iso or c_iso <= p_iso:
+        return False
+    try:
+        d0 = datetime.date.fromisoformat(p_iso)
+        d1 = datetime.date.fromisoformat(c_iso)
+        return (d1 - d0).days > KITE_STALE_FALLBACK_DAYS
+    except ValueError:
+        return False
 
 
 def expected_signal(score, is_etf=False):
@@ -350,10 +368,6 @@ def should_write_enrichment_cache(ex_obj, new_entry, is_in_market=True):
         return False
     ex_is_kite = bool(is_in_market) and ex_t.get("techSource") == "kite"
     new_is_kite = bool(is_in_market) and new_t.get("techSource") == "kite"
-    if ex_is_kite and ex_bars >= 200 and not new_is_kite:
-        return False
-    if new_is_kite and new_bars < ex_bars and new_bars < 200:
-        return False
     ex_ser = ex_obj.get("series") if isinstance(ex_obj, dict) else None
     ex_dt = str(ex_t.get("lastDate") or "").strip()[:10] or (
         ex_ser[-1][0].strip()[:10]
@@ -361,6 +375,11 @@ def should_write_enrichment_cache(ex_obj, new_entry, is_in_market=True):
         else ""
     )
     new_dt = str(new_t.get("lastDate") or "").strip()[:10]
+    non_kite_expired_fallback = (not new_is_kite) and is_kite_expired_for_fallback(ex_dt, new_dt, new_bars)
+    if ex_is_kite and ex_bars >= 200 and not new_is_kite and not non_kite_expired_fallback:
+        return False
+    if new_is_kite and new_bars < ex_bars and new_bars < 200:
+        return False
     if ex_dt and (ex_bars >= 200 or ex_is_kite) and (not new_dt or new_dt < ex_dt):
         return False
     if (
@@ -407,11 +426,12 @@ def _resolve_canonical_tech_update(mkt, rec, prev, prev_t, safe_t, q_flags):
         kite_stale = bool(prev_dt_k and (not cand_dt_k or cand_dt_k < prev_dt_k))
         if prev_bars_k >= 200:
             if prev_t_src == "kite":
+                kite_expired_fallback = (not cand_is_kite) and is_kite_expired_for_fallback(prev_dt_k, cand_dt_k, cand_bars_k)
                 kite_downgrade = bool(
                     cand_bars_k < prev_bars_k
                     and (cand_bars_k < 200 or not (cand_dt_k and (not prev_dt_k or cand_dt_k > prev_dt_k)))
                 )
-                if not cand_is_kite or kite_stale or kite_downgrade:
+                if (not cand_is_kite and not kite_expired_fallback) or kite_stale or kite_downgrade:
                     safe_t = dict(prev_t)
                     safe_t["techSource"] = "kite"
                     tech_src = "kite"
@@ -1085,9 +1105,16 @@ def backfill_canonical_from_db(conn):
             if isinstance(ct, dict) and (ct.get("bars") or 0) > 0:
                 ht_bars = (ht.get("bars") or 0) if isinstance(ht, dict) else 0
                 ct_bars = ct.get("bars") or 0
-                is_holding_kite_downgrade = mkt == "IN" and isinstance(ht, dict) and ht.get("techSource") == "kite" and ht_bars >= 200 and c["tech_source"] != "kite"
                 c_dt = str(ct.get("lastDate") or "").strip()[:10] or str(c["as_of_date"] or "").strip()[:10]
                 h_dt = str((ht.get("lastDate") if isinstance(ht, dict) else "") or "").strip()[:10]
+                is_holding_kite_downgrade = (
+                    mkt == "IN"
+                    and isinstance(ht, dict)
+                    and ht.get("techSource") == "kite"
+                    and ht_bars >= 200
+                    and c["tech_source"] != "kite"
+                    and not is_kite_expired_for_fallback(h_dt, c_dt, ct_bars)
+                )
                 c_rsi = db._safe_opt_float(ct.get("rsi"))
                 h_rsi = db._safe_opt_float(ht.get("rsi")) if isinstance(ht, dict) else None
                 c_t_sc_cand = db._safe_opt_float(ct.get("t_score"))

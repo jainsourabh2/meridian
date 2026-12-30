@@ -226,15 +226,27 @@ def fetch_us_screener(timeout=10, nasdaq_breaker=None):
     return out
 
 
+def _us_market_date_str(epoch_sec=None):
+    """Return US Eastern calendar date (America/New_York) for US benchmarks rather than IST tomorrow."""
+    try:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo("America/New_York")
+        dt = datetime.fromtimestamp(float(epoch_sec), tz=tz) if epoch_sec else datetime.now(tz=tz)
+        return dt.strftime("%Y-%m-%d")
+    except Exception:
+        return db.ist_now().strftime("%Y-%m-%d")
+
+
 def fetch_us_benchmarks(timeout=8, nasdaq_breaker=None):
-    """Fetch live NASDAQ-100 (NDX) and S&P 500 (SPY ETF proxy) benchmark quotes."""
+    """Fetch live NASDAQ-100 (NDX) and true S&P 500 Index (SPX) benchmark quotes."""
     out = {}
     if nasdaq_breaker and nasdaq_breaker.is_open():
         return out
     targets = [
         ("NASDAQ100", "Nasdaq 100", "https://api.nasdaq.com/api/quote/NDX/info?assetclass=index"),
-        ("SP500", "S&P 500 (SPY)", "https://api.nasdaq.com/api/quote/SPY/info?assetclass=etf"),
+        ("SP500", "S&P 500", "https://api.nasdaq.com/api/quote/SPX/info?assetclass=index"),
     ]
+    us_day = _us_market_date_str()
     for code, name, url in targets:
         if nasdaq_breaker and nasdaq_breaker.is_open():
             break
@@ -251,7 +263,8 @@ def fetch_us_benchmarks(timeout=8, nasdaq_breaker=None):
             last_v = _num(pd.get("lastSalePrice"))
             chg = _num(pd.get("netChange")) or 0.0
             pct = _num(pd.get("percentageChange")) or 0.0
-            if last_v and last_v > 0:
+            # Guard against 10x ETF scale pollution (SPX index > 2000)
+            if last_v and last_v > 0 and not (code == "SP500" and last_v < 1500):
                 out[code] = {
                     "code": code,
                     "name": name,
@@ -259,7 +272,7 @@ def fetch_us_benchmarks(timeout=8, nasdaq_breaker=None):
                     "prev_close": round(last_v - chg, 2),
                     "points_change": round(chg, 2),
                     "pct_change": round(pct, 2),
-                    "as_of": db.ist_now().strftime("%Y-%m-%d"),
+                    "as_of": us_day,
                 }
         except Exception:
             if nasdaq_breaker:
@@ -374,7 +387,7 @@ def _fill_missing_yahoo_benchmarks(benchmarks, yahoo_sess=None, yahoo_crumb="", 
                     "prev_close": round(bq.get("prevClose") or (lv - chg), 2),
                     "points_change": chg,
                     "pct_change": pct,
-                    "as_of": db.ist_now().strftime("%Y-%m-%d"),
+                    "as_of": _us_market_date_str(bq.get("marketTime")),
                 }
         return benchmarks
     finally:
@@ -385,7 +398,7 @@ def _fill_missing_yahoo_benchmarks(benchmarks, yahoo_sess=None, yahoo_crumb="", 
                 pass
 
 
-def full_sync(conn, detail_limit=520):
+def full_sync(conn, detail_limit=700):
     nasdaq_breaker = _NasdaqCircuitBreaker(threshold=2)
     stocks_meta = fetch_us_constituents(timeout=8, conn=conn, nasdaq_breaker=nasdaq_breaker)
     yahoo_sess, yahoo_crumb = ymd.create_yahoo_crumb_session(timeout=10)
@@ -509,7 +522,7 @@ def refresh_us_prices_fast(conn, us_quotes=None, fetch_remote=True):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=["full", "prices"], default="prices")
-    ap.add_argument("--detail-limit", type=int, default=520)
+    ap.add_argument("--detail-limit", type=int, default=700)
     ap.add_argument("--db", default="")
     ap.add_argument("--no-remote", action="store_true")
     args = ap.parse_args()
@@ -517,7 +530,7 @@ def main():
     conn = db.get_conn(args.db or None)
     try:
         if args.mode == "full":
-            res = full_sync(conn, detail_limit=max(101, min(520, args.detail_limit)))
+            res = full_sync(conn, detail_limit=max(101, min(700, args.detail_limit)))
         else:
             res = refresh_us_prices_fast(conn, fetch_remote=not args.no_remote)
         print(db.safe_json_dumps(res))

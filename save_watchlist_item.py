@@ -397,7 +397,8 @@ def main():
             wl_stale_or_shorter = isinstance(prev_wl_t, dict) and prev_wl_bars > 0 and (
                 wl_date_stale or (cand_wl_bars < prev_wl_bars and not wl_newer_full)
             )
-            kite_wl_protected = prev_wl_is_kite and prev_wl_bars >= 200
+            wl_kite_expired = ci.is_kite_expired_for_fallback(prev_wl_dt, cand_wl_dt, cand_wl_bars)
+            kite_wl_protected = prev_wl_is_kite and prev_wl_bars >= 200 and not wl_kite_expired
             wl_tech_preserved = kite_wl_protected or wl_stale_or_shorter
             wl_short_quarantined = (
                 wl_stale_or_shorter

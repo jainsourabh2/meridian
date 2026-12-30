@@ -223,6 +223,8 @@ export function computeTradeBookNetSummary(items, { capitalPerTrade = DEFAULT_IN
     totalGrossPnlInr: round2ZeroSafe(totalGrossPnlInr),
     totalChargesInr: round2ZeroSafe(totalChargesInr),
     totalNetPnlInr: round2ZeroSafe(totalNetPnlInr),
+    totalGrossPnlPct: pricedCount && totalCapital > 0 ? round2ZeroSafe((totalGrossPnlInr / totalCapital) * 100) : null,
+    totalNetPnlPct: pricedCount && totalCapital > 0 ? round2ZeroSafe((totalNetPnlInr / totalCapital) * 100) : null,
     grossPnlPctSum: pricedCount ? round2ZeroSafe(grossPctSum) : null,
     netPnlPctSum: pricedCount ? round2ZeroSafe(netPctSum) : null,
     avgNetPnlPct: pricedCount ? round2ZeroSafe(netPctSum / pricedCount) : null,

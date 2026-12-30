@@ -139,15 +139,29 @@ export function buildIpoMatchSpec(ipo) {
   const nonGeneric = words.filter((w) => !GENERIC_CORP_TOKENS.has(w) && w.length >= 2);
   const coreWords = [];
   for (const w of words) {
-    if (w === 'ltd' || w === 'limited' || w === 'pvt' || w === 'private' || w === 'india') break;
+    if (w === 'ltd' || w === 'limited' || w === 'pvt' || w === 'private' || (w === 'india' && coreWords.length > 0)) break;
     coreWords.push(w);
   }
-  const primaryPhrase = (coreWords.length >= 2 ? coreWords.slice(0, 2) : (nonGeneric.length ? nonGeneric.slice(0, 2) : words.slice(0, 2))).join(' ');
+  const primaryTokens = coreWords.length >= 2 ? coreWords.slice(0, 2) : (nonGeneric.length ? nonGeneric.slice(0, 2) : words.slice(0, 2));
+  const primaryPhrase = primaryTokens.join(' ');
   const compactPrimary = compactMatchText(primaryPhrase);
   const firstDistinct = nonGeneric[0] || words[0] || '';
+  const isSingleTokenPrimary = primaryTokens.length === 1;
+  const allowCompactSubstring = Boolean(
+    compactPrimary.length >= 6
+    && !(isSingleTokenPrimary && COMMON_FIRST_WORDS.has(compactPrimary))
+  );
   const allowSingleWord = Boolean(
     firstDistinct
     && firstDistinct.length >= 6
+    && !COMMON_FIRST_WORDS.has(firstDistinct)
+    && (nonGeneric.length === 1 || coreWords.length === 1)
+  );
+  const allowShortBrandWord = Boolean(
+    firstDistinct
+    && firstDistinct.length >= 3
+    && firstDistinct.length < 6
+    && !GENERIC_CORP_TOKENS.has(firstDistinct)
     && !COMMON_FIRST_WORDS.has(firstDistinct)
     && (nonGeneric.length === 1 || coreWords.length === 1)
   );
@@ -157,9 +171,12 @@ export function buildIpoMatchSpec(ipo) {
     normName: norm,
     primaryPhrase,
     compactPrimary,
+    isSingleTokenPrimary,
+    allowCompactSubstring,
     firstDistinct,
     nonGeneric,
     allowSingleWord,
+    allowShortBrandWord,
   };
 }
 
@@ -167,14 +184,21 @@ function segmentMatchesIpo(segmentRaw, spec) {
   const segNorm = normalizeMatchText(segmentRaw);
   const segCompact = segNorm.replace(/\s+/g, '');
   if (!segNorm || !spec.primaryPhrase) return false;
+  const segWords = segNorm.split(' ');
 
-  // 1. Exact phrase or spaceless match (handles "Krishna Build Space" vs "Krishna Buildspace", "Anjali Lab Tech" vs "Anjali Labtech")
-  if (spec.compactPrimary.length >= 6 && segCompact.includes(spec.compactPrimary)) return true;
+  // 1. Exact phrase or spaceless match (handles "Krishna Build Space" vs "Krishna Buildspace");
+  // single-token names require word-boundary matching to avoid mid-word false positives ("Radhakrishna").
+  if (spec.allowCompactSubstring) {
+    if (spec.isSingleTokenPrimary) {
+      if (segWords.includes(spec.compactPrimary)) return true;
+    } else if (segCompact.includes(spec.compactPrimary)) {
+      return true;
+    }
+  }
 
   // 2. All core non-generic tokens present as word-prefix matches (handles "Shriram Food" vs "Shriram Food Industry", "Sagar Defence" vs "Sagar Defence Engineering")
   if (spec.nonGeneric.length >= 2) {
     const firstTwo = spec.nonGeneric.slice(0, 2);
-    const segWords = segNorm.split(' ');
     const bothPresent = firstTwo.every((tok) =>
       segWords.some((sw) => sw === tok || (tok.length >= 5 && sw.startsWith(tok.slice(0, 5))))
     );
@@ -182,9 +206,15 @@ function segmentMatchesIpo(segmentRaw, spec) {
   }
 
   // 3. Distinctive single brand word when unambiguous (e.g. "Transline", "Supreet", "Conceptia", "Utazzo", "Carlsberg")
-  if (spec.allowSingleWord) {
-    const segWords = segNorm.split(' ');
-    if (segWords.includes(spec.firstDistinct)) return true;
+  if (spec.allowSingleWord && segWords.includes(spec.firstDistinct)) return true;
+
+  // 4. Short 3-5 char distinctive single-word brands ("Groww", "NSDL", "Nykaa", "Zepto", "boAt") when paired with IPO/review context
+  if (
+    spec.allowShortBrandWord
+    && segWords.includes(spec.firstDistinct)
+    && /\b(?:ipo|review|gmp|listing|allotment|subscription|apply|avoid)\b/i.test(segNorm)
+  ) {
+    return true;
   }
 
   return false;
@@ -341,7 +371,9 @@ export async function fetchYoutubeVideoTranscript(videoId) {
   let transcript = '';
   let captionLang = '';
   if (tracks.length) {
-    const tr = tracks.find((t) => t.languageCode === 'en') || tracks.find((t) => t.languageCode === 'hi') || tracks[0];
+    const tr = tracks.find((t) => /^en(?:-|$)/i.test(String(t?.languageCode || '')))
+      || tracks.find((t) => /^hi(?:-|$)/i.test(String(t?.languageCode || '')))
+      || tracks[0];
     captionLang = typeof tr?.languageCode === 'string' ? tr.languageCode : '';
     try {
       const capTarget = await resolveYoutubeTarget(tr?.baseUrl);
@@ -350,7 +382,9 @@ export async function fetchYoutubeVideoTranscript(videoId) {
           'User-Agent': ANDROID_UA,
           Accept: 'application/xml, text/xml, */*',
         });
-        transcript = [...xml.matchAll(/<p [^>]*>([\s\S]*?)<\/p>/g)]
+        const pMatches = [...xml.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/g)];
+        const rawSegments = pMatches.length ? pMatches : [...xml.matchAll(/<text\b[^>]*>([\s\S]*?)<\/text>/g)];
+        transcript = rawSegments
           .map((m) => decodeXmlEntities(m[1].replace(/<[^>]+>/g, '')))
           .join(' ')
           .replace(/\s+/g, ' ')
@@ -382,17 +416,22 @@ export function buildBaselineVideoAnalysis(video, ipo, transcriptData) {
   const tr = String(transcriptData?.transcript || '');
   const combined = `${desc}\n${tr}`;
   const isListing = video.videoType === 'listing_strategy';
+  const isComparison = video.videoType === 'comparison';
 
-  // Extract verdict cues from Hindi/English closing verdict portion (last ~35% of transcript)
+  // Extract verdict cues from Hindi/English closing verdict portion (last ~40% of transcript)
   const tail = tr.slice(Math.floor(tr.length * 0.6));
   let verdictCode = 'NEUTRAL';
-  let verdictLabel = isListing ? 'Listing Day Strategy Available' : 'Video Review Detected (Pending Deep AI Summary)';
-  if (!isListing) {
-    const avoidCue = /(?:पर्सनली\s+(?:मैं\s+)?(?:तो\s+)?अप्लाई\s+नहीं|नहीं\s+करने\s+वाला|अवॉइड|thumbs\s*down|avoid\s+this\s+ipo)/i.test(tail);
+  let verdictLabel = isListing
+    ? 'Listing Day Strategy Available'
+    : (isComparison ? 'Multi-IPO Comparison Detected (Pending Deep AI Summary)' : 'Video Review Detected (Pending Deep AI Summary)');
+  if (!isListing && !isComparison) {
+    const avoidCue = /(?:पर्सनली\s+(?:मैं\s+)?(?:तो\s+)?अप्लाई\s+नहीं|नहीं\s+करने\s+वाला|अवॉइड|thumbs\s*down|avoid\s+this\s+ipo|\bdo\s+not\s+apply\b|\bdon'?t\s+apply\b)/i.test(tail);
     const waitCue = /(?:थर्ड\s+डे|लास्ट\s+डे|day\s*3|last\s+day|क्यूआईबी\s+को\s+देखकर)/i.test(tail);
-    const applyLtCue = /(?:लॉन्ग\s+टर्म[\s\S]{0,40}अप्लाई\s+किया\s+जा\s+सकता|long\s+term[\s\S]{0,30}apply)/i.test(tail);
+    const ltMatch = tail.match(/(?:लॉन्ग\s+टर्म([\s\S]{0,40})अप्लाई\s+किया\s+जा\s+सकता|long\s+term([\s\S]{0,30})apply)/i);
+    const ltNegated = Boolean(ltMatch && /\b(?:not|no|never|don'?t|avoid|nahi)\b|नहीं|मत|अवॉइड/i.test(`${ltMatch[1] || ''}${ltMatch[2] || ''}`));
+    const applyLtCue = Boolean(ltMatch && !ltNegated);
     const applyGainCue = /(?:लिस्टिंग\s+गेन[\s\S]{0,40}(?:देकर\s+जाएगा|बनेगा|30|40|20|15))/i.test(tail);
-    if (avoidCue && !applyLtCue) {
+    if (avoidCue) {
       verdictCode = 'AVOID';
       verdictLabel = 'Avoid (Auto-Transcript Preview)';
     } else if (applyLtCue && applyGainCue) {
@@ -407,12 +446,11 @@ export function buildBaselineVideoAnalysis(video, ipo, transcriptData) {
     }
   }
 
-  // Extract indicative listing gain % if mentioned in tail
-  const gainM = tail.match(/(\d{1,2})\s*(?:से|to|-|–)\s*(\d{1,2})\s*%\s*(?:के\s*आसपास\s*)?(?:लिस्टिंग\s*गेन|listing\s*gain)/i);
+  // Extract indicative listing gain % and GMP only for single-IPO videos (avoid cross-contaminating comparison videos)
+  const gainM = !isComparison ? tail.match(/(\d{1,2})\s*(?:से|to|-|–)\s*(\d{1,2})\s*%\s*(?:के\s*आसपास\s*)?(?:लिस्टिंग\s*गेन|listing\s*gain)/i) : null;
   const expectedListingGain = gainM ? `${gainM[1]}–${gainM[2]}%` : null;
 
-  // Extract GMP mention from description if stated explicitly
-  const gmpM = desc.match(/GMP\s*(?:was|is|at|:)?\s*(?:approximately|approx\.?|around)?\s*(₹\s*\d[\d,.]*)/i);
+  const gmpM = !isComparison ? desc.match(/GMP\s*(?:was|is|at|:)?\s*(?:approximately|approx\.?|around)?\s*(₹\s*\d[\d,.]*)/i) : null;
   const gmpMentioned = gmpM ? gmpM[1].replace(/\s+/g, '') : null;
 
   // Pull first informative non-promo English paragraph from YouTube description as clean preview summary
@@ -480,7 +518,7 @@ function buildDeepAnalysisPrompt(pendingPayloads, inputTmpPath, outputTmpPath, t
     '   - keyRisks: array of 2–4 concise red flags / risks cited in the video',
     '   - analysisSource: "llm_transcript"',
     `3. Write JSON { "items": [{ "ipoId", "videoId", "videoTitle", "videoType", "publishedAt", "durationSec", "verdictCode", "verdictLabel", "expectedListingGain", "expectedSubscription", "gmpMentioned", "summary", "listingStrategy", "keyPositives", "keyRisks", "analysisSource": "llm_transcript" }] } to "${outputTmpPath}" (already created mode 0600).`,
-    `4. Persist into SQLite and unconditionally delete both temp files by running: python3 "${ROOT}/save_ipo_video_analysis.py" --file "${outputTmpPath}"; rm -f "${inputTmpPath}" "${outputTmpPath}"`,
+    `4. Persist into SQLite and unconditionally delete both temp files by running: python3 "${ROOT}/save_ipo_video_analysis.py" --file "${outputTmpPath}" --allow-pairs-file "${inputTmpPath}"; rm -f "${inputTmpPath}" "${outputTmpPath}"`,
     '',
     UNTRUSTED_DATA_GUARD,
   ].join('\n');
@@ -554,6 +592,7 @@ export async function scanIpoVideos({
 
       const baselineEntries = [];
       const pendingDeep = [];
+      const transcriptCache = new Map();
       let newVideosFound = 0;
 
       for (const m of matched) {
@@ -563,7 +602,11 @@ export async function scanIpoVideos({
         if (!needsFetch) continue;
         if (!prev) newVideosFound += 1;
 
-        const trData = await fetchYoutubeVideoTranscript(m.video.videoId).catch((e) => ({ ok: false, error: e?.message || 'fetch failed' }));
+        let trData = transcriptCache.get(m.video.videoId);
+        if (!trData) {
+          trData = await fetchYoutubeVideoTranscript(m.video.videoId).catch((e) => ({ ok: false, error: e?.message || 'fetch failed' }));
+          transcriptCache.set(m.video.videoId, trData);
+        }
         const baseline = buildBaselineVideoAnalysis(m.video, m.ipo, trData?.ok ? trData : null);
         baselineEntries.push(baseline);
         if (pendingDeep.length < MAX_DEEP_ITEMS && trData?.ok && (trData.transcript || trData.description)) {

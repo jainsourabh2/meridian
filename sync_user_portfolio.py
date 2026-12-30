@@ -149,7 +149,11 @@ def normalize_raw_holdings(raw_h, by_sym, usd_inr=86.0):
         sym = sanitize_sym(raw_sym, max_len=24)
         if not sym:
             continue
-        qty = max(0.0, parse_num(_first_present(item, ("quantity", "qty", "units")), 0.0)) + max(0.0, parse_num(item.get("t1_quantity"), 0.0))
+        qty = (
+            max(0.0, parse_num(_first_present(item, ("quantity", "qty", "units")), 0.0))
+            + max(0.0, parse_num(_first_present(item, ("t1_quantity", "t1Quantity")), 0.0))
+            + max(0.0, parse_num(_first_present(item, ("collateral_quantity", "collateralQuantity", "pledged_quantity")), 0.0))
+        )
         if qty <= 0:
             continue
 

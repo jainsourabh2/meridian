@@ -76,7 +76,7 @@ export function blackScholes({
     intrinsic: Number(intrinsic.toFixed(2)),
     timeValue: Number(Math.max(0, price - intrinsic).toFixed(2)),
     delta: Number(delta.toFixed(4)) || 0,
-    gamma: Number(gamma.toFixed(6)) || 0,
+    gamma: Number(gamma.toFixed(8)) || 0,
     thetaPerDay: Number(thetaPerDay.toFixed(2)) || 0,
     vegaPerPct: Number(vegaPerPct.toFixed(2)) || 0,
   };
@@ -141,9 +141,19 @@ export function computeStrategyPayoff({
     maxLoss = Math.round(-((S - pStrike + putBs.price) * q)) || 0;
   } else {
     netOptionCashflow = (callBs.price - putBs.price) * q;
-    breakeven = Number(Math.max(0, S - (callBs.price - putBs.price)).toFixed(2));
-    maxProfit = Math.round((Math.max(cStrike, pStrike) - S + callBs.price - putBs.price) * q) || 0;
-    maxLoss = Math.round(-((S - Math.min(cStrike, pStrike) + putBs.price - callBs.price) * q)) || 0;
+    const netCreditPerSh = callBs.price - putBs.price;
+    if (pStrike <= cStrike) {
+      const rawBe = Number(Math.max(0, S - netCreditPerSh).toFixed(2));
+      breakeven = rawBe >= pStrike && rawBe <= cStrike ? rawBe : null;
+      maxProfit = Math.round((cStrike - S + netCreditPerSh) * q) || 0;
+      maxLoss = Math.round((pStrike - S + netCreditPerSh) * q) || 0;
+    } else {
+      // Inverted collar (pStrike > cStrike): payoff slopes down from cStrike to pStrike
+      const rawBe = Number((pStrike + cStrike - S + netCreditPerSh).toFixed(2));
+      breakeven = rawBe >= cStrike && rawBe <= pStrike ? rawBe : null;
+      maxProfit = Math.round((pStrike - S + netCreditPerSh) * q) || 0;
+      maxLoss = Math.round((cStrike - S + netCreditPerSh) * q) || 0;
+    }
   }
 
   return {
@@ -165,7 +175,7 @@ export function computePortfolioBetaHedge({
   portfolioValue = 4_000_000,
   portfolioBeta = 1.05,
   indexSpot = 24500,
-  indexLotSize = 75,
+  indexLotSize = 65,
   putOtmPct = 5, // 5% OTM put (0 = ATM)
   daysToExpiry = 60,
   indexVol = 0.16,
@@ -174,7 +184,7 @@ export function computePortfolioBetaHedge({
   const pv = Math.min(1e14, Math.max(0, finiteOr(portfolioValue, 0)));
   const beta = Math.max(0.2, Math.min(2.5, finiteOr(portfolioBeta, 1)));
   const idx = Math.min(1e9, Math.max(100, finiteOr(indexSpot, 24500)));
-  const lot = Math.min(1e6, Math.max(1, Math.round(finiteOr(indexLotSize, 75))));
+  const lot = Math.min(1e6, Math.max(1, Math.round(finiteOr(indexLotSize, 65))));
   const otm = Math.max(0, Math.min(25, finiteOr(putOtmPct, 5)));
   const dte = Math.max(1, Math.min(365, Math.round(finiteOr(daysToExpiry, 60))));
   const strike = Math.max(50, Math.round((idx * (1 - otm / 100)) / 50) * 50);

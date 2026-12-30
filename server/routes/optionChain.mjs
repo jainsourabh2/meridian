@@ -1,9 +1,10 @@
+import { isStrictIsoDate } from '../../db/helpers.mjs';
+import { optNum } from '../../src/utils/safePrimitives.js';
 import { checkRateLimit, isAdminSession, readBody } from '../security.mjs';
 import { isPlainObject } from '../utils/http.mjs';
 import { getOptionChainAnalysis } from '../utils/optionChainFetcher.mjs';
 
 const VALID_SYMBOLS = new Set(['NIFTY', 'BANKNIFTY']);
-const VALID_EXPIRY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const REFRESH_COOLDOWN_MS = 10_000;
 const lastUserRefreshAt = new Map();
 
@@ -19,18 +20,47 @@ function parseExpiryParam(raw) {
   if (raw == null || raw === '') return '';
   if (typeof raw !== 'string') return null;
   const s = raw.trim();
-  return VALID_EXPIRY_RE.test(s) ? s : null;
+  return isStrictIsoDate(s) ? s : null;
 }
 
 function parseStrikesParam(raw) {
   if (raw == null || raw === '') return 15;
-  const n = Number(raw);
-  if (!Number.isFinite(n)) return null;
-  return Math.max(6, Math.min(25, Math.round(n)));
+  const n = optNum(raw);
+  if (n == null || !Number.isInteger(n)) return null;
+  return Math.max(6, Math.min(25, n));
+}
+
+function sanitizeOptionChainResult(result, isAdmin) {
+  if (!result || typeof result !== 'object') return result;
+  if (isAdmin) return result;
+  const out = { ...result };
+  delete out.tokenExpired;
+  if (!out.ok) {
+    out.error = (result.code === 'KITE_SESSION_INACTIVE' || result.tokenExpired)
+      ? 'Live Option Chain feed requires an active Zerodha Kite Connect daily session.'
+      : 'Unable to fetch Option Chain quotes right now. Please retry shortly.';
+  } else if (out.staleWarning) {
+    out.staleWarning = out.isLive
+      ? 'Using cached NFO contract list while live contract refresh recovers.'
+      : 'Live Option Chain feed is currently inactive — showing last verified Option Chain snapshot.';
+  }
+  return out;
+}
+
+function pruneExpiredCooldowns(nowMs) {
+  if (lastUserRefreshAt.size <= 500) return;
+  for (const [k, ts] of lastUserRefreshAt.entries()) {
+    if (nowMs - ts >= REFRESH_COOLDOWN_MS) lastUserRefreshAt.delete(k);
+  }
+  if (lastUserRefreshAt.size > 500) {
+    const oldest = lastUserRefreshAt.keys().next().value;
+    if (oldest) lastUserRefreshAt.delete(oldest);
+  }
 }
 
 export async function handleOptionChainRoutes(req, res, url, ctx) {
   const { session, sub } = ctx;
+  const isAdmin = isAdminSession(session);
 
   if (req.method === 'GET' && url.pathname === '/api/market/option-chain') {
     if (!checkRateLimit(`optchain_get:${sub}`, 90)) {
@@ -47,21 +77,21 @@ export async function handleOptionChainRoutes(req, res, url, ctx) {
     const expiry = parseExpiryParam(url.searchParams.get('expiry'));
     if (expiry === null) {
       res.statusCode = 400;
-      res.end(JSON.stringify({ ok: false, error: 'expiry must be YYYY-MM-DD' }));
+      res.end(JSON.stringify({ ok: false, error: 'expiry must be a valid YYYY-MM-DD calendar date' }));
       return true;
     }
     const strikes = parseStrikesParam(url.searchParams.get('strikes'));
     if (strikes === null) {
       res.statusCode = 400;
-      res.end(JSON.stringify({ ok: false, error: 'strikes must be a valid integer between 6 and 25' }));
+      res.end(JSON.stringify({ ok: false, error: 'strikes must be an integer between 6 and 25' }));
       return true;
     }
 
     const result = await getOptionChainAnalysis({ symbol, expiry, strikes, force: false });
     if (!result.ok) {
-      res.statusCode = result.code === 'KITE_SESSION_INACTIVE' ? 409 : 502;
+      res.statusCode = (result.code === 'KITE_SESSION_INACTIVE' || result.tokenExpired) ? 409 : 502;
     }
-    res.end(JSON.stringify(result));
+    res.end(JSON.stringify(sanitizeOptionChainResult(result, isAdmin)));
     return true;
   }
 
@@ -86,31 +116,30 @@ export async function handleOptionChainRoutes(req, res, url, ctx) {
     const expiry = parseExpiryParam(body.expiry);
     if (expiry === null) {
       res.statusCode = 400;
-      res.end(JSON.stringify({ ok: false, error: 'expiry must be YYYY-MM-DD' }));
+      res.end(JSON.stringify({ ok: false, error: 'expiry must be a valid YYYY-MM-DD calendar date' }));
       return true;
     }
     const strikes = parseStrikesParam(body.strikes);
     if (strikes === null) {
       res.statusCode = 400;
-      res.end(JSON.stringify({ ok: false, error: 'strikes must be a valid integer between 6 and 25' }));
+      res.end(JSON.stringify({ ok: false, error: 'strikes must be an integer between 6 and 25' }));
       return true;
     }
 
-    const isAdmin = isAdminSession(session);
     const coolKey = `${sub}:${symbol}`;
     const lastTs = lastUserRefreshAt.get(coolKey) || 0;
     const nowMs = Date.now();
     const force = isAdmin || (nowMs - lastTs >= REFRESH_COOLDOWN_MS);
     if (force) {
-      if (lastUserRefreshAt.size > 500) lastUserRefreshAt.clear();
+      pruneExpiredCooldowns(nowMs);
       lastUserRefreshAt.set(coolKey, nowMs);
     }
 
     const result = await getOptionChainAnalysis({ symbol, expiry, strikes, force });
     if (!result.ok) {
-      res.statusCode = result.code === 'KITE_SESSION_INACTIVE' ? 409 : 502;
+      res.statusCode = (result.code === 'KITE_SESSION_INACTIVE' || result.tokenExpired) ? 409 : 502;
     }
-    res.end(JSON.stringify(result));
+    res.end(JSON.stringify(sanitizeOptionChainResult(result, isAdmin)));
     return true;
   }
 

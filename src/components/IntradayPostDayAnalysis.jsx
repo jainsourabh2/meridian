@@ -119,9 +119,6 @@ const IntradayPostDayAnalysis = memo(function IntradayPostDayAnalysis({
       if (res?.ok && res.analysis) {
         setPayload(res);
         setError('');
-        if (!date && res.analysis.tradeDate) {
-          setSelectedDate(res.analysis.tradeDate);
-        }
       } else if (!res?.aborted) {
         setError(res?.error || 'Could not compute post-day intraday analysis.');
       }
@@ -303,6 +300,7 @@ const IntradayPostDayAnalysis = memo(function IntradayPostDayAnalysis({
         <div className="intraday-pda-scope-toggle" role="group" aria-label="Post-day analysis trade scope">
           <button
             type="button"
+            aria-pressed={resolvedScope === 'TRADEBOOK'}
             className={`intraday-pda-scope-btn ${resolvedScope === 'TRADEBOOK' ? 'active' : ''}`}
             onClick={() => handleScopeChange('TRADEBOOK')}
             title="Analyze trades logged in your Daily Intraday Trade Book for this session"
@@ -311,6 +309,7 @@ const IntradayPostDayAnalysis = memo(function IntradayPostDayAnalysis({
           </button>
           <button
             type="button"
+            aria-pressed={resolvedScope === 'STRATEGY'}
             className={`intraday-pda-scope-btn ${resolvedScope === 'STRATEGY' ? 'active' : ''}`}
             onClick={() => handleScopeChange('STRATEGY')}
             title="Replay and diagnose all Nifty 50 signals from a specific strategy for this session"
@@ -739,6 +738,7 @@ const IntradayPostDayAnalysis = memo(function IntradayPostDayAnalysis({
                     <div className="intraday-pda-outcome-pills" role="group" aria-label="Filter trades by net outcome">
                       <button
                         type="button"
+                        aria-pressed={outcomeFilter === 'ALL'}
                         className={`intraday-pda-tab-btn ${outcomeFilter === 'ALL' ? 'active' : ''}`}
                         onClick={() => setOutcomeFilter('ALL')}
                       >
@@ -746,6 +746,7 @@ const IntradayPostDayAnalysis = memo(function IntradayPostDayAnalysis({
                       </button>
                       <button
                         type="button"
+                        aria-pressed={outcomeFilter === 'WINS'}
                         className={`intraday-pda-tab-btn ${outcomeFilter === 'WINS' ? 'active' : ''}`}
                         onClick={() => setOutcomeFilter('WINS')}
                       >
@@ -753,6 +754,7 @@ const IntradayPostDayAnalysis = memo(function IntradayPostDayAnalysis({
                       </button>
                       <button
                         type="button"
+                        aria-pressed={outcomeFilter === 'LOSSES'}
                         className={`intraday-pda-tab-btn ${outcomeFilter === 'LOSSES' ? 'active' : ''}`}
                         onClick={() => setOutcomeFilter('LOSSES')}
                       >

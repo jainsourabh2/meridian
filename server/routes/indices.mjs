@@ -94,10 +94,11 @@ export async function handleIndicesRoutes(req, res, url, { session, sub }) {
     const overviewOnly = fieldsParam === 'overview';
     const status = store.getIndexStatus();
     const cStamp = canonicalStamp();
+    const dbVer = store.getDbVersionToken();
     const statusSig = `${index}|${status.total}|${status.updatedAt || ''}|${status.pricesUpdatedAt || ''}|${cStamp}`;
 
     if (compact) {
-      if (trySendNotModified(req, res, `in-compact|${statusSig}`)) return true;
+      if (trySendNotModified(req, res, `in-compact|${dbVer}|${statusSig}`)) return true;
       const jsonStr = getCachedCompactJson(`in|${statusSig}`, () => ({
         ok: true,
         index,
@@ -194,10 +195,11 @@ export async function handleIndicesRoutes(req, res, url, { session, sub }) {
     const fxRate = resolveFxRate(portMeta);
     const status = store.getUsIndexStatus();
     const cStamp = canonicalStamp();
-    const statusSig = `${index}|${fxRate.toFixed(2)}|${status.total}|${status.updatedAt || ''}|${status.pricesUpdatedAt || ''}|${cStamp}`;
+    const dbVer = store.getDbVersionToken();
+    const statusSig = `${index}|${fxRate.toFixed(4)}|${status.total}|${status.updatedAt || ''}|${status.pricesUpdatedAt || ''}|${cStamp}`;
 
     if (compact) {
-      if (trySendNotModified(req, res, `us-compact|${statusSig}`)) return true;
+      if (trySendNotModified(req, res, `us-compact|${dbVer}|${statusSig}`)) return true;
       const jsonStr = getCachedCompactJson(`us|${statusSig}`, () => ({
         ok: true,
         index,
@@ -380,6 +382,7 @@ export async function handleIndicesRoutes(req, res, url, { session, sub }) {
     const inStatus = store.getIndexStatus();
     const usStatus = store.getUsIndexStatus();
     const fxRate = resolveFxRate(store.getPortfolioMeta(sub));
+    const dbVer = store.getDbVersionToken();
     const etagKey = [
       inStatus?.pricesUpdatedAt || '',
       inStatus?.updatedAt || '',
@@ -390,10 +393,10 @@ export async function handleIndicesRoutes(req, res, url, { session, sub }) {
       canonicalStamp(),
       benchmarkStamp('IN'),
       benchmarkStamp('US'),
-      fxRate.toFixed(1),
+      fxRate.toFixed(4),
     ].join('|');
-    if (trySendNotModified(req, res, `breadth|${etagKey}`)) return true;
-    const cacheKey = `${store.getDbVersionToken()}|${etagKey}`;
+    const cacheKey = `${dbVer}|${etagKey}`;
+    if (trySendNotModified(req, res, `breadth|${cacheKey}`)) return true;
     if (breadthCache.payload && breadthCache.key === cacheKey && Date.now() - breadthCache.at < 5 * 60_000) {
       return sendJson(res, { ok: true, cached: true, ...breadthCache.payload });
     }

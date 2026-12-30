@@ -43,14 +43,24 @@ export function parseYahooChartQuote(sym, jsonText) {
     ? res.indicators.quote[0].close
     : [];
 
-  // Deduplicate by calendar day (keeping latest timestamp per session) so duplicate
-  // same-day intraday Yahoo bars never collapse prevClose to today's earlier tick.
+  const rawGmtOffset = optNum(meta.gmtoffset);
+  const gmtOffset = rawGmtOffset != null && rawGmtOffset >= -43200 && rawGmtOffset <= 50400 ? rawGmtOffset : 0;
+  const isFutures = String(sym || '').endsWith('=F')
+    || String(sym || '').endsWith('.NYB')
+    || String(meta.instrumentType || '').toUpperCase() === 'FUTURE'
+    || String(meta.exchangeName || '').toUpperCase() === 'NYB';
+  const toLocalDay = (sec) => new Date((sec + gmtOffset) * 1000).toISOString().slice(0, 10);
+  // CME/ICE Globex futures open the next trading day at 18:00 local (+6h shifts 18:00-23:59 onto the next trading day)
+  const toSessionDay = (sec) => toLocalDay(isFutures ? sec + 6 * 3600 : sec);
+
+  // Deduplicate by trading session day (keeping latest timestamp per session) so same-day intraday Yahoo bars,
+  // multi-bar Globex evenings, and UTC-midnight-spanning FX quotes never collapse prevClose to live price.
   const byDay = new Map();
   for (let i = 0; i < Math.min(ts.length, rawCloses.length); i += 1) {
     const t = optNum(ts[i]);
     const c = optNum(rawCloses[i]);
     if (isValidUnixSec(t) && c != null && c > 0) {
-      const day = new Date(t * 1000).toISOString().slice(0, 10);
+      const day = toSessionDay(t);
       const prev = byDay.get(day);
       if (!prev || t >= prev.t) {
         byDay.set(day, { t, close: c, day });
@@ -67,18 +77,22 @@ export function parseYahooChartQuote(sym, jsonText) {
 
   const rawRegTime = optNum(meta.regularMarketTime);
   const regTime = isValidUnixSec(rawRegTime) ? rawRegTime : null;
-  const regDay = regTime != null ? new Date(regTime * 1000).toISOString().slice(0, 10) : null;
+  const regDay = regTime != null ? toSessionDay(regTime) : null;
   const isNewSessionAfter = (pt) =>
-    regTime != null &&
-    (regTime - pt.t >= 18 * 3600 || (regDay != null && regDay > pt.day && regTime - pt.t >= 16 * 3600));
+    regTime != null
+    && regDay != null
+    && regDay > pt.day
+    && (isFutures ? regTime > pt.t : regTime - pt.t >= 16 * 3600);
 
   let prevClose = null;
+  let newSessionOpen = false;
   if (points.length >= 2) {
     const lastPt = points[points.length - 1];
     // If regularMarketTime belongs to a newer session not yet appended to daily points,
     // use the latest daily close as prevClose; otherwise use the second-to-last daily close.
     if (isNewSessionAfter(lastPt)) {
       prevClose = lastPt.close;
+      newSessionOpen = true;
     } else {
       prevClose = points[points.length - 2].close;
     }
@@ -86,6 +100,7 @@ export function parseYahooChartQuote(sym, jsonText) {
     const lastPt = points[0];
     if (isNewSessionAfter(lastPt)) {
       prevClose = lastPt.close;
+      newSessionOpen = true;
     }
   }
 
@@ -99,12 +114,17 @@ export function parseYahooChartQuote(sym, jsonText) {
   const firstClose = points.length ? points[0].close : null;
   const fiveDayPct = firstClose != null && firstClose > 0 ? ((price - firstClose) / firstClose) * 100 : null;
   const sparkline = points.map((pt) => Number(pt.close.toFixed(4)));
-  if (sparkline.length && Math.abs(sparkline[sparkline.length - 1] - price) / price > 0.0001) {
-    sparkline[sparkline.length - 1] = Number(price.toFixed(4));
+  const priceRounded = Number(price.toFixed(4));
+  if (newSessionOpen) {
+    sparkline.push(priceRounded);
+  } else if (sparkline.length && Math.abs(sparkline[sparkline.length - 1] - price) / price > 0.0001) {
+    sparkline[sparkline.length - 1] = priceRounded;
   }
 
   const asOf = regTime != null ? new Date(regTime * 1000).toISOString() : new Date().toISOString();
-  const sessionDate = points.length ? points[points.length - 1].day : asOf.slice(0, 10);
+  const sessionDate = newSessionOpen
+    ? (regDay || asOf.slice(0, 10))
+    : (points.length ? points[points.length - 1].day : (regDay || asOf.slice(0, 10)));
 
   return {
     sym,

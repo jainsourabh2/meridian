@@ -2580,7 +2580,7 @@ describe('Static security & UI contract invariants', () => {
     assert.ok(read('src/components/AccountMenu.jsx').includes('<div className="account-menu">') && read('src/components/AccountMenu.jsx').includes('role="menu" aria-label="Account"'), 'AccountMenu header must sit outside role="menu"');
     assert.ok(read('src/components/AdminLoginPage.jsx').includes('<main ') && read('src/components/SharedSnapshotView.jsx').includes('<main ') && read('src/components/LoginPage.jsx').includes('<main ') && read('src/components/LandingPage.jsx').includes('<main>'), 'Public/auth views must render a <main> landmark');
     assert.ok(!read('src/components/AdminTab.jsx').includes("fetch('/api/") && !read('src/components/AdminApiMetrics.jsx').includes('fetch(`/api/') && !read('src/components/PurgeDataModal.jsx').includes("fetch('/api/"), 'AdminTab, AdminApiMetrics, and PurgeDataModal must use apiGet/apiPost for 401 handling');
-    assert.ok(read('server/utils/indicatorSync.mjs').includes('else if (ok && !isUserScoped && (isScheduled || includeIndices))'), 'indicatorSync must not let user-scoped refreshes clear global EOD fail cooldown');
+    assert.ok(read('server/utils/indicatorSync.mjs').includes('if (!isUserScoped && (isScheduled || includeIndices))') && read('server/utils/indicatorSync.mjs').includes('if (inOk) lastAutoFailByMarket.IN = 0;'), 'indicatorSync must not let user-scoped refreshes clear global EOD fail cooldown');
 
     // 20. Pass 15 static invariants: api.js payload status & /api/share abort exemption, SchedulerCard object status guard,
     //     handleSignedIn epoch check, Scheduler empty rulesApplied guard, PaperTradingPanel dark active badge contrast,
@@ -2685,7 +2685,7 @@ describe('Static security & UI contract invariants', () => {
     // 28. Pass 23 static invariants: cancelBrokersStatusFetch, useKiteStream statusSeqRef & !r?.ok guard,
     //     opaque floating ErrorBoundary + AuthGateView PurgeDataModal boundary, BacktesterPanel & GlobalCuesTab LoadErrorBanner
     assert.ok(read('src/hooks/useWorkspaceData.js').includes('cancelBrokersStatusFetch') && read('src/hooks/useBrokerActions.js').includes('syncPrevBrokerStatuses'), 'useBrokerActions must cancel stale broker polls and sync all broker statuses');
-    assert.ok(read('src/hooks/useKiteStream.js').includes('statusSeqRef') && read('src/hooks/useKiteStream.js').includes('if (r?.aborted || !r?.ok) return false;'), 'useKiteStream must sequence refreshKiteStatus and ignore transient failures');
+    assert.ok(read('src/hooks/useKiteStream.js').includes('statusSeqRef') && read('src/hooks/useKiteStream.js').includes("if (r?.aborted) return 'aborted';") && read('src/hooks/useKiteStream.js').includes("if (!r?.ok) return 'error';"), 'useKiteStream must sequence refreshKiteStatus and distinguish transient errors from inactive sessions');
     assert.ok(read('src/components/ErrorBoundary.jsx').includes("backgroundColor: 'var(--surface") && read('src/components/AuthGateView.jsx').includes('ErrorBoundary'), 'Floating ErrorBoundary must have opaque surface backing and wrap AuthGateView PurgeDataModal');
     assert.ok(read('src/components/BacktesterPanel.jsx').includes('LoadErrorBanner') && read('src/components/GlobalCuesTab.jsx').includes('LoadErrorBanner'), 'BacktesterPanel and GlobalCuesTab must render persistent LoadErrorBanner on failure');
 
@@ -2773,6 +2773,15 @@ describe('Static security & UI contract invariants', () => {
     assert.ok(ocTabSrc.includes("apiGet(`/api/market/option-chain?") && ocTabSrc.includes("apiPost('/api/market/option-chain/refresh'") && !ocTabSrc.includes('fetch('), 'OptionChainTab must use apiGet/apiPost and never raw fetch');
     assert.ok(ocTabSrc.includes('useMountedRef') && ocTabSrc.includes('reqSeqRef') && ocTabSrc.includes('role="alert"'), 'OptionChainTab must guard async state updates and expose accessible error alerts');
     const ocRouteSrc = read('server/routes/optionChain.mjs');
-    assert.ok(ocRouteSrc.includes("'/api/market/option-chain'") && ocRouteSrc.includes("'/api/market/option-chain/refresh'") && ocRouteSrc.includes('readBody(req, 4 * 1024)') && ocRouteSrc.includes('optchain_get:') && ocRouteSrc.includes('optchain_ref:'), 'Option Chain routes must enforce rate limits, strict symbol/expiry/strikes validation, and explicit readBody byte limits');
+    assert.ok(ocRouteSrc.includes("'/api/market/option-chain'") && ocRouteSrc.includes("'/api/market/option-chain/refresh'") && ocRouteSrc.includes('readBody(req, 4 * 1024)') && ocRouteSrc.includes('optchain_get:') && ocRouteSrc.includes('optchain_ref:') && ocRouteSrc.includes('isStrictIsoDate') && ocRouteSrc.includes('sanitizeOptionChainResult'), 'Option Chain routes must enforce rate limits, strict calendar date & integer validation, non-admin redaction, and explicit readBody byte limits');
+
+    // 39. End-to-End Audit Round 1 hardening invariants: shared ALLOWED_DEFAULT_TABS, static ReadStream FD cleanup,
+    //     Option Chain Kite session invalidation + CSV formula neutralization, intraday cutoffDay state token,
+    //     and Zerodha collateral_quantity holding inclusion
+    assert.ok(read('server/routes/account.mjs').includes('store.ALLOWED_DEFAULT_TABS'), 'account.mjs must reuse shared ALLOWED_DEFAULT_TABS (including optionchain)');
+    assert.ok(read('server/middleware.mjs').includes('if (!res.writableEnded) stream.destroy();'), 'serveStaticSpa must destroy ReadStream on premature client disconnect');
+    assert.ok(read('server/utils/optionChainFetcher.mjs').includes('onKiteSessionCleared(clearOptionChainLiveCaches)'), 'optionChainFetcher must clear live caches on Kite session clear');
+    assert.ok(ocTabSrc.includes('csvCell('), 'OptionChainTab CSV export must sanitize cells via csvCell()');
+    assert.ok(read('server/routes/intraday.mjs').includes('cutoffExclusive') && read('sync_user_portfolio.py').includes('collateral_quantity'), 'intradayStateToken must include 08:30 cutoffExclusive and sync_user_portfolio must include collateral_quantity');
   });
 });

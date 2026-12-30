@@ -25,7 +25,7 @@ export function classifyIntradaySetupPillar(reason = '', strategyId = '', strate
   if (/Tight CPR|CPR Breakout|CPR Breakdown/i.test(r)) return 'Tight CPR Breakout';
   if (/TTM Squeeze/i.test(r)) return 'TTM Squeeze Breakout';
   if (/SuperTrend/i.test(r)) return 'SuperTrend + 15m HTF';
-  if (/VWAP Reclaim|VWAP Rejection/i.test(r)) return 'VWAP Reclaim';
+  if (/VWAP\s+(?:Pullback\s+)?(?:Reclaim|Rejection)/i.test(r)) return 'VWAP Reclaim';
   if (/MACD Signal/i.test(r)) return 'MACD + VWAP Cross';
   if (/Range-Regime RSI|VWAP Exhaustion|Lower BB|Upper BB/i.test(r)) return 'BB / VWAP-SD Reversion';
   if (strategyId === 'gap_fill_reversion') return 'Gap-Fill Reversion';
@@ -372,11 +372,12 @@ function diagnoseTradeCause({
       };
     }
     if (postExitAdversePct != null && postExitAdversePct >= 0.25) {
+      const advVerb = side === 'BUY' ? 'fell' : 'rose';
       return {
         causeCode: 'STOP_SAVED_LOSS',
         causeLabel: 'SL Protected Tail',
         causeTone: 'loss',
-        forensicReason: `Stopped out at ${trade.exitTimeIst || '—'} (${fmtInrShort(cost?.netPnlInr, true)}), and price fell another ${postExitAdversePct.toFixed(2)}% afterward — hard SL prevented a deeper loss.`,
+        forensicReason: `Stopped out at ${trade.exitTimeIst || '—'} (${fmtInrShort(cost?.netPnlInr, true)}), and price ${advVerb} another ${postExitAdversePct.toFixed(2)}% afterward — hard SL prevented a deeper loss.`,
       };
     }
     if (postExitRecoveryPct != null && postExitRecoveryPct >= 0.45) {
@@ -412,11 +413,12 @@ function diagnoseTradeCause({
     };
   }
   if (sectorRetWithSidePct != null && sectorRetWithSidePct <= -0.60) {
+    const rawSecRet = side === 'BUY' ? sectorRetWithSidePct : -sectorRetWithSidePct;
     return {
       causeCode: 'COUNTER_SECTOR_DRAG',
       causeLabel: 'Sector Headwind',
       causeTone: 'loss',
-      forensicReason: `${trade.sector || 'Sector'} peers moved ${fmtPctSigned(-sectorRetWithSidePct)} against this ${side} setup across the session, capping follow-through (MFE +${mfePct.toFixed(2)}%).`,
+      forensicReason: `${trade.sector || 'Sector'} peers moved ${fmtPctSigned(rawSecRet)} against this ${side} setup across the session, capping follow-through (MFE +${mfePct.toFixed(2)}%).`,
     };
   }
   return {
@@ -469,9 +471,11 @@ function buildGroupStats(items, keyFn, labelFn) {
   const rows = [...map.values()].map((g) => {
     const netInr = round2(g.netPnlInr) ?? 0;
     const winRatePct = g.trades ? (round2((g.netWins / g.trades) * 100) ?? 0) : 0;
-    const verdict = netInr > 50 && winRatePct >= 45
+    const avgNetPct = g.trades ? (round2(g.netPctSum / g.trades) ?? 0) : 0;
+    // Scale-invariant verdict thresholds so 1 Share / ₹1L / ₹5L presets classify consistently
+    const verdict = netInr > 0 && avgNetPct >= 0.05 && winRatePct >= 45
       ? 'WORKED'
-      : (netInr < -50 ? 'HURT' : 'MIXED');
+      : (netInr < 0 && avgNetPct <= -0.05 ? 'HURT' : 'MIXED');
     return {
       key: g.key,
       label: g.label,
@@ -483,7 +487,7 @@ function buildGroupStats(items, keyFn, labelFn) {
       grossPnlInr: round2(g.grossPnlInr) ?? 0,
       totalChargesInr: round2(g.totalChargesInr) ?? 0,
       netPnlInr: netInr,
-      avgNetPct: g.trades ? (round2(g.netPctSum / g.trades) ?? 0) : 0,
+      avgNetPct,
       avgMfePct: g.trades ? (round2(g.mfeSum / g.trades) ?? 0) : 0,
       avgMaePct: g.trades ? (round2(g.maeSum / g.trades) ?? 0) : 0,
       avgGivebackPct: g.trades ? (round2(g.givebackSum / g.trades) ?? 0) : 0,
@@ -499,10 +503,11 @@ function computeSessionGrade(summary) {
   const net = summary.totalNetPnlInr;
   const pf = summary.netProfitFactor ?? 0;
   const wr = summary.netWinRatePct ?? 0;
+  const avgPct = optNum(summary.avgNetPnlPct) ?? 0;
   if (net > 0 && pf >= 2.2 && wr >= 58) return { grade: 'A+', label: 'Strong Edge Capture', tone: 'profit' };
   if (net > 0 && pf >= 1.4 && wr >= 48) return { grade: 'A', label: 'Solid Positive Session', tone: 'profit' };
   if (net > 0) return { grade: 'B', label: 'Net Profitable', tone: 'profit' };
-  if (net >= -1000 && pf >= 0.8) return { grade: 'C', label: 'Flat / Choppy Session', tone: 'warn' };
+  if (net === 0 || (avgPct >= -0.25 && pf >= 0.8)) return { grade: 'C', label: 'Flat / Choppy Session', tone: 'warn' };
   return { grade: 'D', label: 'Drawdown Session', tone: 'loss' };
 }
 
@@ -536,6 +541,7 @@ export function buildIntradayPostDayAnalysis({
     const dayBars = normalizeBarDayMetrics(row?.candles, tradeDate);
     const entryTs = optNum(raw.candleTs);
     let exitTs = optNum(raw.exitTs);
+    const normExitBucketTs = exitTs != null ? Math.floor(exitTs / 300) * 300 : null;
 
     let entryBarIdx = -1;
     let exitBarIdx = -1;
@@ -544,7 +550,7 @@ export function buildIntradayPostDayAnalysis({
       if (entryBarIdx === -1 && ((entryTs != null && b.ts === entryTs) || (raw.candleTimeIst && b.istTime === raw.candleTimeIst))) {
         entryBarIdx = k;
       }
-      if (exitTs != null && b.ts === exitTs) exitBarIdx = k;
+      if ((exitTs != null && b.ts === exitTs) || (normExitBucketTs != null && b.ts === normExitBucketTs)) exitBarIdx = k;
       else if (exitBarIdx === -1 && raw.exitTimeIst && b.istTime === raw.exitTimeIst) exitBarIdx = k;
     }
     if (entryBarIdx >= 0 && exitBarIdx < entryBarIdx) {
@@ -567,7 +573,7 @@ export function buildIntradayPostDayAnalysis({
     const settle = describeTradeSettlement(normTrade);
     const cost = computeIntradayTradeCosts(normTrade, { capitalPerTrade: safeCap });
 
-    // Compute exact bar-by-bar MFE / MAE from entry+1 through exit
+    // Compute exact bar-by-bar MFE / MAE from entry+1 through exit, clamping post-fill overshoot on exit bar
     let mfePct = 0;
     let maePct = 0;
     let mfeTimeIst = normTrade.candleTimeIst || '';
@@ -575,9 +581,24 @@ export function buildIntradayPostDayAnalysis({
     if (entryBarIdx >= 0 && exitBarIdx > entryBarIdx) {
       for (let k = entryBarIdx + 1; k <= exitBarIdx; k += 1) {
         const b = dayBars[k];
-        const isLastSettle1520 = k === exitBarIdx && settle.code === 'CLOSED' && b.istTime >= INTRADAY_AUTO_SETTLE_HHMM;
-        const hi = isLastSettle1520 ? b.o : b.h;
-        const lo = isLastSettle1520 ? b.o : b.l;
+        const isExitBar = k === exitBarIdx;
+        const isLastSettle1520 = isExitBar && settle.code === 'CLOSED' && b.istTime >= INTRADAY_AUTO_SETTLE_HHMM;
+        let hi = isLastSettle1520 ? b.o : b.h;
+        let lo = isLastSettle1520 ? b.o : b.l;
+        if (isExitBar && !isLastSettle1520) {
+          if (settle.code === 'TARGET') {
+            if (side === 'BUY') hi = Math.min(hi, exitPx);
+            else lo = Math.max(lo, exitPx);
+          } else if (settle.code === 'STOP' || settle.code === 'TRAIL') {
+            if (side === 'BUY') {
+              lo = Math.max(lo, exitPx);
+              hi = Math.min(hi, Math.max(b.o, exitPx));
+            } else {
+              hi = Math.min(hi, exitPx);
+              lo = Math.max(lo, Math.min(b.o, exitPx));
+            }
+          }
+        }
         const fav = side === 'BUY' ? ((hi - entryPx) / entryPx) * 100 : ((entryPx - lo) / entryPx) * 100;
         const adv = side === 'BUY' ? ((entryPx - lo) / entryPx) * 100 : ((hi - entryPx) / entryPx) * 100;
         if (fav > mfePct) { mfePct = fav; mfeTimeIst = b.istTime; }
@@ -706,6 +727,7 @@ export function buildIntradayPostDayAnalysis({
   let grossInr = 0;
   let chargesInr = 0;
   let netInr = 0;
+  let netPctSum = 0;
   let netWinSum = 0;
   let netLossSum = 0;
   let grossWins = 0;
@@ -723,6 +745,7 @@ export function buildIntradayPostDayAnalysis({
     grossInr += t.grossPnlInr;
     chargesInr += t.totalCharges;
     netInr += t.netPnlInr;
+    netPctSum += optNum(t.netPnlPct) ?? 0;
     if (t.grossPnlInr > 0) grossWins += 1;
     if (t.netPnlInr > 0) {
       netWins += 1;
@@ -753,6 +776,7 @@ export function buildIntradayPostDayAnalysis({
     totalChargesInr: round2(chargesInr) ?? 0,
     totalNetPnlInr: round2(netInr) ?? 0,
     avgNetPnlInr: totalTrades ? (round2(netInr / totalTrades) ?? 0) : 0,
+    avgNetPnlPct: totalTrades ? (round2(netPctSum / totalTrades) ?? 0) : 0,
     netProfitFactor: netLossSum > 0 ? (round2(netWinSum / netLossSum) ?? 0) : (netWinSum > 0 ? 99 : null),
     chargeEatenCount,
     chargeEatenLossInr: round2(chargeEatenLossInr) ?? 0,
@@ -836,7 +860,7 @@ export function buildIntradayPostDayAnalysis({
       whatWorked.push({
         tag: 'Risk Discipline',
         title: `Hard Stop-Loss protected capital on ${slSaved.length} failed setup${slSaved.length === 1 ? '' : 's'}`,
-        detail: `Stocks (${slSaved.map((t) => t.symbol).join(', ')}) fell an extra ${avgAvoid.toFixed(2)}% on average after stop-out — confirming SL discipline avoided larger tail losses.`,
+        detail: `Stocks (${slSaved.map((t) => t.symbol).join(', ')}) moved adversely an extra ${avgAvoid.toFixed(2)}% on average after stop-out — confirming SL discipline avoided larger tail losses.`,
       });
     }
 
@@ -1013,7 +1037,7 @@ export function formatPostDayAnalysisMarkdown(report) {
     `- **Market Regime:** ${t.regimeLabel || '—'} (Nifty Gap ${fmtPctSigned(t.niftyGapPct)}, Open→Close ${fmtPctSigned(t.closeRetPct)}, Breadth ${t.breadth0930 ?? '—'}% → ${t.breadthClose ?? '—'}%)`,
     `- **Session Grade:** ${s.sessionGrade?.grade || '—'} (${s.sessionGrade?.label || ''})`,
     `- **Trades:** ${s.totalTrades ?? 0} (${s.netWins ?? 0} Net Wins / ${s.netLosses ?? 0} Losses · ${s.netWinRatePct ?? '—'}% Net WR · Net PF ${s.netProfitFactor ?? '—'})`,
-    `- **P&L (₹${Number(report.capitalPerTrade || 0).toLocaleString('en-IN')}/trade):** Gross ${fmtInrShort(s.totalGrossPnlInr, true)} − Charges ${fmtInrShort(s.totalChargesInr)} = **Final Net ${fmtInrShort(s.totalNetPnlInr, true)}**`,
+    `- **P&L (${report.capitalPerTrade === 0 ? '1 Share/trade' : `₹${Number(report.capitalPerTrade || 0).toLocaleString('en-IN')}/trade`}):** Gross ${fmtInrShort(s.totalGrossPnlInr, true)} − Charges ${fmtInrShort(s.totalChargesInr)} = **Final Net ${fmtInrShort(s.totalNetPnlInr, true)}**`,
     `- **Excursion Profile:** Avg MFE +${fmtDec2(s.avgMfePct)}% · Avg MAE −${fmtDec2(s.avgMaePct)}% · Avg Giveback ${fmtDec2(s.avgGivebackPct)}%`,
     '',
     '## Session Tape Summary',

@@ -67,12 +67,19 @@ function fmtOiShort(v) {
   return `${sign}${Math.round(abs)}`;
 }
 
+function isValidIsoDate(s) {
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const [y, mo, d] = s.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+
 /**
  * Compute fractional calendar days to expiry (15:30 IST on `expiryDate`) floored safely at 0.15d
  * so expiry-day Greeks remain smooth and finite.
  */
 export function computeDaysToExpiry(expiryDate, nowDate = new Date()) {
-  if (typeof expiryDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(expiryDate)) return 7;
+  if (!isValidIsoDate(expiryDate)) return 7;
   const expMs = Date.parse(`${expiryDate}T15:30:00+05:30`);
   const nowMs = nowDate instanceof Date && !Number.isNaN(nowDate.getTime()) ? nowDate.getTime() : Date.now();
   if (!Number.isFinite(expMs)) return 7;
@@ -126,7 +133,10 @@ export function solveImpliedVolPct({
  * Compute full option metrics (IV, Delta, Gamma, Theta, Vega, Intrinsic, Time Value, Buildup)
  * for one side (CE or PE) of a strike.
  */
-export function enrichOptionLeg(rawLeg, { spot, strike, daysToExpiry, type, fallbackVolPct = 14, rate = RISK_FREE_RATE }) {
+export function enrichOptionLeg(
+  rawLeg,
+  { spot, pricingSpot = null, useBlack76 = false, strike, daysToExpiry, type, fallbackVolPct = 14, rate = RISK_FREE_RATE, oiChangeBasis = 'none' }
+) {
   if (!rawLeg || typeof rawLeg !== 'object') return null;
   const ltp = roundN(optNum(rawLeg.ltp) ?? 0, 2) ?? 0;
   const prevClose = optNum(rawLeg.prevClose);
@@ -138,9 +148,11 @@ export function enrichOptionLeg(rawLeg, { spot, strike, daysToExpiry, type, fall
     : null;
   const oi = Math.max(0, Math.round(optNum(rawLeg.oi) ?? 0));
   const prevOi = optNum(rawLeg.prevOi);
+  // In prev_close mode, do not mix intraday-range heuristics from unhydrated outer strikes into prev_close deltas
+  const rawChg = optNum(rawLeg.chgOi);
   const chgOi = prevOi != null
     ? Math.round(oi - prevOi)
-    : (optNum(rawLeg.chgOi) != null ? Math.round(optNum(rawLeg.chgOi)) : null);
+    : (oiChangeBasis !== 'prev_close' && rawChg != null ? Math.round(rawChg) : null);
   const chgOiPct = prevOi != null && prevOi > 0 && chgOi != null
     ? roundN((chgOi / prevOi) * 100, 2)
     : null;
@@ -151,18 +163,27 @@ export function enrichOptionLeg(rawLeg, { spot, strike, daysToExpiry, type, fall
     ? roundN(((ask - bid) / ((ask + bid) / 2)) * 100, 2)
     : null;
 
+  const modelSpot = optNum(pricingSpot) != null && optNum(pricingSpot) > 0 ? optNum(pricingSpot) : spot;
   const solvedIv = ltp > 0.05
-    ? solveImpliedVolPct({ marketPrice: ltp, spot, strike, daysToExpiry, type, rate })
+    ? solveImpliedVolPct({ marketPrice: ltp, spot: modelSpot, strike, daysToExpiry, type, rate })
     : null;
   const effVol = (solvedIv != null ? solvedIv : fallbackVolPct) / 100;
   const bs = blackScholes({
-    spot,
+    spot: modelSpot,
     strike,
     daysToExpiry,
     rate,
     vol: clamp(effVol, 0.04, 3.0),
     type,
   });
+  // Exact Black-76 Greek adjustments when pricingSpot = F * exp(-rT):
+  // dS_eff/dF = exp(-rT), dS_eff/dT = -r * S_eff => Theta_76 = Theta_BS + r * S_eff * Delta_BS
+  const b76Disc = useBlack76 ? Math.exp(-rate * (Math.max(0.01, daysToExpiry) / 365)) : 1;
+  const legDelta = useBlack76 ? (roundN(b76Disc * bs.delta, 4) ?? bs.delta) : bs.delta;
+  const legGamma = useBlack76 ? (roundN(b76Disc * b76Disc * bs.gamma, 8) ?? bs.gamma) : bs.gamma;
+  const legTheta = useBlack76
+    ? (roundN(bs.thetaPerDay + (rate * modelSpot * bs.delta) / 365, 2) ?? bs.thetaPerDay)
+    : bs.thetaPerDay;
 
   const intrinsic = roundN(type === 'call' ? Math.max(0, spot - strike) : Math.max(0, strike - spot), 2) ?? 0;
   const timeValue = roundN(Math.max(0, ltp - intrinsic), 2) ?? 0;
@@ -209,9 +230,9 @@ export function enrichOptionLeg(rawLeg, { spot, strike, daysToExpiry, type, fall
     askQty: optNum(rawLeg.askQty) != null ? Math.round(optNum(rawLeg.askQty)) : null,
     spreadPct,
     iv: solvedIv,
-    delta: bs.delta,
-    gamma: bs.gamma,
-    theta: bs.thetaPerDay,
+    delta: legDelta,
+    gamma: legGamma,
+    theta: legTheta,
     vega: bs.vegaPerPct,
     intrinsic,
     timeValue,
@@ -222,12 +243,19 @@ export function enrichOptionLeg(rawLeg, { spot, strike, daysToExpiry, type, fall
 
 /**
  * Compute institutional Max Pain strike and full pain payout curve across all strikes.
+ * Returns null maxPainStrike when total OI is zero and breaks exact ties toward `spot`.
  */
-export function computeMaxPain(rows = []) {
+export function computeMaxPain(rows = [], spot = null) {
   const valid = (Array.isArray(rows) ? rows : []).filter((r) => optNum(r?.strike) != null);
   if (!valid.length) return { maxPainStrike: null, curve: [] };
 
-  let bestStrike = valid[0].strike;
+  let totalOi = 0;
+  for (let i = 0; i < valid.length; i += 1) {
+    totalOi += (valid[i].ce?.oi || 0) + (valid[i].pe?.oi || 0);
+  }
+  const refSpot = optNum(spot);
+
+  let bestStrike = totalOi > 0 ? valid[0].strike : null;
   let minPain = Infinity;
   const curve = [];
 
@@ -244,9 +272,15 @@ export function computeMaxPain(rows = []) {
       if (k < kj && pOi > 0) putPain += (kj - k) * pOi;
     }
     const totalPain = callPain + putPain;
-    if (totalPain < minPain) {
-      minPain = totalPain;
-      bestStrike = k;
+    if (totalOi > 0) {
+      if (totalPain < minPain) {
+        minPain = totalPain;
+        bestStrike = k;
+      } else if (totalPain === minPain && refSpot != null && bestStrike != null) {
+        if (Math.abs(k - refSpot) < Math.abs(bestStrike - refSpot)) {
+          bestStrike = k;
+        }
+      }
     }
     curve.push({
       strike: k,
@@ -309,6 +343,22 @@ export function analyzeOptionChain({
     }
   }
 
+  // Derive expiry-consistent Black-76 discounted forward from ATM Put-Call Parity:
+  // F = K + (C - P) * exp(rT), discounted spot S_eff = F * exp(-rT) = K * exp(-rT) + (C - P).
+  // Preserves exact Call/Put IV parity across ITM/OTM strikes even with index dividend yield / basis.
+  const T = dte / 365;
+  const rawAtmRow = sortedRaw.find((r) => r.strike === atmStrike) || null;
+  const rawAtmCe = optNum(rawAtmRow?.ce?.ltp) ?? 0;
+  const rawAtmPe = optNum(rawAtmRow?.pe?.ltp) ?? 0;
+  const rawSyntheticFwd = rawAtmRow && rawAtmCe > 0 && rawAtmPe > 0
+    ? rawAtmRow.strike + (rawAtmCe - rawAtmPe) * Math.exp(RISK_FREE_RATE * T)
+    : null;
+  const useBlack76 = rawSyntheticFwd != null && safeSpot > 0
+    && Math.abs(rawSyntheticFwd - safeSpot) / safeSpot <= 0.10;
+  const pricingSpot = useBlack76
+    ? rawSyntheticFwd * Math.exp(-RISK_FREE_RATE * T)
+    : safeSpot;
+
   // Enrich every strike with BS IV, Greeks, Intrinsic/TimeValue, GEX, Buildup
   let totalCallOi = 0;
   let totalPutOi = 0;
@@ -323,8 +373,8 @@ export function analyzeOptionChain({
 
   const rows = sortedRaw.map((raw) => {
     const k = Number(raw.strike);
-    const ce = enrichOptionLeg(raw.ce, { spot: safeSpot, strike: k, daysToExpiry: dte, type: 'call', fallbackVolPct });
-    const pe = enrichOptionLeg(raw.pe, { spot: safeSpot, strike: k, daysToExpiry: dte, type: 'put', fallbackVolPct });
+    const ce = enrichOptionLeg(raw.ce, { spot: safeSpot, pricingSpot, useBlack76, strike: k, daysToExpiry: dte, type: 'call', fallbackVolPct, oiChangeBasis });
+    const pe = enrichOptionLeg(raw.pe, { spot: safeSpot, pricingSpot, useBlack76, strike: k, daysToExpiry: dte, type: 'put', fallbackVolPct, oiChangeBasis });
     const cOi = ce?.oi || 0;
     const pOi = pe?.oi || 0;
     totalCallOi += cOi;
@@ -423,36 +473,37 @@ export function analyzeOptionChain({
     : null;
 
   // Max Pain & curve
-  const { maxPainStrike, curve: maxPainCurve } = computeMaxPain(rows);
+  const { maxPainStrike, curve: maxPainCurve } = computeMaxPain(rows, safeSpot);
   const maxPainDistPts = maxPainStrike != null && safeSpot > 0 ? roundN(maxPainStrike - safeSpot, 2) : null;
   const maxPainDistPct = maxPainDistPts != null && safeSpot > 0 ? roundN((maxPainDistPts / safeSpot) * 100, 2) : null;
 
-  // ATM Straddle, Implied Move, Synthetic Forward, ATM IV & 25-Delta Skew
+  // ATM Straddle, Implied Move (0.85x Straddle), 1-Sigma Move, Synthetic Forward, ATM IV & 25-Delta Skew
   const atmRow = atmIdx >= 0 ? rows[atmIdx] : null;
   const atmCeLtp = atmRow?.ce?.ltp ?? 0;
   const atmPeLtp = atmRow?.pe?.ltp ?? 0;
-  const atmStraddle = atmRow && (atmCeLtp > 0 || atmPeLtp > 0) ? roundN(atmCeLtp + atmPeLtp, 2) : null;
+  const atmStraddle = atmRow && atmCeLtp > 0 && atmPeLtp > 0 ? roundN(atmCeLtp + atmPeLtp, 2) : null;
   const atmStraddlePct = atmStraddle != null && safeSpot > 0 ? roundN((atmStraddle / safeSpot) * 100, 2) : null;
   const expectedMovePts = atmStraddle != null ? roundN(atmStraddle * 0.85, 2) : null;
+  const expectedMovePct = expectedMovePts != null && safeSpot > 0 ? roundN((expectedMovePts / safeSpot) * 100, 2) : null;
   const expectedRangeLow = expectedMovePts != null && safeSpot > 0 ? roundN(safeSpot - expectedMovePts, 2) : null;
   const expectedRangeHigh = expectedMovePts != null && safeSpot > 0 ? roundN(safeSpot + expectedMovePts, 2) : null;
   const straddleBeLow = atmStrike != null && atmStraddle != null ? roundN(atmStrike - atmStraddle, 2) : null;
   const straddleBeHigh = atmStrike != null && atmStraddle != null ? roundN(atmStrike + atmStraddle, 2) : null;
-  const syntheticForward = atmRow && atmCeLtp > 0 && atmPeLtp > 0
-    ? roundN(atmRow.strike + atmCeLtp - atmPeLtp, 2)
-    : null;
+  const syntheticForward = rawSyntheticFwd != null ? roundN(rawSyntheticFwd, 2) : null;
   const atmThetaPerDay = atmRow
-    ? roundN(Math.abs(atmRow.ce?.theta || 0) + Math.abs(atmRow.pe?.theta || 0), 2)
+    ? roundN(Math.max(0, -((atmRow.ce?.theta || 0) + (atmRow.pe?.theta || 0))), 2)
     : null;
 
   const atmIvs = [atmRow?.ce?.iv, atmRow?.pe?.iv].filter((x) => x != null && x > 0);
   const atmIvPct = atmIvs.length ? roundN(atmIvs.reduce((a, b) => a + b, 0) / atmIvs.length, 2) : null;
+  const oneSigmaMovePts = atmIvPct != null && safeSpot > 0 ? roundN(safeSpot * (atmIvPct / 100) * Math.sqrt(dte / 365), 2) : null;
+  const oneSigmaMovePct = oneSigmaMovePts != null && safeSpot > 0 ? roundN((oneSigmaMovePts / safeSpot) * 100, 2) : null;
   const dailyImpliedMovePct = atmIvPct != null ? roundN(atmIvPct / Math.sqrt(252), 2) : null;
   const dailyImpliedMovePts = dailyImpliedMovePct != null && safeSpot > 0
     ? roundN(safeSpot * (dailyImpliedMovePct / 100), 2)
     : null;
 
-  // 25-Delta IV Skew (OTM Put ~ -0.25Δ vs OTM Call ~ +0.25Δ)
+  // 25-Delta IV Skew (OTM Put ~ -0.25Δ vs OTM Call ~ +0.25Δ), gated to <= 0.12Δ tolerance
   let put25Row = null;
   let put25Diff = Infinity;
   let call25Row = null;
@@ -461,30 +512,69 @@ export function analyzeOptionChain({
     const r = rows[i];
     if (r.pe?.iv != null && r.pe.delta != null && r.strike <= safeSpot) {
       const diff = Math.abs(Math.abs(r.pe.delta) - 0.25);
-      if (diff < put25Diff) { put25Diff = diff; put25Row = r; }
+      if (diff <= 0.12 && diff < put25Diff) { put25Diff = diff; put25Row = r; }
     }
     if (r.ce?.iv != null && r.ce.delta != null && r.strike >= safeSpot) {
       const diff = Math.abs(r.ce.delta - 0.25);
-      if (diff < call25Diff) { call25Diff = diff; call25Row = r; }
+      if (diff <= 0.12 && diff < call25Diff) { call25Diff = diff; call25Row = r; }
     }
   }
   const put25Iv = put25Row?.pe?.iv ?? null;
   const call25Iv = call25Row?.ce?.iv ?? null;
   const ivSkewPts = put25Iv != null && call25Iv != null ? roundN(put25Iv - call25Iv, 2) : null;
 
-  // Gamma Exposure summary + Peak Gamma Magnet + Gamma Flip strike
+  // Gamma Exposure summary + Peak Gamma Magnet + True Portfolio-Level Gamma Flip Strike
   totalNetGexCr = roundN(totalNetGexCr, 2) ?? 0;
   let peakPosGex = null;
   let peakNegGex = null;
-  let gammaFlipStrike = null;
   for (let i = 0; i < rows.length; i += 1) {
     const r = rows[i];
     if (!peakPosGex || r.netGexCr > peakPosGex.netGexCr) peakPosGex = { strike: r.strike, netGexCr: r.netGexCr };
     if (!peakNegGex || r.netGexCr < peakNegGex.netGexCr) peakNegGex = { strike: r.strike, netGexCr: r.netGexCr };
-    if (i > 0 && ((rows[i - 1].netGexCr < 0 && r.netGexCr >= 0) || (rows[i - 1].netGexCr > 0 && r.netGexCr <= 0))) {
-      if (gammaFlipStrike == null || Math.abs(r.strike - safeSpot) < Math.abs(gammaFlipStrike - safeSpot)) {
-        gammaFlipStrike = r.strike;
+  }
+  let gammaFlipStrike = null;
+  const activeGexStrikes = rows.filter((r) => (r.ce?.oi || 0) > 0 || (r.pe?.oi || 0) > 0);
+  if (activeGexStrikes.length >= 2 && safeSpot > 0) {
+    const fwdRatio = pricingSpot / safeSpot;
+    const evalPortfolioGex = (candSpot) => {
+      let sum = 0;
+      const effCandSpot = candSpot * fwdRatio;
+      for (let j = 0; j < activeGexStrikes.length; j += 1) {
+        const rr = activeGexStrikes[j];
+        const cOi = rr.ce?.oi || 0;
+        const pOi = rr.pe?.oi || 0;
+        if (cOi > 0) {
+          const v = clamp(((rr.ce.iv ?? fallbackVolPct) / 100), 0.04, 3.0);
+          sum += cOi * blackScholes({ spot: effCandSpot, strike: rr.strike, daysToExpiry: dte, rate: RISK_FREE_RATE, vol: v, type: 'call' }).gamma;
+        }
+        if (pOi > 0) {
+          const v = clamp(((rr.pe.iv ?? fallbackVolPct) / 100), 0.04, 3.0);
+          sum -= pOi * blackScholes({ spot: effCandSpot, strike: rr.strike, daysToExpiry: dte, rate: RISK_FREE_RATE, vol: v, type: 'put' }).gamma;
+        }
       }
+      return sum;
+    };
+    let lastNzK = null;
+    let lastNzG = 0;
+    let zeroKs = [];
+    for (let i = 0; i < activeGexStrikes.length; i += 1) {
+      const curK = activeGexStrikes[i].strike;
+      const curG = evalPortfolioGex(curK);
+      if (Math.abs(curG) < 1e-12) {
+        zeroKs.push(curK);
+        continue;
+      }
+      if (lastNzK != null && ((lastNzG < 0 && curG > 0) || (lastNzG > 0 && curG < 0))) {
+        const crossK = zeroKs.length
+          ? zeroKs.reduce((best, k) => (Math.abs(k - safeSpot) < Math.abs(best - safeSpot) ? k : best), zeroKs[0])
+          : Math.round((lastNzK + (Math.abs(lastNzG) / Math.max(1e-12, Math.abs(lastNzG) + Math.abs(curG))) * (curK - lastNzK)) / spec.strikeStep) * spec.strikeStep;
+        if (gammaFlipStrike == null || Math.abs(crossK - safeSpot) < Math.abs(gammaFlipStrike - safeSpot)) {
+          gammaFlipStrike = crossK;
+        }
+      }
+      zeroKs = [];
+      lastNzK = curK;
+      lastNzG = curG;
     }
   }
 
@@ -598,7 +688,7 @@ export function analyzeOptionChain({
       futNote = `Futures trading at discount (${fmtPts(futBasisPts, true)} pts / ${fmtPct(futBasisPct, true)}) — institutional short hedging / backwardation.`;
     } else if (futCarryAnnPct != null && futCarryAnnPct >= 10) {
       futScore = 12; futTone = 'profit';
-      futNote = `Strong futures premium (+${fmtPts(futBasisPts)} pts, ${futCarryAnnPct.toFixed(1)}% ann. carry) signals long rollover demand.`;
+      futNote = `Strong futures premium (+${fmtPts(futBasisPts)} pts, ${futCarryAnnPct.toFixed(2)}% ann. carry) signals long rollover demand.`;
     } else {
       futScore = 4; futTone = 'accent';
       futNote = `Normal fair-value carry (${fmtPts(futBasisPts, true)} pts / ${fmtPct(futBasisPct, true)} vs spot).`;
@@ -666,19 +756,25 @@ export function analyzeOptionChain({
     derivedInsights.push({
       tag: 'Expected Move',
       tone: 'accent',
-      title: `Market prices a ±${fmtPts(expectedMovePts)} pt (±${atmStraddlePct?.toFixed(2)}%) expiry move from Spot ${fmtPts(safeSpot)}`,
-      detail: `ATM ${atmStrike} Straddle trades at ₹${fmtPts(atmStraddle)} (CE ₹${fmtPts(atmCeLtp)} + PE ₹${fmtPts(atmPeLtp)}, ~₹${Math.round(atmStraddle * safeLot).toLocaleString('en-IN')}/lot). 1σ implied band is ${fmtPts(expectedRangeLow)} to ${fmtPts(expectedRangeHigh)} (Straddle BE: ${fmtPts(straddleBeLow)} – ${fmtPts(straddleBeHigh)}). Daily 1σ move: ±${fmtPts(dailyImpliedMovePts)} pts (±${dailyImpliedMovePct ?? '—'}%).`,
+      title: `Market prices a ±${fmtPts(expectedMovePts)} pt (±${expectedMovePct?.toFixed(2) ?? '—'}%) implied expiry move from Spot ${fmtPts(safeSpot)}`,
+      detail: `ATM ${atmStrike} Straddle trades at ₹${fmtPts(atmStraddle)} (${atmStraddlePct?.toFixed(2) ?? '—'}% of spot; CE ₹${fmtPts(atmCeLtp)} + PE ₹${fmtPts(atmPeLtp)}, ~₹${Math.round(atmStraddle * safeLot).toLocaleString('en-IN')}/lot). 0.85× Straddle band is ${fmtPts(expectedRangeLow)} to ${fmtPts(expectedRangeHigh)} (Straddle BE: ${fmtPts(straddleBeLow)} – ${fmtPts(straddleBeHigh)}).${oneSigmaMovePts != null ? ` Theoretical 1σ move: ±${fmtPts(oneSigmaMovePts)} pts (±${oneSigmaMovePct?.toFixed(2) ?? '—'}%).` : ''} Daily 1σ move: ±${fmtPts(dailyImpliedMovePts)} pts (±${dailyImpliedMovePct != null ? dailyImpliedMovePct.toFixed(2) : '—'}%).`,
     });
   }
 
   if (supportWall && resistanceWall) {
-    const closeToRes = resistanceWall.distPct != null && resistanceWall.distPct <= 0.60;
-    const closeToSup = supportWall.distPct != null && supportWall.distPct <= 0.60;
+    const resDist = resistanceWall.distPts ?? 0;
+    const supDist = supportWall.distPts ?? 0;
+    const closeToRes = resistanceWall.distPct != null && Math.abs(resistanceWall.distPct) <= 0.60;
+    const closeToSup = supportWall.distPct != null && Math.abs(supportWall.distPct) <= 0.60;
     const trapMsg = closeToRes
-      ? `Spot is only ${fmtPts(resistanceWall.distPts)} pts (${fmtPct(resistanceWall.distPct)}) below Call Wall ${resistanceWall.strike} — a sustained break above ${resistanceWall.strike} can force Call-writer short covering.`
+      ? (resDist < 0
+        ? `Spot is already ${fmtPts(Math.abs(resDist))} pts (${fmtPct(Math.abs(resistanceWall.distPct))}) above Call Wall ${resistanceWall.strike} — active Call-writer short-covering pressure.`
+        : `Spot is only ${fmtPts(resDist)} pts (${fmtPct(resistanceWall.distPct)}) below Call Wall ${resistanceWall.strike} — a sustained break above ${resistanceWall.strike} can force Call-writer short covering.`)
       : closeToSup
-      ? `Spot is only ${fmtPts(supportWall.distPts)} pts (${fmtPct(supportWall.distPct)}) above Put Wall ${supportWall.strike} — a breakdown below ${supportWall.strike} risks Put-writer panic liquidation.`
-      : `Spot sits ${spotInOiRangePct}% across the ${supportWall.strike}–${resistanceWall.strike} OI corridor (${fmtPts(supportWall.distPts)} pts above support, ${fmtPts(resistanceWall.distPts)} pts below resistance).`;
+      ? (supDist < 0
+        ? `Spot is already ${fmtPts(Math.abs(supDist))} pts (${fmtPct(Math.abs(supportWall.distPct))}) below Put Wall ${supportWall.strike} — active Put-writer liquidation risk.`
+        : `Spot is only ${fmtPts(supDist)} pts (${fmtPct(supportWall.distPct)}) above Put Wall ${supportWall.strike} — a breakdown below ${supportWall.strike} risks Put-writer panic liquidation.`)
+      : `Spot sits ${spotInOiRangePct}% across the ${supportWall.strike}–${resistanceWall.strike} OI corridor (${fmtPts(Math.abs(supDist))} pts ${supDist >= 0 ? 'above' : 'below'} support, ${fmtPts(Math.abs(resDist))} pts ${resDist >= 0 ? 'below' : 'above'} resistance).`;
     derivedInsights.push({
       tag: 'Key OI Walls & Trap Zone',
       tone: closeToRes ? 'loss' : closeToSup ? 'profit' : 'accent',
@@ -752,43 +848,47 @@ export function analyzeOptionChain({
   const playbooks = [];
   if (atmRow && supportWall && resistanceWall) {
     const spreadWidth = spec.strikeStep * 4; // 200 pts Nifty, 400 pts BankNifty
-    // 1. Bullish Setup (Bull Call Spread or Bull Put Spread anchored on Support Wall)
+    // 1. Bullish Setup (Bull Call Spread anchored on Spot/Resistance)
     const bullShortRow = findNearestStrikeRow(Math.min(resistanceWall.strike, atmRow.strike + spreadWidth));
-    const bullDebit = bullShortRow && bullShortRow.strike > atmRow.strike && atmRow.ce?.ltp > 0 && bullShortRow.ce?.ltp > 0
+    const bullSpan = bullShortRow ? bullShortRow.strike - atmRow.strike : 0;
+    const bullDebit = bullSpan > 0 && atmRow.ce?.ltp > 0 && bullShortRow.ce?.ltp > 0
       ? roundN(atmRow.ce.ltp - bullShortRow.ce.ltp, 2)
       : null;
+    const bullValid = bullDebit != null && bullDebit > 0 && bullDebit < bullSpan;
     playbooks.push({
       id: 'bullish',
       bias: 'Bullish Continuation / Reclaim',
       tone: 'profit',
-      archetype: bullDebit != null && bullDebit > 0 ? `Bull Call Spread (${atmRow.strike} CE / ${bullShortRow.strike} CE)` : `Long Call / Bull Put above ${supportWall.strike}`,
+      archetype: bullValid ? `Bull Call Spread (${atmRow.strike} CE / ${bullShortRow.strike} CE)` : `Long Call / Bull Put above ${supportWall.strike}`,
       trigger: `Sustained hold above Spot ${fmtPts(safeSpot)} or breakout > Call Wall ${resistanceWall.strike}`,
       target: `${resistanceWall.strike}${secondaryResistance ? ` → ${secondaryResistance.strike}` : ''}`,
       invalidation: `Close below Put Wall ${supportWall.strike}`,
-      metrics: bullDebit != null && bullDebit > 0
-        ? `Est. Debit ₹${fmtPts(bullDebit)} (₹${Math.round(bullDebit * safeLot).toLocaleString('en-IN')}/lot) · Max Reward ₹${fmtPts((bullShortRow.strike - atmRow.strike) - bullDebit)} · BE ${fmtPts(atmRow.strike + bullDebit)}`
+      metrics: bullValid
+        ? `Est. Debit ₹${fmtPts(bullDebit)} (₹${Math.round(bullDebit * safeLot).toLocaleString('en-IN')}/lot) · Max Reward ₹${fmtPts(bullSpan - bullDebit)} · BE ${fmtPts(atmRow.strike + bullDebit)}`
         : `Anchored to Put support ${supportWall.strike} (${fmtOiShort(supportWall.oi)} OI) targeting ${resistanceWall.strike}.`,
     });
 
     // 2. Bearish Setup (Bear Put Spread anchored toward Support Wall)
     const bearShortRow = findNearestStrikeRow(Math.max(supportWall.strike, atmRow.strike - spreadWidth));
-    const bearDebit = bearShortRow && bearShortRow.strike < atmRow.strike && atmRow.pe?.ltp > 0 && bearShortRow.pe?.ltp > 0
+    const bearSpan = bearShortRow ? atmRow.strike - bearShortRow.strike : 0;
+    const bearDebit = bearSpan > 0 && atmRow.pe?.ltp > 0 && bearShortRow.pe?.ltp > 0
       ? roundN(atmRow.pe.ltp - bearShortRow.pe.ltp, 2)
       : null;
+    const bearValid = bearDebit != null && bearDebit > 0 && bearDebit < bearSpan;
     playbooks.push({
       id: 'bearish',
       bias: 'Bearish Rejection / Breakdown',
       tone: 'loss',
-      archetype: bearDebit != null && bearDebit > 0 ? `Bear Put Spread (${atmRow.strike} PE / ${bearShortRow.strike} PE)` : `Bear Call Spread below ${resistanceWall.strike}`,
+      archetype: bearValid ? `Bear Put Spread (${atmRow.strike} PE / ${bearShortRow.strike} PE)` : `Bear Call Spread below ${resistanceWall.strike}`,
       trigger: `Rejection near Call Wall ${resistanceWall.strike} or breakdown < ${atmRow.strike}`,
       target: `${supportWall.strike}${secondarySupport ? ` → ${secondarySupport.strike}` : ''}`,
       invalidation: `Sustained break above Call Wall ${resistanceWall.strike}`,
-      metrics: bearDebit != null && bearDebit > 0
-        ? `Est. Debit ₹${fmtPts(bearDebit)} (₹${Math.round(bearDebit * safeLot).toLocaleString('en-IN')}/lot) · Max Reward ₹${fmtPts((atmRow.strike - bearShortRow.strike) - bearDebit)} · BE ${fmtPts(atmRow.strike - bearDebit)}`
+      metrics: bearValid
+        ? `Est. Debit ₹${fmtPts(bearDebit)} (₹${Math.round(bearDebit * safeLot).toLocaleString('en-IN')}/lot) · Max Reward ₹${fmtPts(bearSpan - bearDebit)} · BE ${fmtPts(atmRow.strike - bearDebit)}`
         : `Anchored below Call Wall ${resistanceWall.strike} (${fmtOiShort(resistanceWall.oi)} OI) targeting ${supportWall.strike}.`,
     });
 
-    // 3. Range / Theta Setup (Iron Condor anchored to 1σ Expected Move / near-spot OI Walls)
+    // 3. Range / Theta Setup (Iron Condor anchored to Implied Move / near-spot OI Walls)
     const expMove = expectedMovePts ?? (spec.strikeStep * 4);
     const maxShortDist = Math.max(expMove * 1.45, spec.strikeStep * 4);
     const idealPutK = Math.floor((safeSpot - expMove) / spec.strikeStep) * spec.strikeStep;
@@ -803,20 +903,27 @@ export function analyzeOptionChain({
     const scRow = rowByStrike.get(shortCallK) || findNearestStrikeRow(shortCallK);
     const lpRow = findNearestStrikeRow((spRow?.strike ?? shortPutK) - spreadWidth);
     const lcRow = findNearestStrikeRow((scRow?.strike ?? shortCallK) + spreadWidth);
-    const condorCredit = spRow?.pe?.ltp > 0 && scRow?.ce?.ltp > 0 && lpRow?.pe?.ltp >= 0 && lcRow?.ce?.ltp >= 0 && lpRow.strike < spRow.strike && lcRow.strike > scRow.strike
-      ? roundN((spRow.pe.ltp - lpRow.pe.ltp) + (scRow.ce.ltp - lcRow.ce.ltp), 2)
+    const orderedCondor = Boolean(lpRow && spRow && scRow && lcRow && lpRow.strike < spRow.strike && spRow.strike < scRow.strike && scRow.strike < lcRow.strike);
+    const putSpreadCredit = orderedCondor && spRow.pe?.ltp > 0 && lpRow.pe?.ltp > 0 ? spRow.pe.ltp - lpRow.pe.ltp : null;
+    const callSpreadCredit = orderedCondor && scRow.ce?.ltp > 0 && lcRow.ce?.ltp > 0 ? scRow.ce.ltp - lcRow.ce.ltp : null;
+    const minWingWidth = orderedCondor ? Math.min(spRow.strike - lpRow.strike, lcRow.strike - scRow.strike) : 0;
+    const condorCredit = putSpreadCredit != null && callSpreadCredit != null && putSpreadCredit > 0 && callSpreadCredit > 0
+      ? roundN(putSpreadCredit + callSpreadCredit, 2)
       : null;
+    const condorValid = orderedCondor && condorCredit != null && condorCredit > 0 && condorCredit < minWingWidth;
     playbooks.push({
       id: 'range',
       bias: totalNetGexCr >= 0 ? 'Range-Bound / Theta Pin (Favored by +GEX)' : 'Defined-Risk Range (Caution: −GEX)',
       tone: 'accent',
-      archetype: `Iron Condor (${lpRow?.strike}/${spRow?.strike} PE · ${scRow?.strike}/${lcRow?.strike} CE)`,
-      trigger: `Spot stays inside ${spRow?.strike} – ${scRow?.strike} corridor near Max Pain ${maxPainStrike ?? atmRow.strike}`,
+      archetype: condorValid
+        ? `Iron Condor (${lpRow.strike}/${spRow.strike} PE · ${scRow.strike}/${lcRow.strike} CE)`
+        : `Short Strangle Corridor (${supportWall.strike} PE · ${resistanceWall.strike} CE)`,
+      trigger: `Spot stays inside ${condorValid ? spRow.strike : supportWall.strike} – ${condorValid ? scRow.strike : resistanceWall.strike} corridor near Max Pain ${maxPainStrike ?? atmRow.strike}`,
       target: `Theta decay toward Max Pain ${maxPainStrike ?? atmRow.strike}`,
-      invalidation: `Breakout outside ${spRow?.strike} or ${scRow?.strike} wall`,
-      metrics: condorCredit != null && condorCredit > 0
+      invalidation: `Breakout outside ${condorValid ? spRow.strike : supportWall.strike} or ${condorValid ? scRow.strike : resistanceWall.strike} wall`,
+      metrics: condorValid
         ? `Est. Net Credit ₹${fmtPts(condorCredit)} (₹${Math.round(condorCredit * safeLot).toLocaleString('en-IN')}/lot) · Breakevens ${fmtPts(spRow.strike - condorCredit)} – ${fmtPts(scRow.strike + condorCredit)}`
-        : `Short strikes positioned directly at OI Walls (${spRow?.strike} PE / ${scRow?.strike} CE).`,
+        : `Short corridor anchored near OI Walls (${supportWall.strike} PE / ${resistanceWall.strike} CE).`,
     });
   }
 
@@ -861,6 +968,9 @@ export function analyzeOptionChain({
       atmStraddle,
       atmStraddlePct,
       expectedMovePts,
+      expectedMovePct,
+      oneSigmaMovePts,
+      oneSigmaMovePct,
       expectedRangeLow,
       expectedRangeHigh,
       straddleBeLow,
@@ -921,9 +1031,9 @@ export function formatOptionChainMarkdown(analysis) {
     `- **Spot Price:** ${fmtPts(sp.ltp)} (${fmtPts(sp.change, true)} / ${fmtPct(sp.changePct, true)}) · **Lot Size:** ${analysis.lotSize} · **DTE:** ${analysis.daysToExpiry}d`,
     ...(analysis.future ? [`- **Nearest Future (${analysis.future.tradingsymbol}):** ${fmtPts(analysis.future.ltp)} (Basis ${fmtPts(analysis.future.basisPts, true)} pts / ${fmtPct(analysis.future.basisPct, true)})`] : []),
     `- **Composite Derivatives Bias:** **${s.verdict || '—'}** (Score ${s.compositeScore >= 0 ? '+' : ''}${s.compositeScore ?? 0}/100)`,
-    `- **OI PCR:** Overall ${s.pcrOi ?? '—'} · Near-Spot (±8) ${s.pcrNear ?? '—'} · Volume PCR ${s.pcrVolume ?? '—'}`,
+    `- **OI PCR:** Overall ${s.pcrOi != null ? s.pcrOi.toFixed(2) : '—'} · Near-Spot (±8) ${s.pcrNear != null ? s.pcrNear.toFixed(2) : '—'} · Volume PCR ${s.pcrVolume != null ? s.pcrVolume.toFixed(2) : '—'}`,
     `- **Key Levels:** Support Wall **${s.supportWall?.strike ?? '—'}** (${fmtOiShort(s.supportWall?.oi)}) · Max Pain **${s.maxPainStrike ?? '—'}** (${fmtPts(s.maxPainDistPts, true)} pts) · Resistance Wall **${s.resistanceWall?.strike ?? '—'}** (${fmtOiShort(s.resistanceWall?.oi)})`,
-    `- **ATM ${s.atmStrike ?? '—'} Straddle & Expected Move:** ₹${fmtPts(s.atmStraddle)} (±${fmtPts(s.expectedMovePts)} pts → **${fmtPts(s.expectedRangeLow)} – ${fmtPts(s.expectedRangeHigh)}**)`,
+    `- **ATM ${s.atmStrike ?? '—'} Straddle & Implied Move:** ₹${fmtPts(s.atmStraddle)} (±${fmtPts(s.expectedMovePts)} pts / ±${s.expectedMovePct != null ? s.expectedMovePct.toFixed(2) : '—'}% → **${fmtPts(s.expectedRangeLow)} – ${fmtPts(s.expectedRangeHigh)}**)`,
     `- **Volatility & Gamma:** ATM IV ${s.atmIvPct != null ? `${s.atmIvPct.toFixed(2)}%` : '—'} · India VIX ${analysis.vix?.ltp != null ? analysis.vix.ltp.toFixed(2) : '—'} · 25Δ Skew ${s.ivSkewPts != null ? `${s.ivSkewPts >= 0 ? '+' : ''}${s.ivSkewPts.toFixed(2)}%` : '—'} · Dealer Net GEX ${netGexNum >= 0 ? '+' : '−'}₹${Math.abs(netGexNum).toFixed(0)} Cr`,
     '',
     '## What Can Be Derived From Current Spot & Chain',

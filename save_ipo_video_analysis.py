@@ -77,9 +77,9 @@ def build_video_analysis_row(it, now_iso=None):
     return (
         ipo_id,
         video_id,
-        _opt_str(it.get("channelId") or it.get("channel_id"), "UCZ56bfzgD7hIYGZ2k5SEtbA", max_len=64),
-        _opt_str(it.get("channelHandle") or it.get("channel_handle"), "@VibhorVarshney", max_len=64),
-        _opt_str(it.get("channelName") or it.get("channel_name"), "Vibhor Varshney", max_len=80),
+        "UCZ56bfzgD7hIYGZ2k5SEtbA",
+        "@VibhorVarshney",
+        "Vibhor Varshney",
         _opt_str(it.get("videoTitle") or it.get("video_title"), f"IPO Review ({video_id})", max_len=260),
         f"https://www.youtube.com/watch?v={video_id}",
         video_type,
@@ -140,6 +140,8 @@ def upsert_video_analyses(conn, rows):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--file", required=True, help="Path to JSON file {items: [...], scanMeta?: {...}}")
+    ap.add_argument("--allow-pairs-file", default="", help="Optional input batch JSON restricting allowed (ipoId, videoId) pairs")
+    ap.add_argument("--allow-scan-meta", action="store_true", help="Explicitly allow updating scanMeta from --file")
     ap.add_argument("--db", default="", help="Optional path to meridian.db")
     args = ap.parse_args()
 
@@ -148,22 +150,40 @@ def main():
     except (FileNotFoundError, ValueError, OSError) as exc:
         raise SystemExit(f"Failed to read --file: {exc}") from exc
 
+    allowed_pairs = None
+    if args.allow_pairs_file:
+        try:
+            allow_payload = load_json(args.allow_pairs_file, {}, missing_ok=False)
+            allow_items = allow_payload.get("items") if isinstance(allow_payload, dict) else (allow_payload if isinstance(allow_payload, list) else [])
+            allowed_pairs = {
+                (str(x.get("ipoId") or x.get("ipo_id") or "").strip(), str(x.get("videoId") or x.get("video_id") or "").strip())
+                for x in (allow_items or [])
+                if isinstance(x, dict)
+            }
+        except (FileNotFoundError, ValueError, OSError) as exc:
+            raise SystemExit(f"Failed to read --allow-pairs-file: {exc}") from exc
+
     if isinstance(payload, list):
         items = payload[:MAX_VIDEO_ITEMS]
         scan_meta = None
     elif isinstance(payload, dict):
         raw_items = payload.get("items")
         items = raw_items[:MAX_VIDEO_ITEMS] if isinstance(raw_items, list) else []
-        scan_meta = payload.get("scanMeta") if isinstance(payload.get("scanMeta"), dict) else None
+        scan_meta = payload.get("scanMeta") if (args.allow_scan_meta and isinstance(payload.get("scanMeta"), dict)) else None
     else:
         items = []
         scan_meta = None
 
     now_iso = db.utc_now_iso()
     rows = [r for r in (build_video_analysis_row(it, now_iso) for it in items) if r is not None]
+    if allowed_pairs is not None:
+        rows = [r for r in rows if (r[0], r[1]) in allowed_pairs]
 
     conn = db.get_conn(args.db or None)
     try:
+        valid_ipo_ids = {r["id"] for r in conn.execute("SELECT id FROM ipos").fetchall()}
+        if valid_ipo_ids:
+            rows = [r for r in rows if r[0] in valid_ipo_ids]
         with db.write_tx(conn):
             written = upsert_video_analyses(conn, rows)
             if scan_meta is not None:
@@ -173,9 +193,9 @@ def main():
                     cur = {}
                 merged = {
                     **cur,
-                    "channelId": _opt_str(scan_meta.get("channelId"), cur.get("channelId") or "UCZ56bfzgD7hIYGZ2k5SEtbA", 64),
-                    "channelHandle": _opt_str(scan_meta.get("channelHandle"), cur.get("channelHandle") or "@VibhorVarshney", 64),
-                    "channelName": _opt_str(scan_meta.get("channelName"), cur.get("channelName") or "Vibhor Varshney", 80),
+                    "channelId": "UCZ56bfzgD7hIYGZ2k5SEtbA",
+                    "channelHandle": "@VibhorVarshney",
+                    "channelName": "Vibhor Varshney",
                     "channelUrl": "https://www.youtube.com/@VibhorVarshney/videos",
                     "scheduleHhmm": "08:20",
                     "scheduleTz": "IST",

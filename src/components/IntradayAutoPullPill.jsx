@@ -62,11 +62,11 @@ const IntradayAutoPullPill = memo(function IntradayAutoPullPill({
       if (document.visibilityState !== 'visible') return;
       const now = Date.now();
       const istNow = getIstDateAndHhmm(new Date(now));
-      // Trigger immediate Trade Book live settlement sync the moment IST reaches 15:20 (10m pre-close)
+      // Trigger full workspace & Trade Book settlement sync the moment IST reaches 15:20 (10m pre-close)
       if (istNow.hhmm >= INTRADAY_AUTO_SETTLE_HHMM && autoSettledDayRef.current !== istNow.day) {
         autoSettledDayRef.current = istNow.day;
         nextTbSyncAtRef.current = now + INTRADAY_WS_TRADEBOOK_SYNC_MS;
-        onTradeBookLiveSyncRef.current?.();
+        onBarCloseSyncRef.current?.();
       }
       // In WebSocket live mode, sync full workspace 4s after each 5m bar closes AND refresh Trade Book every 30s
       if (wsLive) {

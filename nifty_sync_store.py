@@ -139,6 +139,17 @@ def persist_nifty_full_sync(conn, stocks_meta, benchmarks, tt_map, candles_by_sy
     chart_rows = []
     split_chart_ratios = {}
     canon_records = []
+    existing_in = {
+        r["sym"]: (isc.safe_float(r["ltp"]), isc.safe_float(r["close"]), isc.safe_float(r["mcap_cr"]))
+        for r in conn.execute("SELECT sym, ltp, close, mcap_cr FROM index_stocks").fetchall()
+    }
+    populated_prices = sum(1 for item in scored_items if (item[2] or 0) > 0)
+    if existing_in and scored_items and (populated_prices / len(scored_items)) < 0.80:
+        return {
+            "ok": False,
+            "mode": "full",
+            "error": f"Nifty full sync aborted: only {populated_prices}/{len(scored_items)} symbols had valid prices (upstream outage guard).",
+        }
     with db.write_tx(conn):
         prev_canon = {
             r["sym"]: (
@@ -152,6 +163,14 @@ def persist_nifty_full_sync(conn, stocks_meta, benchmarks, tt_map, candles_by_sy
             for r in conn.execute("SELECT sym, ltp, close, fund_source, tech_source, fundamentals_json, tech_json FROM market_instruments WHERE market = 'IN'").fetchall()
         }
         for sym, meta, ltp, prev_close, day_chg, day_pct, op, hi, lo, vol, mcap_cr, tier, fund, tech, series, f_score, t_score, total_score, signal, reason, score_bd in scored_items:
+            prev_in_ltp, prev_in_close, prev_in_mcap = existing_in.get(sym, (None, None, None))
+            if (ltp is None or ltp <= 0) and prev_in_ltp and prev_in_ltp > 0:
+                ltp = prev_in_ltp
+                prev_close = prev_in_close if (prev_in_close and prev_in_close > 0) else prev_in_ltp
+                day_chg = 0.0
+                day_pct = 0.0
+            if mcap_cr is None and prev_in_mcap is not None:
+                mcap_cr = prev_in_mcap
             prev_f, prev_t, prev_ltp, prev_close_canon, prev_f_src, prev_t_src = prev_canon.get(sym, (None, None, None, None, "", ""))
             safe_f, safe_t, q_flags = ci.validate_candidate_update(
                 prev_f, prev_t, fund, tech, tier=tier, prev_ltp=prev_ltp, next_ltp=ltp, market="IN"
@@ -161,12 +180,17 @@ def persist_nifty_full_sync(conn, stocks_meta, benchmarks, tt_map, candles_by_sy
                 f_src = prev_f_src
             else:
                 f_src = "screener" if (sym in sc_map and sc_map[sym]) else "tickertape"
-            # Preserve official Kite Connect split-adjusted 1D technicals (>=200 bars) instead of downgrading to bhavcopy
+            # Preserve official Kite Connect split-adjusted 1D technicals (>=200 bars) unless Kite is >14 days stale
+            prev_t_dt = str((prev_t.get("lastDate") if isinstance(prev_t, dict) else "") or "").strip()[:10]
+            cand_t_dt = str((tech.get("lastDate") if isinstance(tech, dict) else "") or "").strip()[:10]
+            cand_t_bars = int((tech.get("bars") if isinstance(tech, dict) else 0) or 0)
+            kite_expired_fallback = ci.is_kite_expired_for_fallback(prev_t_dt, cand_t_dt, cand_t_bars)
             preserved_kite = (
                 prev_t_src == "kite"
                 and isinstance(prev_t, dict)
                 and (prev_t.get("bars") or 0) >= 200
                 and (tech.get("techSource") if isinstance(tech, dict) else None) != "kite"
+                and not kite_expired_fallback
             )
             if preserved_kite or ("QUARANTINED_SHORT_SERIES" in q_flags and isinstance(prev_t, dict)):
                 k_old_cls = prev_close_canon or prev_ltp

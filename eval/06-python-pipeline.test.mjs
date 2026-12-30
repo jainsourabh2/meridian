@@ -3726,6 +3726,16 @@ with tempfile.TemporaryDirectory() as td_wf:
         fisv_fl = json.loads(fisv_cb["quality_flags_json"])
         assert fisv_cb["fund_source"] == "nasdaq" and fisv_f.get("pe") == "16.5x" and fisv_f.get("roe") == "18.5%", f"Nasdaq fallback preservation failed: {dict(fisv_cb)}"
         assert "NASDAQ_FALLBACK" in fisv_fl and "QUARANTINED_NA_WIPEOUT" not in fisv_fl, f"Unexpected quarantine flags on Nasdaq outage: {fisv_fl}"
+
+        # Round 2 Python regressions: PrvsClsgPric ex-div fallthrough / exact demerger ratio + 14-day Kite fallback
+        import yahoo_market_data as ymd_r2
+        assert ymd_r2._detect_bar_split_factor(100.0, 68.0, 67.0, cur_prev=95.0) is None, "Ex-div cur_prev=95 + crash must not fall through to false 3:2 split"
+        dem_r2 = ymd_r2._detect_bar_split_factor(1000.0, 530.0, 535.0, cur_prev=530.0)
+        assert dem_r2 is not None and abs(dem_r2 - (1000.0 / 530.0)) < 1e-4, f"Exact demerger PrvsClsgPric must not over-snap by 6%: {dem_r2}"
+        assert ymd_r2._detect_bar_split_factor(100.05, 50.0, 50.5, cur_prev=50.0) == 2.0, "Exact 2:1 split within 0.5% tick tolerance must snap to 2.0"
+        assert ci.is_kite_expired_for_fallback("2026-12-24", "2026-12-30", 250) is False
+        assert ci.is_kite_expired_for_fallback("2026-12-01", "2026-12-16", 250) is True
+        assert ci.is_kite_expired_for_fallback("2026-12-01", "2026-12-20", 120) is False
     finally:
         p3c.close()
 

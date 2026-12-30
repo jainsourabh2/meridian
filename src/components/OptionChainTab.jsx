@@ -13,7 +13,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { apiGet, apiPost } from '../utils/api';
-import { downloadFile, fmtDateTime, fmtIsoDayShort } from '../utils/format';
+import { csvCell, downloadFile, fmtDateTime, fmtIsoDayShort } from '../utils/format';
 import { formatOptionChainMarkdown } from '../utils/optionChainAnalytics';
 import { optNum } from '../utils/safePrimitives';
 import { useMountedRef } from '../hooks/useMountedRef';
@@ -74,6 +74,8 @@ export default function OptionChainTab({ marketStatus, onToast }) {
 
   const mountedRef = useMountedRef();
   const reqSeqRef = useRef(0);
+  const refreshSeqRef = useRef(0);
+  const hydrationRetriesRef = useRef(0);
   const atmRowRef = useRef(null);
   const isNseOpen = marketStatus?.state === 'open';
 
@@ -84,31 +86,29 @@ export default function OptionChainTab({ marketStatus, onToast }) {
       const params = new URLSearchParams({ symbol: sym, strikes: String(win) });
       if (exp) params.set('expiry', exp);
       const res = await apiGet(`/api/market/option-chain?${params.toString()}`);
-      if (!mountedRef.current || reqId !== reqSeqRef.current) return;
+      if (!mountedRef.current || reqId !== reqSeqRef.current || res?.aborted) return;
       if (!res?.ok) {
         setError(res?.error || 'Failed to load Option Chain.');
         return;
       }
       setPayload(res);
       setError('');
-      if (res.expiry && !exp) {
-        setExpiry(res.expiry);
-      }
     } catch (err) {
       if (!mountedRef.current || reqId !== reqSeqRef.current) return;
       setError(err?.message || 'Failed to load Option Chain.');
     } finally {
-      if (mountedRef.current && reqId === reqSeqRef.current && !silent) {
+      if (mountedRef.current && reqId === reqSeqRef.current) {
         setLoading(false);
       }
     }
   }, [mountedRef]);
 
   useEffect(() => {
+    hydrationRetriesRef.current = 0;
     loadChain({ sym: symbol, exp: expiry, win: strikes, silent: false });
   }, [symbol, expiry, strikes, loadChain]);
 
-  // Automatic 30s live refresh while NSE is open, plus one follow-up refresh when prevOi is still hydrating
+  // Automatic 30s live refresh while NSE is open
   useEffect(() => {
     if (!autoRefresh || !isNseOpen) return undefined;
     const timer = setInterval(() => {
@@ -119,24 +119,30 @@ export default function OptionChainTab({ marketStatus, onToast }) {
     return () => clearInterval(timer);
   }, [autoRefresh, isNseOpen, symbol, expiry, strikes, loadChain]);
 
+  // Bounded follow-up polls (up to 4 × 9s) while background prevOi EOD hydration finishes.
+  // Depend on `payload` object identity so retries 2-4 continue past the 15s server cache TTL even when fetchedAt matches.
   useEffect(() => {
-    if (!payload?.prevOiHydrating) return undefined;
+    if (!payload?.prevOiHydrating || hydrationRetriesRef.current >= 4) return undefined;
     const t = setTimeout(() => {
+      hydrationRetriesRef.current += 1;
       loadChain({ sym: symbol, exp: expiry, win: strikes, silent: true });
-    }, 11_000);
+    }, 9_000);
     return () => clearTimeout(t);
-  }, [payload?.prevOiHydrating, symbol, expiry, strikes, loadChain]);
+  }, [payload, symbol, expiry, strikes, loadChain]);
 
   const handleSymbolChange = (nextSym) => {
     if (nextSym === symbol) return;
     setSymbol(nextSym);
     setExpiry('');
     setSelectedStrike(null);
+    setPayload(null);
+    setError('');
   };
 
   const handleForceRefresh = async () => {
     if (refreshing) return;
     const reqId = ++reqSeqRef.current;
+    const refId = ++refreshSeqRef.current;
     setRefreshing(true);
     try {
       const res = await apiPost('/api/market/option-chain/refresh', {
@@ -144,7 +150,7 @@ export default function OptionChainTab({ marketStatus, onToast }) {
         expiry: expiry || undefined,
         strikes,
       });
-      if (!mountedRef.current || reqId !== reqSeqRef.current) return;
+      if (!mountedRef.current || reqId !== reqSeqRef.current || res?.aborted) return;
       if (!res?.ok) {
         setError(res?.error || 'Refresh failed.');
         onToast?.(res?.error || 'Option Chain refresh failed.', 'error');
@@ -152,6 +158,7 @@ export default function OptionChainTab({ marketStatus, onToast }) {
       }
       setPayload(res);
       setError('');
+      setLoading(false);
       onToast?.(`${res.analysis?.label || symbol} Option Chain refreshed.`, 'success');
     } catch (err) {
       if (!mountedRef.current || reqId !== reqSeqRef.current) return;
@@ -159,7 +166,7 @@ export default function OptionChainTab({ marketStatus, onToast }) {
       setError(msg);
       onToast?.(msg, 'error');
     } finally {
-      if (mountedRef.current && reqId === reqSeqRef.current) {
+      if (mountedRef.current && refId === refreshSeqRef.current) {
         setRefreshing(false);
       }
     }
@@ -185,13 +192,13 @@ export default function OptionChainTab({ marketStatus, onToast }) {
       'Strike', 'Net GEX (Cr)',
       'Put Chg', 'Put LTP', 'Put Delta', 'Put IV%', 'Put Vol', 'Put Chg OI', 'Put OI',
     ];
-    const lines = [header.join(',')];
+    const lines = [header.map((c) => csvCell(c, { quoteAll: false })).join(',')];
     for (const r of rows) {
       lines.push([
         r.ce?.oi ?? '', r.ce?.chgOi ?? '', r.ce?.volume ?? '', r.ce?.iv ?? '', r.ce?.delta ?? '', r.ce?.ltp ?? '', r.ce?.change ?? '',
         r.strike, r.netGexCr ?? '',
         r.pe?.change ?? '', r.pe?.ltp ?? '', r.pe?.delta ?? '', r.pe?.iv ?? '', r.pe?.volume ?? '', r.pe?.chgOi ?? '', r.pe?.oi ?? '',
-      ].join(','));
+      ].map((c) => csvCell(c, { quoteAll: false })).join(','));
     }
     downloadFile(
       `${analysis.symbol.toLowerCase()}-option-chain-${analysis.expiry || 'latest'}.csv`,
@@ -243,6 +250,7 @@ export default function OptionChainTab({ marketStatus, onToast }) {
               <button
                 key={sItem.id}
                 type="button"
+                aria-pressed={symbol === sItem.id}
                 className={`oc-seg-btn${symbol === sItem.id ? ' active' : ''}`}
                 onClick={() => handleSymbolChange(sItem.id)}
               >
@@ -275,6 +283,7 @@ export default function OptionChainTab({ marketStatus, onToast }) {
               <button
                 key={w}
                 type="button"
+                aria-pressed={strikes === w}
                 className={`oc-seg-btn oc-seg-sm${strikes === w ? ' active' : ''}`}
                 onClick={() => setStrikes(w)}
                 title={`Display ±${w} strikes around ATM`}
@@ -286,6 +295,7 @@ export default function OptionChainTab({ marketStatus, onToast }) {
 
           <button
             type="button"
+            aria-pressed={autoRefresh}
             className="btn btn-sm"
             onClick={() => setAutoRefresh((v) => !v)}
             title={isNseOpen ? 'Toggle 30s live auto-refresh during NSE market hours' : 'Auto-refresh resumes automatically when NSE opens'}
@@ -369,6 +379,7 @@ export default function OptionChainTab({ marketStatus, onToast }) {
               <div className="oc-table-actions">
                 <button
                   type="button"
+                  aria-pressed={showGreeks}
                   className={`btn btn-sm${showGreeks ? ' btn-primary' : ''}`}
                   onClick={() => setShowGreeks((v) => !v)}
                 >
@@ -377,6 +388,7 @@ export default function OptionChainTab({ marketStatus, onToast }) {
                 </button>
                 <button
                   type="button"
+                  aria-pressed={showBidAsk}
                   className={`btn btn-sm${showBidAsk ? ' btn-primary' : ''}`}
                   onClick={() => setShowBidAsk((v) => !v)}
                 >
@@ -482,8 +494,16 @@ export default function OptionChainTab({ marketStatus, onToast }) {
                       <React.Fragment key={r.strike}>
                         <tr
                           ref={r.isAtm ? atmRowRef : null}
+                          tabIndex={0}
+                          aria-selected={isSelected}
                           className={`oc-row${r.isAtm ? ' oc-row-atm' : ''}${isSelected ? ' oc-row-selected' : ''}`}
                           onClick={() => setSelectedStrike((prev) => (prev === r.strike ? null : r.strike))}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setSelectedStrike((prev) => (prev === r.strike ? null : r.strike));
+                            }
+                          }}
                         >
                           {/* CALL SIDE */}
                           <td className={`oc-oi-cell${r.ceItm ? ' oc-itm-ce' : ''}`}>

@@ -86,7 +86,7 @@ export async function handlePortfolioRoutes(req, res, url, { sub }) {
     const snapAlreadyRecordedToday = Boolean(prevSnap && prevSnap.day === todayIst && prevSnap.dbVer === store.getDbVersionToken());
     if (snapAlreadyRecordedToday) {
       return sendVersionedJson(req, res, {
-        cacheKey: `portfolio|${sub}`,
+        cacheKey: `portfolio|${sub}|${todayIst}`,
         etagSeed: `portfolio|${sub}|${todayIst}`,
         compute: () => store.getPortfolio(sub),
       });
@@ -118,7 +118,7 @@ export async function handlePortfolioRoutes(req, res, url, { sub }) {
       } catch {}
     }
     return sendVersionedJson(req, res, {
-      cacheKey: `portfolio|${sub}`,
+      cacheKey: `portfolio|${sub}|${todayIst}`,
       etagSeed: `portfolio|${sub}|${todayIst}`,
       compute: () => port,
     });

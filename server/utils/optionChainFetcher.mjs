@@ -7,8 +7,11 @@ import {
   fetchKiteHistoricalDailyWithOi,
   fetchKiteNfoInstrumentsCsv,
   isKiteSessionActive,
+  onKiteSessionActivated,
+  onKiteSessionCleared,
   scheduleKiteHistoricalSlot,
 } from './kiteConnect.mjs';
+import { isStrictIsoDate } from '../../db/helpers.mjs';
 import { parseKiteTimestampMs } from './kiteParsers.mjs';
 
 const MASTER_META_KEY = 'option_chain_nfo_master_json';
@@ -27,10 +30,18 @@ const MAX_LIVE_CACHE_ENTRIES = 24;
 let memNfoMaster = null;
 let inflightNfoMaster = null;
 let memPrevOi = null; // { day: 'YYYY-MM-DD', byToken: { [tok]: { prevOi, refDay } } }
-const liveResponseCache = new Map(); // key -> { ts, payload }
-const inflightChainPulls = new Map(); // key -> Promise
+const liveResponseCache = new Map(); // `${symbol}|${chosenExpiry}` -> { ts, payload }
+const inflightChainPulls = new Map(); // `${symbol}|${chosenExpiry}` -> Promise
 const activePrevOiHydrations = new Set(); // `${sym}:${expiry}:${day}`
 const lastSpotHints = new Map(); // sym -> { spot, ts }
+
+function clearOptionChainLiveCaches() {
+  liveResponseCache.clear();
+  lastSpotHints.clear();
+}
+
+onKiteSessionCleared(clearOptionChainLiveCaches);
+onKiteSessionActivated(clearOptionChainLiveCaches);
 
 function normalizeSymbol(raw) {
   const s = String(raw || 'NIFTY').trim().toUpperCase().replace(/\s+/g, '');
@@ -252,21 +263,21 @@ function getQuoteIstDay(quoteObj, fallbackDay) {
  * strictly paced under Zerodha's 3 req/sec limit via scheduleKiteHistoricalSlot.
  */
 function triggerPrevOiHydration(symbol, expiry, contractsToHydrate, quoteSessionDay) {
-  const { day: todayIst } = getIstDateAndHhmm(new Date());
-  const jobKey = `${symbol}:${expiry}:${todayIst}`;
+  const sessionDay = quoteSessionDay || getIstDateAndHhmm(new Date()).day;
+  const jobKey = `${symbol}:${expiry}:${sessionDay}`;
   if (activePrevOiHydrations.has(jobKey) || !isKiteSessionActive() || !contractsToHydrate.length) return;
   activePrevOiHydrations.add(jobKey);
 
   (async () => {
-    const storeObj = getPrevOiStore(todayIst);
+    const storeObj = getPrevOiStore(sessionDay);
     let updatedCount = 0;
     try {
       for (const item of contractsToHydrate) {
-        if (!isKiteSessionActive()) break;
+        if (!isKiteSessionActive() || memPrevOi?.day !== sessionDay) break;
         const tokKey = String(item.token);
         if (Object.hasOwn(storeObj.byToken, tokKey)) continue;
         const okSlot = await scheduleKiteHistoricalSlot();
-        if (!okSlot) break;
+        if (!okSlot || memPrevOi?.day !== sessionDay) break;
         const resp = await fetchKiteHistoricalDailyWithOi(item.token, { lookbackDays: 10 });
         if (!resp.ok) {
           if (resp.tokenExpired) break;
@@ -281,22 +292,20 @@ function triggerPrevOiHydration(symbol, expiry, contractsToHydrate, quoteSession
           const ms = parseKiteTimestampMs(bar[0]);
           if (!Number.isFinite(ms)) continue;
           const cDay = getIstDateAndHhmm(new Date(ms)).day;
-          if (cDay && cDay < quoteSessionDay) {
+          if (cDay && cDay < sessionDay) {
             prevOi = Math.max(0, Math.round(optNum(bar[6]) ?? 0));
             foundPrior = true;
             break;
           }
         }
-        // If contract only started trading on quoteSessionDay, prevOi is 0
+        // If contract only started trading on sessionDay, prevOi is 0
         storeObj.byToken[tokKey] = foundPrior ? prevOi : 0;
         updatedCount += 1;
       }
       if (updatedCount > 0) {
-        persistPrevOiStore(todayIst);
+        persistPrevOiStore(sessionDay);
         // Clear short-lived live response cache for this symbol/expiry so next read reflects exact prevOi
-        for (const key of [...liveResponseCache.keys()]) {
-          if (key.startsWith(`${symbol}|${expiry}|`)) liveResponseCache.delete(key);
-        }
+        liveResponseCache.delete(`${symbol}|${expiry}`);
       }
     } catch {
       // Non-fatal background enrichment
@@ -399,8 +408,9 @@ function loadCachedSnapshotFallback(symbol, strikeWindow, reason) {
   const metaKey = SNAP_META_KEYS[symbol];
   const snap = metaKey && typeof store.getOptionChainMeta === 'function' ? store.getOptionChainMeta(metaKey) : null;
   if (!snap || !snap.rawInput || !snap.rawInput.spot) return null;
-  const now = new Date();
-  const analysis = trimAnalysisRowsToWindow(analyzeOptionChain({ ...snap.rawInput, nowDate: now }), strikeWindow);
+  const parsedSnapMs = Date.parse(snap.fetchedAt || '');
+  const snapDate = Number.isFinite(parsedSnapMs) ? new Date(parsedSnapMs) : new Date();
+  const analysis = trimAnalysisRowsToWindow(analyzeOptionChain({ ...snap.rawInput, nowDate: snapDate }), strikeWindow);
   return {
     ok: true,
     symbol,
@@ -416,7 +426,9 @@ function loadCachedSnapshotFallback(symbol, strikeWindow, reason) {
 }
 
 function setLiveCacheEntry(key, payload) {
-  if (liveResponseCache.size >= MAX_LIVE_CACHE_ENTRIES) {
+  if (liveResponseCache.has(key)) {
+    liveResponseCache.delete(key);
+  } else if (liveResponseCache.size >= MAX_LIVE_CACHE_ENTRIES) {
     const oldestKey = liveResponseCache.keys().next().value;
     if (oldestKey) liveResponseCache.delete(oldestKey);
   }
@@ -430,17 +442,11 @@ export async function getOptionChainAnalysis({ symbol: rawSymbol = 'NIFTY', expi
   const symbol = normalizeSymbol(rawSymbol);
   const spec = OPTION_CHAIN_UNDERLYINGS[symbol];
   const strikeWindow = clampStrikeWindow(rawStrikes);
-  const requestedExpiry = VALID_EXPIRY_RE.test(String(rawExpiry || '').trim()) ? String(rawExpiry).trim() : '';
-
-  const cacheKey = `${symbol}|${requestedExpiry || 'front'}|${strikeWindow}`;
-  if (!force) {
-    const cached = liveResponseCache.get(cacheKey);
-    if (cached && (Date.now() - cached.ts) < LIVE_CACHE_TTL_MS) {
-      return cached.payload;
-    }
-  }
+  const rawExpStr = String(rawExpiry || '').trim();
+  const requestedExpiry = isStrictIsoDate(rawExpStr) ? rawExpStr : '';
 
   if (!isKiteSessionActive()) {
+    liveResponseCache.clear();
     const fallback = loadCachedSnapshotFallback(
       symbol,
       strikeWindow,
@@ -454,9 +460,49 @@ export async function getOptionChainAnalysis({ symbol: rawSymbol = 'NIFTY', expi
     };
   }
 
-  const inflightKey = `${symbol}|${requestedExpiry || 'front'}|${force ? 'f' : 'c'}`;
-  if (inflightChainPulls.has(inflightKey)) {
-    const baseRes = await inflightChainPulls.get(inflightKey);
+  // Resolve master & canonical chosenExpiry BEFORE cache/single-flight lookup so arbitrary
+  // expiry strings or varying strikeWindow sizes can never bypass cache or Kite rate limits.
+  const now = new Date();
+  const { day: todayIst, hhmm } = getIstDateAndHhmm(now);
+  const masterRes = await getNfoIndexMaster({ forceRefresh: false });
+  if (!masterRes.ok || !masterRes.master?.symbols?.[symbol]) {
+    const fb = loadCachedSnapshotFallback(symbol, strikeWindow, masterRes.error);
+    if (fb) return fb;
+    return { ok: false, error: masterRes.error || 'Failed to load NFO option contracts.' };
+  }
+
+  const symMaster = masterRes.master.symbols[symbol];
+  const expiries = getActiveExpiriesList(symMaster.expiries, now);
+  if (!expiries.length) {
+    const fb = loadCachedSnapshotFallback(symbol, strikeWindow, 'No active expiries found in NFO contract master.');
+    if (fb) return fb;
+    return { ok: false, error: `No active option expiries found for ${spec.label}.` };
+  }
+
+  const validExpirySet = new Set(expiries.map((e) => e.expiry));
+  const chosenExpiry = requestedExpiry && validExpirySet.has(requestedExpiry) ? requestedExpiry : expiries[0].expiry;
+  const isFrontExpiry = chosenExpiry === expiries[0].expiry;
+  const allTuples = Array.isArray(symMaster.contractsByExpiry?.[chosenExpiry]) ? symMaster.contractsByExpiry[chosenExpiry] : [];
+  if (!allTuples.length) {
+    return { ok: false, error: `No option contracts available for ${spec.label} expiry ${chosenExpiry}.` };
+  }
+
+  const canonicalKey = `${symbol}|${chosenExpiry}`;
+  if (!force) {
+    const cached = liveResponseCache.get(canonicalKey);
+    if (cached && (Date.now() - cached.ts) < LIVE_CACHE_TTL_MS) {
+      return {
+        ...cached.payload,
+        analysis: trimAnalysisRowsToWindow(cached.payload.fullAnalysis, strikeWindow),
+        fullAnalysis: undefined,
+      };
+    }
+  } else {
+    liveResponseCache.delete(canonicalKey);
+  }
+
+  if (inflightChainPulls.has(canonicalKey)) {
+    const baseRes = await inflightChainPulls.get(canonicalKey);
     if (!baseRes?.ok) return baseRes;
     return {
       ...baseRes,
@@ -466,31 +512,7 @@ export async function getOptionChainAnalysis({ symbol: rawSymbol = 'NIFTY', expi
   }
 
   const pullPromise = (async () => {
-    const now = new Date();
-    const { day: todayIst, hhmm } = getIstDateAndHhmm(now);
-    const masterRes = await getNfoIndexMaster({ forceRefresh: false });
-    if (!masterRes.ok || !masterRes.master?.symbols?.[symbol]) {
-      const fb = loadCachedSnapshotFallback(symbol, strikeWindow, masterRes.error);
-      if (fb) return fb;
-      return { ok: false, error: masterRes.error || 'Failed to load NFO option contracts.' };
-    }
-
-    const symMaster = masterRes.master.symbols[symbol];
-    const expiries = getActiveExpiriesList(symMaster.expiries, now);
-    if (!expiries.length) {
-      const fb = loadCachedSnapshotFallback(symbol, strikeWindow, 'No active expiries found in NFO contract master.');
-      if (fb) return fb;
-      return { ok: false, error: `No active option expiries found for ${spec.label}.` };
-    }
-
-    const validExpirySet = new Set(expiries.map((e) => e.expiry));
-    const chosenExpiry = requestedExpiry && validExpirySet.has(requestedExpiry) ? requestedExpiry : expiries[0].expiry;
-    const isFrontExpiry = chosenExpiry === expiries[0].expiry;
-    const allTuples = Array.isArray(symMaster.contractsByExpiry?.[chosenExpiry]) ? symMaster.contractsByExpiry[chosenExpiry] : [];
-    if (!allTuples.length) {
-      return { ok: false, error: `No option contracts available for ${spec.label} expiry ${chosenExpiry}.` };
-    }
-
+    const pullNow = new Date();
     // Nearest active future (skip settled same-day expiry future after 15:35 IST)
     const activeFuture = (symMaster.futures || []).find((f) => (hhmm >= '15:35' ? f.expiry > todayIst : f.expiry >= todayIst))
       || (symMaster.futures || []).find((f) => f.expiry >= todayIst)
@@ -518,11 +540,14 @@ export async function getOptionChainAnalysis({ symbol: rawSymbol = 'NIFTY', expi
       quoteData = qResp.data || {};
       spotQuote = quoteData[spec.spotInstrument] || null;
       const liveSpot = optNum(spotQuote?.last_price) ?? optNum(spotQuote?.ohlc?.close) ?? 0;
-      // If spot jumped far from our cached hint, re-center once
+      // If spot jumped far from our cached hint, re-center once — only replace selectedTuples when re-fetch succeeds
       if (liveSpot > 0 && Math.abs(liveSpot - hint.spot) > spec.strikeStep * 6) {
-        selectedTuples = selectContractsAroundSpot(allTuples, liveSpot, spec.strikeStep, QUOTE_STRIKE_BUFFER);
-        const qResp2 = await fetchKiteFullQuotes(selectedTuples.map((t) => `NFO:${t[3]}`));
-        if (qResp2.ok && qResp2.data) Object.assign(quoteData, qResp2.data);
+        const nextTuples = selectContractsAroundSpot(allTuples, liveSpot, spec.strikeStep, QUOTE_STRIKE_BUFFER);
+        const qResp2 = await fetchKiteFullQuotes(nextTuples.map((t) => `NFO:${t[3]}`));
+        if (qResp2.ok && qResp2.data) {
+          selectedTuples = nextTuples;
+          Object.assign(quoteData, qResp2.data);
+        }
       }
     } else {
       // Cold start: Step 1 fetch Spot + VIX + Future (~120ms), Step 2 fetch ±26 centered option strikes (~180ms)
@@ -562,7 +587,7 @@ export async function getOptionChainAnalysis({ symbol: rawSymbol = 'NIFTY', expi
     const futQuote = activeFuture ? quoteData[`NFO:${activeFuture.tradingsymbol}`] || null : null;
     const quoteSessionDay = getQuoteIstDay(spotQuote, todayIst);
 
-    const prevOiStore = getPrevOiStore(todayIst);
+    const prevOiStore = getPrevOiStore(quoteSessionDay);
     const prevOiLookup = prevOiStore.byToken || {};
 
     // Group selected tuples by strike
@@ -622,10 +647,13 @@ export async function getOptionChainAnalysis({ symbol: rawSymbol = 'NIFTY', expi
       ? 'prev_close'
       : (anyIntradayChg ? 'intraday_range' : 'none');
 
+    // Use expiry-specific lot size (allTuples[0][4]) to handle SEBI lot-size changes across expiries
+    const expiryLotSize = optNum(allTuples[0]?.[4]) || symMaster.lotSize || spec.defaultLotSize;
+
     const rawInput = {
       symbol,
       expiry: chosenExpiry,
-      lotSize: symMaster.lotSize || spec.defaultLotSize,
+      lotSize: expiryLotSize,
       spot: spotLtp,
       spotPrevClose: optNum(spotQuote?.ohlc?.close),
       spotOpen: optNum(spotQuote?.ohlc?.open),
@@ -650,8 +678,8 @@ export async function getOptionChainAnalysis({ symbol: rawSymbol = 'NIFTY', expi
       oiChangeBasis,
     };
 
-    const fullAnalysis = analyzeOptionChain({ ...rawInput, nowDate: now });
-    const fetchedAt = now.toISOString();
+    const fullAnalysis = analyzeOptionChain({ ...rawInput, nowDate: pullNow });
+    const fetchedAt = pullNow.toISOString();
 
     // Persist verified snapshot for the front expiry in SQLite meta (zero new tables)
     if (isFrontExpiry && typeof store.saveOptionChainMeta === 'function') {
@@ -676,22 +704,21 @@ export async function getOptionChainAnalysis({ symbol: rawSymbol = 'NIFTY', expi
       isLive: true,
       prevOiHydrating,
       staleWarning: masterRes.warning || null,
-      analysis: trimAnalysisRowsToWindow(fullAnalysis, strikeWindow),
       fullAnalysis,
     };
 
-    const publicPayload = { ...payload, fullAnalysis: undefined };
-    setLiveCacheEntry(`${symbol}|${chosenExpiry}|${strikeWindow}`, publicPayload);
-    if (isFrontExpiry) {
-      setLiveCacheEntry(`${symbol}|front|${strikeWindow}`, publicPayload);
-    }
+    setLiveCacheEntry(canonicalKey, payload);
     return payload;
   })().finally(() => {
-    inflightChainPulls.delete(inflightKey);
+    inflightChainPulls.delete(canonicalKey);
   });
 
-  inflightChainPulls.set(inflightKey, pullPromise);
+  inflightChainPulls.set(canonicalKey, pullPromise);
   const res = await pullPromise;
   if (!res?.ok) return res;
-  return { ...res, fullAnalysis: undefined };
+  return {
+    ...res,
+    analysis: trimAnalysisRowsToWindow(res.fullAnalysis || res.analysis, strikeWindow),
+    fullAnalysis: undefined,
+  };
 }

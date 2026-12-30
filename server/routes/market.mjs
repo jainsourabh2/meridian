@@ -579,9 +579,13 @@ export async function handleMarketRoutes(req, res, url, ctx) {
           res.end(JSON.stringify({ ok: false, error: 'Too many IPO requests. Please wait a minute.' }));
           return true;
         }
+        const todayIst = store.getIstDay();
+        if (typeof store.pruneExpiredIpos === 'function') {
+          try { store.pruneExpiredIpos(14, { force: false }); } catch {}
+        }
         return sendVersionedJson(req, res, {
-          cacheKey: 'ipos_all',
-          etagSeed: `ipos|${store.getIstDay()}`,
+          cacheKey: `ipos_all|${todayIst}`,
+          etagSeed: `ipos|${todayIst}`,
           compute: () => store.getIpos(),
         });
       }

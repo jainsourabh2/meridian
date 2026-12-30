@@ -137,15 +137,15 @@ const OptionChainAnalysis = memo(function OptionChainAnalysis({ analysis }) {
 
         <div className="oc-spot-card">
           <div className="oc-spot-label">
-            <span>ATM {fmtStrike(s.atmStrike)} Straddle & 1σ Move</span>
-            <span className="oc-mini-pill oc-tone-accent">±{fmtPct2(s.atmStraddlePct)}</span>
+            <span>ATM {fmtStrike(s.atmStrike)} Straddle & Implied Move</span>
+            <span className="oc-mini-pill oc-tone-accent">±{fmtPct2(s.expectedMovePct ?? s.atmStraddlePct)}</span>
           </div>
           <div className="oc-spot-main num">
             <strong className="oc-spot-val">₹{fmt2(s.atmStraddle)}</strong>
             <span className="oc-spot-chg">±{fmt2(s.expectedMovePts)} pts</span>
           </div>
           <div className="oc-spot-sub num">
-            <span>1σ Band: {fmt2(s.expectedRangeLow)} – {fmt2(s.expectedRangeHigh)}</span>
+            <span>0.85× Band: {fmt2(s.expectedRangeLow)} – {fmt2(s.expectedRangeHigh)}</span>
             {straddlePerLot != null && <span>₹{straddlePerLot.toLocaleString('en-IN')}/lot</span>}
           </div>
         </div>
@@ -184,7 +184,15 @@ const OptionChainAnalysis = memo(function OptionChainAnalysis({ analysis }) {
             </div>
           </div>
 
-          <div className="oc-meter-wrap" aria-label={`Composite derivatives bias score ${score} out of 100`}>
+          <div
+            className="oc-meter-wrap"
+            role="meter"
+            aria-label="Composite derivatives bias score"
+            aria-valuemin={-100}
+            aria-valuemax={100}
+            aria-valuenow={score}
+            aria-valuetext={`${score > 0 ? `+${score}` : score} out of 100 (${s.verdict || 'Balanced'})`}
+          >
             <div className="oc-meter-labels">
               <span>Bearish (−100)</span>
               <span>Balanced (0)</span>
@@ -241,7 +249,7 @@ const OptionChainAnalysis = memo(function OptionChainAnalysis({ analysis }) {
           <div className="oc-kpi-label"><TrendingDown size={13} /> Call Resistance Wall</div>
           <strong className="oc-kpi-val num neg">{fmtStrike(s.resistanceWall?.strike)}</strong>
           <div className="oc-kpi-sub num">
-            {fmtOi(s.resistanceWall?.oi)} OI · +{fmt2(s.resistanceWall?.distPts)} pts ({fmtPct2(s.resistanceWall?.distPct)})
+            {fmtOi(s.resistanceWall?.oi)} OI · {fmt2(s.resistanceWall?.distPts, true)} pts ({fmtPct2(s.resistanceWall?.distPct, true)})
           </div>
         </div>
 
@@ -249,7 +257,7 @@ const OptionChainAnalysis = memo(function OptionChainAnalysis({ analysis }) {
           <div className="oc-kpi-label"><TrendingUp size={13} /> Put Support Wall</div>
           <strong className="oc-kpi-val num pos">{fmtStrike(s.supportWall?.strike)}</strong>
           <div className="oc-kpi-sub num">
-            {fmtOi(s.supportWall?.oi)} OI · −{fmt2(s.supportWall?.distPts)} pts ({fmtPct2(s.supportWall?.distPct)})
+            {fmtOi(s.supportWall?.oi)} OI · {fmt2(s.supportWall?.distPts != null ? -s.supportWall.distPts : null, true)} pts ({fmtPct2(s.supportWall?.distPct != null ? -s.supportWall.distPct : null, true)})
           </div>
         </div>
 

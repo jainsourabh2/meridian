@@ -1,5 +1,6 @@
 import * as store from '../../db.mjs';
 import { DEFAULT_INTRADAY_TRADE_CAPITAL, INTRADAY_CAPITAL_PRESETS } from '../../src/utils/intradayConstants.js';
+import { getPurgeCutoffDate } from '../../src/utils/intradayIndicators.js';
 import { DEFAULT_INTRADAY_STRATEGY_ID, INTRADAY_AUTO_SETTLE_HHMM, INTRADAY_MAX_DAYS, getIstDateAndHhmm, resolveIntradayStrategy } from '../../src/utils/intradayStrategies.js';
 import { isNsePreMarketOrOpen } from '../../src/utils/marketClock.js';
 import { optNum } from '../../src/utils/safePrimitives.js';
@@ -29,6 +30,7 @@ function recordSyncedIntradayKey(key) {
 
 function intradayStateToken(nowDate = new Date()) {
   const { day, hhmm } = getIstDateAndHhmm(nowDate);
+  const { cutoffExclusive } = getPurgeCutoffDate(nowDate);
   const settlePhase = hhmm >= INTRADAY_AUTO_SETTLE_HHMM ? '1520+' : 'pre1520';
   const live = isNseIntradayLiveNow(nowDate) ? 1 : 0;
   const kite = isKiteSessionActive() ? 1 : 0;
@@ -37,7 +39,7 @@ function intradayStateToken(nowDate = new Date()) {
     try { flushIntradayWsBarsIfDirty(1_500); } catch {}
   }
   const candleSig = store.getIntradayCandleCacheSig() || '';
-  return `${store.getDbVersionToken()}|${candleSig}|${day}|${settlePhase}|${live}|${kite}|${ws}`;
+  return `${store.getDbVersionToken()}|${candleSig}|${day}|${cutoffExclusive}|${settlePhase}|${live}|${kite}|${ws}`;
 }
 
 export async function handleIntradayRoutes(req, res, url, { session, sub }) {

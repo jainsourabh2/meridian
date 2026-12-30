@@ -33,7 +33,7 @@ export default function OptionsHedgePanel({ portfolio }) {
   // Portfolio beta hedge controls
   const [beta, setBeta] = useState(1.05);
   const [idxSpot, setIdxSpot] = useState('24500');
-  const [idxLotSize, setIdxLotSize] = useState('75');
+  const [idxLotSize, setIdxLotSize] = useState('65');
   const [hedgePutOtm, setHedgePutOtm] = useState(5);
   const [hedgeDte, setHedgeDte] = useState(60);
   const [idxIvPct, setIdxIvPct] = useState(15);
@@ -65,7 +65,7 @@ export default function OptionsHedgePanel({ portfolio }) {
   const safeSpot = Math.min(1e7, Math.max(1, finiteOr(spot, 1000)));
   const safeQty = Math.min(1e7, Math.max(1, Math.round(finiteOr(qty, 100))));
   const safeIdxSpot = Math.min(1e7, Math.max(100, finiteOr(idxSpot, 24500)));
-  const safeIdxLotSize = Math.min(100_000, Math.max(1, Math.round(finiteOr(idxLotSize, 75))));
+  const safeIdxLotSize = Math.min(100_000, Math.max(1, Math.round(finiteOr(idxLotSize, 65))));
   const callStrike = Number((safeSpot * (1 + callOtmPct / 100)).toFixed(2));
   const putStrike = Number((safeSpot * (1 - putOtmPct / 100)).toFixed(2));
 

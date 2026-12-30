@@ -338,6 +338,9 @@ export function serveStaticSpa(req, res, url) {
     return;
   }
   const stream = fs.createReadStream(filePath);
+  res.once('close', () => {
+    if (!res.writableEnded) stream.destroy();
+  });
   stream.on('error', (err) => {
     console.error('[server:static]', err);
     if (!res.headersSent) {

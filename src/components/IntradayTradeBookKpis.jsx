@@ -49,7 +49,7 @@ const IntradayTradeBookKpis = memo(function IntradayTradeBookKpis({
         <span>Gross Session P&amp;L</span>
         <strong className={`num ${netSummary.pricedCount === 0 ? 'muted' : netSummary.totalGrossPnlInr >= 0 ? 'pos' : 'neg'}`}>
           {netSummary.pricedCount > 0 ? fmtInrExact(netSummary.totalGrossPnlInr, true) : '—'}
-          {displayStats.netPnlPct != null ? ` (${fmtSignedPct(displayStats.netPnlPct)})` : ''}
+          {(netSummary.totalGrossPnlPct ?? displayStats.netPnlPct) != null ? ` (${fmtSignedPct(netSummary.totalGrossPnlPct ?? displayStats.netPnlPct)})` : ''}
         </strong>
       </div>
       <div
@@ -77,14 +77,18 @@ const IntradayTradeBookKpis = memo(function IntradayTradeBookKpis({
         <span>Final Net P&amp;L (After Tax)</span>
         <strong className={`num ${netSummary.pricedCount === 0 ? 'muted' : netSummary.totalNetPnlInr >= 0 ? 'pos' : 'neg'}`}>
           {netSummary.pricedCount > 0 ? fmtInrExact(netSummary.totalNetPnlInr, true) : '—'}
-          {netSummary.netPnlPctSum != null ? ` (${fmtSignedPct(netSummary.netPnlPctSum)})` : ''}
+          {(netSummary.totalNetPnlPct ?? netSummary.netPnlPctSum) != null ? ` (${fmtSignedPct(netSummary.totalNetPnlPct ?? netSummary.netPnlPctSum)})` : ''}
         </strong>
       </div>
-      <div className="intraday-tb-kpi">
+      <div className="intraday-tb-kpi" title="Average net rupees per trade (equal-weighted average net % per trade shown in parentheses)">
         <span>Avg Net P&amp;L / Trade</span>
-        <strong className={`num ${netSummary.avgNetPnlPct == null ? 'muted' : netSummary.avgNetPnlPct >= 0 ? 'pos' : 'neg'}`}>
+        <strong className={`num ${netSummary.pricedCount === 0 ? 'muted' : netSummary.totalNetPnlInr >= 0 ? 'pos' : 'neg'}`}>
           {netSummary.pricedCount > 0 ? fmtInrExact(netSummary.totalNetPnlInr / netSummary.pricedCount, true) : '—'}
-          {netSummary.avgNetPnlPct != null ? ` (${fmtSignedPct(netSummary.avgNetPnlPct)})` : ''}
+          {netSummary.avgNetPnlPct != null ? (
+            <span className={netSummary.avgNetPnlPct >= 0 ? 'pos' : 'neg'}>
+              {` (${fmtSignedPct(netSummary.avgNetPnlPct)})`}
+            </span>
+          ) : null}
         </strong>
       </div>
     </div>

@@ -917,6 +917,14 @@ export function attachKiteSseClient(req, res, sub, opts = {}) {
     return;
   }
 
+  // Perform initial DB/scope lookups BEFORE flushing SSE headers so transient DB errors can return HTTP 500 cleanly
+  const nseTokens = typeof store.getInstrumentTokenMap === 'function' ? store.getInstrumentTokenMap('NSE') : new Map();
+  const bseTokens = typeof store.getInstrumentTokenMap === 'function' ? store.getInstrumentTokenMap('BSE') : new Map();
+  const { niftySyms, niftyTokens } = getNiftyScope(nseTokens, bseTokens);
+  latestNiftyTokens = niftyTokens;
+  latestNiftySyms = niftySyms;
+  const initialScope = resolveUserAllowedScope(sub, niftySyms, niftyTokens, nseTokens, bseTokens, null, { isAdmin });
+
   req.setTimeout?.(0);
   res.setTimeout?.(0);
   res.statusCode = 200;
@@ -926,12 +934,6 @@ export function attachKiteSseClient(req, res, sub, opts = {}) {
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders?.();
 
-  const nseTokens = typeof store.getInstrumentTokenMap === 'function' ? store.getInstrumentTokenMap('NSE') : new Map();
-  const bseTokens = typeof store.getInstrumentTokenMap === 'function' ? store.getInstrumentTokenMap('BSE') : new Map();
-  const { niftySyms, niftyTokens } = getNiftyScope(nseTokens, bseTokens);
-  latestNiftyTokens = niftyTokens;
-  latestNiftySyms = niftySyms;
-  const initialScope = resolveUserAllowedScope(sub, niftySyms, niftyTokens, nseTokens, bseTokens, null, { isAdmin });
   const validateSession = typeof opts?.validateSession === 'function' ? opts.validateSession : null;
   const client = {
     sub,

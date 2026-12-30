@@ -420,9 +420,25 @@ def build_benchmark_row(code, default_name, benchmarks, constituent_count, fallb
 
 def upsert_index_benchmarks(conn, bench_rows):
     conn.executemany(
-        """INSERT OR REPLACE INTO index_benchmarks (
+        """INSERT INTO index_benchmarks (
              code, name, last_value, prev_close, points_change, pct_change,
              open, high, low, pe, pb, div_yield, turnover_cr, constituent_count, as_of, updated_at
-           ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+           ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT(code) DO UPDATE SET
+             name = CASE WHEN excluded.last_value > 0 THEN excluded.name ELSE index_benchmarks.name END,
+             last_value = CASE WHEN excluded.last_value > 0 THEN excluded.last_value ELSE index_benchmarks.last_value END,
+             prev_close = CASE WHEN excluded.last_value > 0 AND excluded.prev_close > 0 THEN excluded.prev_close ELSE index_benchmarks.prev_close END,
+             points_change = CASE WHEN excluded.last_value > 0 THEN excluded.points_change ELSE index_benchmarks.points_change END,
+             pct_change = CASE WHEN excluded.last_value > 0 THEN excluded.pct_change ELSE index_benchmarks.pct_change END,
+             open = CASE WHEN excluded.last_value > 0 THEN COALESCE(excluded.open, index_benchmarks.open) ELSE index_benchmarks.open END,
+             high = CASE WHEN excluded.last_value > 0 THEN COALESCE(excluded.high, index_benchmarks.high) ELSE index_benchmarks.high END,
+             low = CASE WHEN excluded.last_value > 0 THEN COALESCE(excluded.low, index_benchmarks.low) ELSE index_benchmarks.low END,
+             pe = CASE WHEN excluded.last_value > 0 THEN COALESCE(excluded.pe, index_benchmarks.pe) ELSE index_benchmarks.pe END,
+             pb = CASE WHEN excluded.last_value > 0 THEN COALESCE(excluded.pb, index_benchmarks.pb) ELSE index_benchmarks.pb END,
+             div_yield = CASE WHEN excluded.last_value > 0 THEN COALESCE(excluded.div_yield, index_benchmarks.div_yield) ELSE index_benchmarks.div_yield END,
+             turnover_cr = CASE WHEN excluded.last_value > 0 THEN COALESCE(excluded.turnover_cr, index_benchmarks.turnover_cr) ELSE index_benchmarks.turnover_cr END,
+             constituent_count = CASE WHEN excluded.constituent_count > 0 THEN excluded.constituent_count ELSE index_benchmarks.constituent_count END,
+             as_of = CASE WHEN excluded.last_value > 0 THEN excluded.as_of ELSE index_benchmarks.as_of END,
+             updated_at = CASE WHEN excluded.last_value > 0 THEN excluded.updated_at ELSE index_benchmarks.updated_at END""",
         bench_rows,
     )

@@ -157,10 +157,11 @@ export async function handleAssistantRoutes(req, res, url, { session, sub }) {
         const ipos = store.getIpos();
         const fxRate = resolveFxRate(port);
 
+        const dbVer = store.getDbVersionToken();
         let cachedPats = patternsCache.get(sub);
-        if (!cachedPats || Date.now() - cachedPats.ts >= 60_000) {
+        if (!cachedPats || cachedPats.dbVer !== dbVer || Date.now() - cachedPats.ts >= 60_000) {
           const data = buildUserPatternsMap(sub, { port, wl });
-          cachedPats = { ts: Date.now(), data };
+          cachedPats = { ts: Date.now(), dbVer, data, jsonStr: null, etagSeed: `pat|${sub}|${dbVer}` };
           prunePatternsCache();
           patternsCache.set(sub, cachedPats);
         }

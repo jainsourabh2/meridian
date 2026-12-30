@@ -60,11 +60,11 @@ export default function OverviewTab({
   const { summary = {}, sectors = [], holdings = [] } = portfolio || {};
   const maxSectorWt = Math.max(...sectors.map((s) => (s?.wt != null && s.wt !== '' && typeof s.wt !== 'boolean' && Number.isFinite(Number(s.wt)) ? Number(s.wt) : 0)), 1);
 
-  const baseHoldings = (fullPortfolio || portfolio).holdings || [];
+  const baseHoldings = (fullPortfolio || portfolio)?.holdings || [];
   const inHoldings = baseHoldings.filter((h) => !isUs(h));
   const usHoldings = baseHoldings.filter((h) => isUs(h));
   const showMarketSplit = marketFilter === 'ALL' && inHoldings.length > 0 && usHoldings.length > 0;
-  const fxRate = safePositiveFx(fxProp, safePositiveFx((fullPortfolio || portfolio).summary?.usdInr, 86));
+  const fxRate = safePositiveFx(fxProp, safePositiveFx((fullPortfolio || portfolio)?.summary?.usdInr, 86));
   const usInUsd = usCurrency === 'USD';
   const viewUsd = marketFilter === 'US' && usInUsd;
 
@@ -184,7 +184,7 @@ export default function OverviewTab({
       downUsd: list.length - upUsd,
     };
   };
-  const totalBaseCur = (fullPortfolio || portfolio).summary?.current || 0;
+  const totalBaseCur = (fullPortfolio || portfolio)?.summary?.current || 0;
   const inStats = showMarketSplit ? marketStats(inHoldings, totalBaseCur) : null;
   const usStats = showMarketSplit ? marketStats(usHoldings, totalBaseCur) : null;
 

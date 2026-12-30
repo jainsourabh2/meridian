@@ -337,16 +337,30 @@ def _audit_gate5_ohlcv(conn, h_rows):
         (cr["sub"], str(cr["sym"] or "").upper()): (str(cr["market"] or "").upper(), cr["series_json"])
         for cr in conn.execute("SELECT sub, sym, market, series_json FROM user_charts").fetchall()
     }
+    held_markets_by_sub_bare = {}
+    for r in h_rows:
+        m = "US" if (r["market"] == "US" or str(r["exch"] or "").upper() in db.US_EXCH) else "IN"
+        b = ci.normalize_canonical_sym(str(r["sym"] or "").upper(), m)
+        held_markets_by_sub_bare.setdefault((r["sub"], b), set()).add(m)
+
     for r in h_rows:
         mkt = "US" if (r["market"] == "US" or str(r["exch"] or "").upper() in db.US_EXCH) else "IN"
+        opp = "IN" if mkt == "US" else "US"
         sym_u = str(r["sym"] or "").upper()
         bare = ci.normalize_canonical_sym(sym_u, mkt)
+        has_opp_peer = opp in held_markets_by_sub_bare.get((r["sub"], bare), set())
         chart_entry = None
         for ck in (f"{bare}.{mkt}", sym_u, bare):
             cand = user_charts.get((r["sub"], ck))
-            if cand and (not cand[0] or cand[0] == mkt):
-                chart_entry = cand
-                break
+            if not cand:
+                continue
+            if cand[0] and cand[0] != mkt:
+                continue
+            # Do not cross-bind an untagged legacy bare chart when user holds an opposite-market peer
+            if not cand[0] and ck == bare and has_opp_peer and (r["sub"], f"{bare}.{opp}") not in user_charts:
+                continue
+            chart_entry = cand
+            break
         if not chart_entry:
             continue
         ser, ok = _parse_strict_json(chart_entry[1])
@@ -377,8 +391,8 @@ def _audit_gate5_ohlcv(conn, h_rows):
     return issues, checked
 
 
-def _audit_gate6_freshness(canon_rows, canon_map, in_rows, us_rows, auth_h_rows):
-    """Gate 6: Completeness, Bellwether Canaries, and Session Freshness Alignment."""
+def _audit_gate6_freshness(conn, canon_rows, canon_map, in_rows, us_rows, auth_h_rows):
+    """Gate 6: Completeness, Bellwether Canaries, Benchmark Sanity, and Session Freshness Alignment."""
     issues = []
     blank_core = []
     in_dates = set()
@@ -415,6 +429,22 @@ def _audit_gate6_freshness(canon_rows, canon_map, in_rows, us_rows, auth_h_rows)
     if us_idx_dates and h_us_dates and max(us_idx_dates) != max(h_us_dates):
         issues.append(f"US session drift: us_index_stocks max={max(us_idx_dates)} vs holdings max={max(h_us_dates)}")
 
+    # Benchmark sanity check: populated benchmarks must have last_value > 0
+    for br in conn.execute("SELECT code, last_value FROM index_benchmarks").fetchall():
+        lv = db._safe_opt_float(br["last_value"])
+        if lv is None or lv <= 0:
+            issues.append(f"Benchmark {br['code']} has zero/missing last_value={lv}")
+
+    # Verify index_stocks / us_index_stocks have live positive LTPs (outage zero-wipe detector)
+    if len(in_rows) >= 50:
+        zero_in = sum(1 for r in in_rows if (db._safe_opt_float(r["ltp"]) or 0.0) <= 0)
+        if zero_in / len(in_rows) > 0.15:
+            issues.append(f"index_stocks price outage: {zero_in}/{len(in_rows)} rows have ltp<=0")
+    if len(us_rows) >= 50:
+        zero_us = sum(1 for r in us_rows if (db._safe_opt_float(r["ltp_usd"]) or 0.0) <= 0)
+        if zero_us / len(us_rows) > 0.15:
+            issues.append(f"us_index_stocks price outage: {zero_us}/{len(us_rows)} rows have ltp_usd<=0")
+
     active_canaries = [
         (cmkt, csym)
         for cmkt, csym in GOLDEN_CANARIES
@@ -427,6 +457,9 @@ def _audit_gate6_freshness(canon_rows, canon_map, in_rows, us_rows, auth_h_rows)
             continue
         cf = db._safe_json(crow["fundamentals_json"], {})
         ct = db._safe_json(crow["tech_json"], {})
+        c_ltp = db._safe_opt_float(crow["ltp"])
+        if c_ltp is None or c_ltp <= 0:
+            issues.append(f"Canary {cmkt}:{csym} invalid ltp={c_ltp}")
         for req_k in ("pe", "pb", "roe", "opm"):
             if metrics.parse_num(cf.get(req_k)) is None:
                 issues.append(f"Canary {cmkt}:{csym} missing numeric {req_k}")
@@ -557,7 +590,7 @@ def run_indicator_audit(conn):
     score_issues, score_checked = _audit_gate3_scores(canon_rows, h_rows, in_rows, us_rows)
     acct_issues, acct_checked = _audit_gate4_accounting(canon_rows, h_rows, in_rows, us_rows)
     ohlcv_issues, ohlcv_checked = _audit_gate5_ohlcv(conn, h_rows)
-    fresh_issues, max_in_date, max_us_date = _audit_gate6_freshness(canon_rows, canon_map, in_rows, us_rows, auth_h_rows)
+    fresh_issues, max_in_date, max_us_date = _audit_gate6_freshness(conn, canon_rows, canon_map, in_rows, us_rows, auth_h_rows)
     split_issues, split_checked, extreme_move_count = _audit_gate7_splits(conn)
     guarded_symbols, flag_counts, quarantined_count = _collect_guarded_symbols(canon_rows, h_rows, extreme_move_count)
 

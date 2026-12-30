@@ -18,7 +18,7 @@ import {
   INTRADAY_PULL_INTERVAL_MS,
 } from '../utils/intradayConstants';
 import { getPurgeCutoffDate } from '../utils/intradayIndicators';
-import { applyLiveTicksToIntraday } from '../utils/intradayLiveOverlay';
+import { applyLiveTickToSelectedStock, applyLiveTicksToIntraday } from '../utils/intradayLiveOverlay';
 import { optNum } from '../utils/safePrimitives';
 import { useMountedRef } from '../hooks/useMountedRef';
 import IntradayAutoPullPill from './IntradayAutoPullPill';
@@ -135,7 +135,7 @@ export default function IntradayTab({
     if (
       prevState &&
       prevState !== nextState &&
-      (nextState === 'preopen' || nextState === 'open') &&
+      (nextState === 'preopen' || nextState === 'open' || (prevState === 'open' && nextState === 'closed')) &&
       !refreshingRef.current &&
       !clearingRef.current
     ) {
@@ -351,9 +351,29 @@ export default function IntradayTab({
     liveStreamEnabled && (liveStreamStatus?.state === 'connected' || (liveTicks && Object.keys(liveTicks).length > 0))
   );
   const loadedStrategyId = data?.activeStrategy?.id || strategyId;
+  const selSymKey = data?.selectedStock?.sym
+    ? String(data.selectedStock.sym).trim().toUpperCase().replace(/\.(?:IN|NS|BO)$/i, '')
+    : '';
+  const selTick = wsOverlayActive && selSymKey && liveTicks && Object.hasOwn(liveTicks, selSymKey)
+    ? liveTicks[selSymKey]
+    : null;
+  // Recompute 15-day indicators & chart strategy ONLY when the selected symbol itself receives a new tick
+  const precomputedSelected = useMemo(() => {
+    if (!wsOverlayActive || !data?.selectedStock || !selTick) return null;
+    return applyLiveTickToSelectedStock(data.selectedStock, selTick, {
+      meta: data.meta,
+      activeStrategyId: data.activeStrategy?.id,
+      isNseOpen,
+      strategyId: loadedStrategyId,
+      baseUpdatedAtMs: Date.parse(data.meta?.lastPulledAt || ''),
+    });
+  }, [wsOverlayActive, data?.selectedStock, data?.meta, data?.activeStrategy?.id, selTick, isNseOpen, loadedStrategyId]);
+
   const liveData = useMemo(
-    () => (wsOverlayActive ? applyLiveTicksToIntraday(data, liveTicks, { isNseOpen, strategyId: loadedStrategyId }) : data),
-    [data, wsOverlayActive, liveTicks, isNseOpen, loadedStrategyId]
+    () => (wsOverlayActive
+      ? applyLiveTicksToIntraday(data, liveTicks, { isNseOpen, strategyId: loadedStrategyId, precomputedSelected })
+      : data),
+    [data, wsOverlayActive, liveTicks, isNseOpen, loadedStrategyId, precomputedSelected]
   );
 
   const stocks = useMemo(() => liveData?.stocks || [], [liveData?.stocks]);

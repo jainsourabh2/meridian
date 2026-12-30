@@ -47,7 +47,38 @@ def _snap_split_factor(raw_ratio):
     return raw_ratio
 
 
-def has_unadjusted_split_jump(candles):
+def _detect_bar_split_factor(prev_c, cur_o, cur_c, cur_prev=None, kite_strict=False):
+    """Return split/bonus adjustment factor if bar i shows an unadjusted corporate action, else None.
+    Uses NSE Bhavcopy PrvsClsgPric (`cur_prev`) when present so genuine market crashes never false-trigger."""
+    if not prev_c or prev_c <= 0 or not cur_c or cur_c <= 0 or not cur_o or cur_o <= 0:
+        return None
+    if cur_prev is not None and cur_prev > 0:
+        # Official exchange previous close matches prior bar -> real market crash/rally, NOT a split
+        if abs(cur_prev - prev_c) / prev_c <= 0.02:
+            return None
+        # Official exchange previous close was adjusted for split/bonus/demerger -> exact exchange ratio
+        ratio_prev = cur_prev / prev_c
+        if ratio_prev <= 0.85 or ratio_prev >= 1.50:
+            raw_r = prev_c / cur_prev
+            for std in STANDARD_SPLIT_FACTORS:
+                if abs(raw_r - std) / std <= 0.005:
+                    return std
+            return raw_r
+        # Moderate adjustment (e.g. 3-14% ex-dividend) -> do not fall through to blind price heuristic
+        return None
+    pct_c = (cur_c - prev_c) / prev_c
+    pct_o = (cur_o - prev_c) / prev_c
+    intraday_drift = abs(cur_c - cur_o) / cur_o
+    down_thresh = -0.48 if kite_strict else -0.28
+    open_down_thresh = -0.42 if kite_strict else -0.22
+    is_down_split = pct_c <= down_thresh and pct_o <= open_down_thresh and intraday_drift <= 0.22
+    is_up_split = pct_c >= 0.80 and pct_o >= 0.60 and intraday_drift <= 0.22
+    if not (is_down_split or is_up_split):
+        return None
+    return _snap_split_factor(prev_c / cur_o)
+
+
+def has_unadjusted_split_jump(candles, kite_strict=False):
     """Return True if a candle series has a likely unadjusted split/bonus/demerger discontinuity."""
     if not isinstance(candles, list) or len(candles) < 3:
         return False
@@ -57,19 +88,16 @@ def has_unadjusted_split_jump(candles):
             continue
         c = _sf(bar.get("close"))
         o = _sf(bar.get("open")) or c
+        cur_prev = _sf(bar.get("prev"))
         if c is None or c <= 0:
             continue
-        if prev_c is not None and prev_c > 0 and o and o > 0:
-            pct = (c - prev_c) / prev_c * 100.0
-            open_pct = (o - prev_c) / prev_c * 100.0
-            intraday_drift = abs(c - o) / o
-            if intraday_drift <= 0.22 and ((pct <= -28.0 and open_pct <= -22.0) or (pct >= 80.0 and open_pct >= 60.0)):
-                return True
+        if prev_c is not None and _detect_bar_split_factor(prev_c, o, c, cur_prev=cur_prev, kite_strict=kite_strict) is not None:
+            return True
         prev_c = c
     return False
 
 
-def adjust_unadjusted_splits(candles):
+def adjust_unadjusted_splits(candles, kite_strict=False):
     """Back-adjust pre-split/bonus/demerger OHLCV bars in raw Bhavcopy series so indicators stay continuous."""
     if not isinstance(candles, list) or len(candles) < 3:
         return candles
@@ -82,16 +110,8 @@ def adjust_unadjusted_splits(candles):
         prev_c = _sf(prev_bar.get("close"))
         cur_c = _sf(cur_bar.get("close"))
         cur_o = _sf(cur_bar.get("open")) or cur_c
-        if not prev_c or prev_c <= 0 or not cur_c or cur_c <= 0 or not cur_o or cur_o <= 0:
-            continue
-        pct_c = (cur_c - prev_c) / prev_c
-        pct_o = (cur_o - prev_c) / prev_c
-        intraday_drift = abs(cur_c - cur_o) / cur_o
-        is_down_split = pct_c <= -0.28 and pct_o <= -0.22 and intraday_drift <= 0.22
-        is_up_split = pct_c >= 0.80 and pct_o >= 0.60 and intraday_drift <= 0.22
-        if not (is_down_split or is_up_split):
-            continue
-        factor = _snap_split_factor(prev_c / cur_o)
+        cur_prev = _sf(cur_bar.get("prev"))
+        factor = _detect_bar_split_factor(prev_c, cur_o, cur_c, cur_prev=cur_prev, kite_strict=kite_strict)
         if not factor or factor <= 0:
             continue
         for j in range(0, i):
@@ -105,7 +125,6 @@ def adjust_unadjusted_splits(candles):
             vol = _sf(b.get("volume"))
             if vol is not None and vol > 0:
                 b["volume"] = round(vol * factor, 2)
-        cur_prev = _sf(cur_bar.get("prev"))
         if cur_prev is not None and cur_prev > 0 and abs(cur_prev - prev_c) / prev_c <= 0.05:
             cur_bar["prev"] = round(cur_prev / factor, 4)
     return out
@@ -347,6 +366,7 @@ def fetch_yahoo_v7_quotes(syms, sess, crumb, suffix="", batch_size=50, timeout=1
                     pb = _sf(q.get("priceToBook"))
                     mcap = _sf(q.get("marketCap"))
                     vol = _sf(q.get("regularMarketVolume"))
+                    mkt_time = _sf(q.get("regularMarketTime"))
                     dy_rate = _sf(q.get("trailingAnnualDividendRate"))
                     dy_raw = _sf(q.get("trailingAnnualDividendYield"))
                     dy = None
@@ -368,6 +388,7 @@ def fetch_yahoo_v7_quotes(syms, sess, crumb, suffix="", batch_size=50, timeout=1
                         "divYield": dy,
                         "mcap": mcap,
                         "volume": vol,
+                        "marketTime": mkt_time,
                     }
                     for orig in orig_list:
                         out[orig] = dict(q_obj)

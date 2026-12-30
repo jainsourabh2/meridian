@@ -1082,10 +1082,12 @@ export function buildIntradayPostDayPayload(
     }
   }
   const hasSub = typeof sub === 'string' && Boolean(sub.trim());
+  const { cutoffExclusive } = getPurgeCutoffDate(nowDate);
   const tbRes = hasSub
     ? store.listIntradayTradeBook(sub, { nowDate, skipPurge: true })
     : { items: [] };
-  const tbItemsAll = overlayLiveEvalOnTradeBookItems(tbRes.items || [], cache);
+  const activeTbRaw = (tbRes.items || []).filter((it) => !cutoffExclusive || !it?.tradeDate || it.tradeDate >= cutoffExclusive);
+  const tbItemsAll = overlayLiveEvalOnTradeBookItems(activeTbRaw, cache);
   const tbCountByDate = new Map();
   for (let i = 0; i < tbItemsAll.length; i += 1) {
     const td = tbItemsAll[i]?.tradeDate;

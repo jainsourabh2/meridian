@@ -72,32 +72,37 @@ export function useKiteStream({ authenticated = false, marketStatus = null, sess
     }
   }, []);
 
-  const refreshKiteStatus = useCallback(async () => {
+  const refreshKiteStatusDetailed = useCallback(async () => {
     if (!authRef.current) {
       statusSeqRef.current += 1;
       setKiteSessionActive(false);
-      return false;
+      return 'inactive';
     }
     const reqEpoch = getEpoch();
     const seq = ++statusSeqRef.current;
     const ac = makeTrackedController();
     try {
       const r = await apiGet('/api/kite/status', { fresh: true, signal: ac.signal });
-      if (!mountedRef.current || !authRef.current || reqEpoch !== getEpoch() || seq !== statusSeqRef.current) return false;
-      if (r?.aborted || !r?.ok) return false;
+      if (!mountedRef.current || !authRef.current || reqEpoch !== getEpoch() || seq !== statusSeqRef.current) return 'aborted';
+      if (r?.aborted) return 'aborted';
+      if (!r?.ok) return 'error';
       const active = Boolean(r.kite?.sessionActive);
       setKiteSessionActive(active);
       if (!active) {
         setLiveEnabled(false);
         setLiveTicks({});
       }
-      return active;
+      return active ? 'active' : 'inactive';
     } catch {
-      return false;
+      return 'error';
     } finally {
       releaseController(ac);
     }
   }, [authRef, getEpoch, makeTrackedController, mountedRef, releaseController]);
+
+  const refreshKiteStatus = useCallback(async () => (
+    (await refreshKiteStatusDetailed()) === 'active'
+  ), [refreshKiteStatusDetailed]);
 
   useEffect(() => {
     if (!authenticated) {
@@ -246,6 +251,36 @@ export function useKiteStream({ authenticated = false, marketStatus = null, sess
       } catch {}
     };
 
+    const scheduleReconnectAttempt = (schedEpoch) => {
+      const delays = [2_500, 5_000, 10_000, 15_000, 25_000, 30_000];
+      if (!wsAutoWindowRef.current || !liveEnabledRef.current || reconnectAttemptsRef.current >= delays.length) {
+        setLiveTicks({});
+        setStreamStatus({ ...EMPTY_STREAM, state: 'error', error: 'Live stream disconnected.' });
+        setLiveEnabled(false);
+        refreshKiteStatus();
+        return;
+      }
+      const delayMs = delays[reconnectAttemptsRef.current];
+      reconnectAttemptsRef.current += 1;
+      setStreamStatus((prev) => ({ ...prev, state: 'connecting', error: null }));
+      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = setTimeout(() => {
+        reconnectTimerRef.current = null;
+        if (!mountedRef.current || !authRef.current || !liveEnabledRef.current || schedEpoch !== getEpoch()) return;
+        refreshKiteStatusDetailed().then((outcome) => {
+          if (!mountedRef.current || !authRef.current || schedEpoch !== getEpoch()) return;
+          if (outcome === 'active' && liveEnabledRef.current) {
+            setReconnectSeq((n) => n + 1);
+          } else if ((outcome === 'error' || outcome === 'aborted') && liveEnabledRef.current && !esRef.current) {
+            // Transient server blip or superseded status check: continue bounded backoff instead of freezing in 'connecting'
+            scheduleReconnectAttempt(schedEpoch);
+          } else if (outcome === 'inactive') {
+            setStreamStatus(EMPTY_STREAM);
+          }
+        });
+      }, delayMs);
+    };
+
     const onError = () => {
       if (!active || esRef.current !== es) return;
       if (es.readyState === EventSourceCtor.CLOSED) {
@@ -253,21 +288,7 @@ export function useKiteStream({ authenticated = false, marketStatus = null, sess
         if (esRef.current === es) esRef.current = null;
         // Self-heal transient SSE/server restarts during live market hours with bounded backoff
         if (wsAutoWindowRef.current && liveEnabledRef.current && reconnectAttemptsRef.current < 6) {
-          const delays = [2_500, 5_000, 10_000, 15_000, 25_000, 30_000];
-          const delayMs = delays[Math.min(reconnectAttemptsRef.current, delays.length - 1)];
-          reconnectAttemptsRef.current += 1;
-          const schedEpoch = getEpoch();
-          setStreamStatus((prev) => ({ ...prev, state: 'connecting', error: null }));
-          if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
-          reconnectTimerRef.current = setTimeout(() => {
-            reconnectTimerRef.current = null;
-            if (!mountedRef.current || !authRef.current || !liveEnabledRef.current || schedEpoch !== getEpoch()) return;
-            refreshKiteStatus().then((stillActive) => {
-              if (stillActive && mountedRef.current && liveEnabledRef.current && schedEpoch === getEpoch()) {
-                setReconnectSeq((n) => n + 1);
-              }
-            });
-          }, delayMs);
+          scheduleReconnectAttempt(getEpoch());
           return;
         }
         setLiveTicks({});
@@ -285,13 +306,17 @@ export function useKiteStream({ authenticated = false, marketStatus = null, sess
 
     return () => {
       active = false;
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
       es.onerror = null;
       es.removeEventListener('status', onStatus);
       es.removeEventListener('ticks', onTicks);
       try { es.close(); } catch {}
       if (esRef.current === es) esRef.current = null;
     };
-  }, [authenticated, liveEnabled, kiteSessionActive, reconnectSeq, refreshKiteStatus, mountedRef, authRef, getEpoch]);
+  }, [authenticated, liveEnabled, kiteSessionActive, reconnectSeq, refreshKiteStatus, refreshKiteStatusDetailed, mountedRef, authRef, getEpoch]);
 
   const toggleLiveStream = useCallback(() => {
     if (!kiteSessionActive) {

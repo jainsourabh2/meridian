@@ -110,9 +110,11 @@ const OptionChainCharts = memo(function OptionChainCharts({ analysis, selectedSt
             return (
               <button
                 key={t.id}
+                id={`oc-chart-tab-${t.id}`}
                 type="button"
                 role="tab"
                 aria-selected={active}
+                aria-controls="oc-chart-tabpanel"
                 className={`oc-chart-tab${active ? ' active' : ''}`}
                 onClick={() => setChartTab(t.id)}
               >
@@ -136,7 +138,7 @@ const OptionChainCharts = memo(function OptionChainCharts({ analysis, selectedSt
         )}
       </div>
 
-      <div className="oc-chart-scroll">
+      <div className="oc-chart-scroll" id="oc-chart-tabpanel" role="tabpanel" aria-labelledby={`oc-chart-tab-${chartTab}`}>
         <svg
           className="oc-svg"
           viewBox={`0 0 ${W} ${H}`}
@@ -154,7 +156,7 @@ const OptionChainCharts = memo(function OptionChainCharts({ analysis, selectedSt
               axisText = `${(minIv + ivSpan * frac).toFixed(0)}%`;
             } else {
               const gVal = (frac * 2 - 1) * maxAbsGex;
-              axisText = `${gVal >= 0 ? '+' : '−'}${Math.abs(gVal) >= 100 ? Math.round(Math.abs(gVal)) : Math.abs(gVal).toFixed(0)}`;
+              axisText = `${gVal >= 0 ? '+' : '−'}${Math.abs(gVal) >= 100 ? Math.round(Math.abs(gVal)) : Math.abs(gVal).toFixed(0)}Cr`;
             }
             return (
               <g key={frac}>
@@ -178,9 +180,13 @@ const OptionChainCharts = memo(function OptionChainCharts({ analysis, selectedSt
                 onMouseEnter={() => setHoverIdx(i)}
                 onClick={() => onSelectStrike?.(r.strike)}
               >
-                {isActive && (
-                  <rect x={cx - stepX * 0.48} y={padT} width={stepX * 0.96} height={plotH} className="oc-hover-band" />
-                )}
+                <rect
+                  x={cx - stepX * 0.48}
+                  y={padT}
+                  width={stepX * 0.96}
+                  height={plotH}
+                  className={isActive ? 'oc-hover-band' : 'oc-hit-band'}
+                />
                 <rect
                   x={cx - barW - 1}
                   y={padT + plotH - cH}
@@ -266,9 +272,13 @@ const OptionChainCharts = memo(function OptionChainCharts({ analysis, selectedSt
                     onMouseEnter={() => setHoverIdx(i)}
                     onClick={() => onSelectStrike?.(r.strike)}
                   >
-                    {isActive && (
-                      <rect x={cx - stepX * 0.48} y={padT} width={stepX * 0.96} height={plotH} className="oc-hover-band" />
-                    )}
+                    <rect
+                      x={cx - stepX * 0.48}
+                      y={padT}
+                      width={stepX * 0.96}
+                      height={plotH}
+                      className={isActive ? 'oc-hover-band' : 'oc-hit-band'}
+                    />
                     <rect
                       x={cx - barW / 2}
                       y={isPos ? midY - hPx : midY}
@@ -300,23 +310,35 @@ const OptionChainCharts = memo(function OptionChainCharts({ analysis, selectedSt
             SPOT {fmt2(spot)}
           </text>
 
-          {/* X-axis Strike Labels */}
-          {rows.map((r, i) => {
-            const showLbl = i % labelEvery === 0 || r.isAtm || r.isMaxCallOi || r.isMaxPutOi || r.isMaxPain;
-            if (!showLbl) return null;
-            const cx = xForIndex(i);
-            return (
-              <text
-                key={`x-${r.strike}`}
-                x={cx}
-                y={H - 14}
-                textAnchor="middle"
-                className={`oc-axis-lbl${r.isAtm ? ' oc-axis-atm' : ''}`}
-              >
-                {r.strike}
-              </text>
-            );
-          })}
+          {/* X-axis Strike Labels (collision-free spacing around priority ATM/Wall/MaxPain ticks) */}
+          {(() => {
+            let lastLabelX = -Infinity;
+            const minGapPx = 38;
+            return rows.map((r, i) => {
+              const isPriority = r.isAtm || r.isMaxCallOi || r.isMaxPutOi || r.isMaxPain;
+              const cx = xForIndex(i);
+              if (!isPriority && i % labelEvery !== 0) return null;
+              if (!isPriority) {
+                const nearPriority = rows.some((o, j) => (
+                  j !== i && (o.isAtm || o.isMaxCallOi || o.isMaxPutOi || o.isMaxPain) && Math.abs(xForIndex(j) - cx) < minGapPx
+                ));
+                if (nearPriority) return null;
+              }
+              if (cx - lastLabelX < minGapPx && !r.isAtm) return null;
+              lastLabelX = cx;
+              return (
+                <text
+                  key={`x-${r.strike}`}
+                  x={cx}
+                  y={H - 14}
+                  textAnchor="middle"
+                  className={`oc-axis-lbl${r.isAtm ? ' oc-axis-atm' : ''}`}
+                >
+                  {r.strike}
+                </text>
+              );
+            });
+          })()}
         </svg>
       </div>
 

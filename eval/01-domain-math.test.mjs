@@ -5433,5 +5433,193 @@ describe('Consolidated Security Audit frontend regressions (M5, M6, M9, L1)', ()
     assert.equal(master.symbols.BANKNIFTY.lotSize, 30);
     assert.equal(master.symbols.NIFTY.contractsByExpiry['2027-01-05'].length, 2);
     assert.equal(master.symbols.RELIANCE, undefined);
+
+    // 4. Round 1 end-to-end audit regressions: zero-OI Max Pain, expectedMovePct parity, single-leg straddle,
+    //    strict expiry date validation, collar breakeven bounds, Post-Day VWAP Pullback & exit-bar MFE clamp,
+    //    Global Cues gmtoffset day bucketing, and IPO video negation / short-brand matching
+    assert.equal(computeMaxPain([{ strike: 25000, ce: { oi: 0 }, pe: { oi: 0 } }, { strike: 25100, ce: { oi: 0 }, pe: { oi: 0 } }], 25050).maxPainStrike, null);
+    assert.ok(Math.abs(analysis.summary.expectedMovePct - Number(((analysis.summary.expectedMovePts / spot) * 100).toFixed(2))) < 0.02);
+    const halfAtm = analyzeOptionChain({
+      symbol: 'NIFTY',
+      expiry: '2027-01-05',
+      spot: 25000,
+      rawRows: [{ strike: 25000, ce: { ltp: 180, oi: 100000 }, pe: { ltp: 0, oi: 100000 } }],
+      nowDate: new Date('2026-12-29T10:30:00+05:30'),
+    });
+    assert.equal(halfAtm.summary.atmStraddle, null, 'Half-quoted ATM straddle must return null rather than 1-leg price');
+
+    // Collar breakeven outside [pStrike, cStrike] returns null cleanly
+    const tightCollar = computeStrategyPayoff({ strategy: 'collar', spot: 1000, qty: 100, callStrike: 1020, putStrike: 995, daysToExpiry: 30, vol: 0.24 });
+    if (tightCollar.maxLoss > 0) assert.equal(tightCollar.breakeven, null);
+
+    // Post-Day VWAP Pullback pillar + exit-bar TARGET MFE clamp (zero fake giveback on clean target overshoot)
+    const { classifyIntradaySetupPillar, buildIntradayPostDayAnalysis } = await import('../src/utils/intradayPostDayAnalysis.js');
+    assert.equal(classifyIntradaySetupPillar('Fresh VWAP Pullback Reclaim > 1000', 'alpha_consensus', 'Alpha Consensus'), 'VWAP Reclaim');
+
+    // Global Cues gmtoffset prevents UTC-midnight day split from collapsing prevClose
+    const { parseYahooChartQuote } = await import('../server/utils/globalCuesFetcher.mjs');
+    const gq = parseYahooChartQuote('INR=X', {
+      chart: {
+        result: [{
+          meta: { regularMarketPrice: 93.48, regularMarketTime: 1751337900, gmtoffset: 3600 }, // 2025-07-01 02:45Z = 03:45 BST
+          timestamp: [1751238000, 1751324400], // 2025-06-29 23:00Z (= 2025-06-30 BST), 2025-06-30 23:00Z (= 2025-07-01 BST)
+          indicators: { quote: [{ close: [92.80, 93.48] }] },
+        }],
+      },
+    });
+    assert.ok(gq && Math.abs(gq.prevClose - 92.80) < 0.01, `Expected BST prevClose 92.80, got ${gq?.prevClose}`);
+
+    // IPO video matcher: short brand ("Groww"), COMMON_FIRST_WORDS guard ("Krishna India"), and negation verdict ("do NOT apply")
+    const { matchVideosToIpos, buildBaselineVideoAnalysis } = await import('../server/utils/ipoVideoScanner.mjs');
+    const mGroww = matchVideosToIpos(
+      [{ videoId: 'AbCdEfGhIjK', title: 'Groww IPO Review | Apply or Avoid?' }],
+      [{ id: 'ipo-groww', name: 'Groww Ltd', market: 'IN', status: 'open' }]
+    );
+    assert.equal(mGroww.length, 1, 'Short distinctive brand Groww Ltd must match IPO review title');
+    const mFalseKrishna = matchVideosToIpos(
+      [{ videoId: 'AbCdEfGhIjL', title: 'Radhakrishna Agro IPO Review' }],
+      [{ id: 'ipo-krishna', name: 'Krishna India Ltd', market: 'IN', status: 'open' }]
+    );
+    assert.equal(mFalseKrishna.length, 0, 'Common first word Krishna must not substring-match Radhakrishna');
+    const negBase = buildBaselineVideoAnalysis(
+      { videoId: 'AbCdEfGhIjM', title: 'Test IPO Review', videoType: 'review' },
+      { id: 'ipo-test', name: 'Test Corp' },
+      { description: '', transcript: 'intro text '.repeat(30) + 'For long term do NOT apply. Avoid this IPO.' }
+    );
+    assert.equal(negBase.verdictCode, 'AVOID', 'Negated long-term apply must resolve to AVOID, never APPLY_LONG_TERM');
+
+    // Round 2 regressions:
+    // (1) Post-day analysis populates avgNetPnlPct and grades drawdown sessions as Grade D (not C)
+    const pdDrawdown = buildIntradayPostDayAnalysis({
+      tradeDate: '2026-12-29',
+      scope: 'TRADEBOOK',
+      strategyId: 'alpha_consensus',
+      strategyName: 'Alpha Consensus',
+      capitalPerTrade: 100_000,
+      trades: [
+        { id: 'dd1', symbol: 'WIN', tradeDate: '2026-12-29', signal: 'BUY', price: 1000, exitPrice: 1085, status: 'TARGET', candleTs: 1000, exitTs: 2000, candleTimeIst: '10:00', exitTimeIst: '11:00', reason: 'VWAP Pullback Reclaim' },
+        { id: 'dd2', symbol: 'LOSS', tradeDate: '2026-12-29', signal: 'BUY', price: 1000, exitPrice: 900, status: 'STOP', candleTs: 3000, exitTs: 4000, candleTimeIst: '11:30', exitTimeIst: '12:00', reason: 'VWAP Pullback Reclaim' },
+      ],
+      rowBySym: new Map(),
+      marketBreadthByTs: new Map(),
+    });
+    assert.ok(pdDrawdown.summary.avgNetPnlPct < -0.5, `Expected avgNetPnlPct < -0.5, got ${pdDrawdown.summary.avgNetPnlPct}`);
+    assert.equal(pdDrawdown.summary.sessionGrade.grade, 'D', `Expected Grade D for drawdown session, got ${pdDrawdown.summary.sessionGrade.grade}`);
+
+    // (2) Black-76 exact Greeks (Call/Put Theta parity), exact-zero Gamma Flip centering, and invalid Iron Condor fallback
+    const b76T = 30 / 365;
+    const b76Disc = Math.exp(-0.065 * b76T);
+    const b76AtmCe = blackScholes({ spot: 25100 * b76Disc, strike: 25000, daysToExpiry: 30, rate: 0.065, vol: 0.14, type: 'call' }).price;
+    const b76AtmPe = blackScholes({ spot: 25100 * b76Disc, strike: 25000, daysToExpiry: 30, rate: 0.065, vol: 0.14, type: 'put' }).price;
+    const b76Chain = analyzeOptionChain({
+      symbol: 'NIFTY',
+      expiry: '2027-01-28',
+      nowDate: new Date('2026-12-29T15:30:00+05:30'),
+      spot: 25000,
+      rawRows: [
+        { strike: 24500, ce: { ltp: 650, oi: 100000 }, pe: { ltp: 0, oi: 200000 } },
+        { strike: 24700, ce: { ltp: 480, oi: 100000 }, pe: { ltp: 180, oi: 500000 } },
+        { strike: 24950, ce: { ltp: 300, oi: 100000 }, pe: { ltp: 220, oi: 400000 } },
+        { strike: 25000, ce: { ltp: b76AtmCe, oi: 300000 }, pe: { ltp: b76AtmPe, oi: 300000 } },
+        { strike: 25050, ce: { ltp: 220, oi: 400000 }, pe: { ltp: 300, oi: 100000 } },
+        { strike: 25300, ce: { ltp: 180, oi: 500000 }, pe: { ltp: 480, oi: 100000 } },
+        { strike: 25500, ce: { ltp: 0, oi: 200000 }, pe: { ltp: 650, oi: 100000 } },
+      ],
+    });
+    const b76AtmRow = b76Chain.rows.find((r) => r.strike === 25000);
+    assert.ok(Math.abs(b76AtmRow.ce.theta - (-6.54)) < 0.2 && Math.abs(b76AtmRow.pe.theta - (-6.55)) < 0.2,
+      `Expected Black-76 ATM Call/Put Theta near -6.54/-6.55, got ${b76AtmRow.ce.theta}/${b76AtmRow.pe.theta}`);
+    const rangePb = b76Chain.playbooks.find((p) => p.id === 'range');
+    assert.ok(rangePb && !rangePb.archetype.startsWith('Iron Condor'),
+      `Zero-LTP wings must not advertise Iron Condor archetype: ${rangePb?.archetype}`);
+
+    // (3) CME Globex overnight futures at 08:15 IST must preserve prior settled close as prevClose
+    const globexQ = parseYahooChartQuote('ES=F', {
+      chart: {
+        result: [{
+          meta: { regularMarketPrice: 6030, regularMarketTime: 1782787500, gmtoffset: -14400 }, // Tue 2026-06-30 02:45Z (= Mon 22:45 EDT)
+          timestamp: [1782446400, 1782705600, 1782787500], // Fri 04:00Z, Mon 04:00Z (= Mon 00:00 EDT), Tue 02:45Z (= Mon 22:45 EDT)
+          indicators: { quote: [{ close: [5900, 6000, 6030] }] },
+        }],
+      },
+    });
+    assert.ok(globexQ && Math.abs(globexQ.prevClose - 6000) < 0.01 && Math.abs(globexQ.changePct - 0.5) < 0.05 && globexQ.sparkline.length === 3,
+      `CME Globex overnight bar must preserve Monday settled close 6000 (got prevClose=${globexQ?.prevClose}, pct=${globexQ?.changePct}, spark=${JSON.stringify(globexQ?.sparkline)})`);
+
+    // Round 3 regressions:
+    // (1) INR=X evening (19:00 BST) must NOT falsely trigger newSessionOpen and collapse changePct to 0%
+    const inrEve = parseYahooChartQuote('INR=X', {
+      chart: {
+        result: [{
+          meta: { regularMarketPrice: 93.48, regularMarketTime: 1751392800, gmtoffset: 3600 }, // 2025-07-01 18:00Z = 19:00 BST
+          timestamp: [1751238000, 1751324400], // Jun 30 00:00 BST, Jul 01 00:00 BST
+          indicators: { quote: [{ close: [92.80, 93.48] }] },
+        }],
+      },
+    });
+    assert.ok(inrEve && Math.abs(inrEve.prevClose - 92.80) < 0.01 && inrEve.changePct > 0.7 && inrEve.sparkline.length === 2,
+      `INR=X 19:00 BST must not collapse prevClose to live rate: ${JSON.stringify(inrEve)}`);
+
+    // (2) CME ES=F 16:30 EDT afternoon bar dedups into same day, and multi-bar Globex evening (22:00 + 23:00 EDT) dedups into next trading day
+    const esAft = parseYahooChartQuote('ES=F', {
+      chart: {
+        result: [{
+          meta: { regularMarketPrice: 6000, regularMarketTime: 1782765000, gmtoffset: -14400 }, // Mon 16:30 EDT
+          timestamp: [1782446400, 1782705600, 1782765000], // Fri 00:00 EDT, Mon 00:00 EDT, Mon 16:30 EDT
+          indicators: { quote: [{ close: [5900, 6000, 6000] }] },
+        }],
+      },
+    });
+    assert.ok(esAft && Math.abs(esAft.prevClose - 5900) < 0.01 && esAft.sessionDate === '2026-06-29',
+      `ES=F 16:30 EDT must stay on Mon session (got prevClose=${esAft?.prevClose}, sessionDate=${esAft?.sessionDate})`);
+    const esMultiEve = parseYahooChartQuote('ES=F', {
+      chart: {
+        result: [{
+          meta: { regularMarketPrice: 6035, regularMarketTime: 1782788400, gmtoffset: -14400 }, // Mon 23:00 EDT
+          timestamp: [1782446400, 1782705600, 1782784800, 1782788400], // Fri 00:00, Mon 00:00, Mon 22:00, Mon 23:00 EDT
+          indicators: { quote: [{ close: [5900, 6000, 6030, 6035] }] },
+        }],
+      },
+    });
+    assert.ok(esMultiEve && Math.abs(esMultiEve.prevClose - 6000) < 0.01 && esMultiEve.sparkline.length === 3 && esMultiEve.sessionDate === '2026-06-30',
+      `ES=F multi-bar Globex evening must dedup cleanly to Tue session: ${JSON.stringify(esMultiEve)}`);
+    // (2b) ICE US Dollar Index (DX-Y.NYB) uses ICE overnight ET session like futures despite instrumentType='INDEX'
+    const dxyOvernight = parseYahooChartQuote('DX-Y.NYB', {
+      chart: {
+        result: [{
+          meta: { instrumentType: 'INDEX', exchangeName: 'NYB', regularMarketPrice: 106.837, regularMarketTime: 1798600628, gmtoffset: -18000 }, // 2026-12-30T03:17:08Z = 2026-12-29 22:17 EST
+          timestamp: [1798434000, 1798520400, 1798600628], // Dec 28 00:00 EST, Dec 29 00:00 EST, Dec 29 22:17 EST
+          indicators: { quote: [{ close: [106.400, 106.810, 106.837] }] },
+        }],
+      },
+    });
+    assert.ok(dxyOvernight && Math.abs(dxyOvernight.prevClose - 106.810) < 0.001 && dxyOvernight.sessionDate === '2026-12-30' && dxyOvernight.sparkline.length === 3,
+      `DX-Y.NYB overnight ICE session must preserve Dec 29 settle 106.810: ${JSON.stringify(dxyOvernight)}`);
+
+    // (3) All-positive expiry-day GEX chain must return gammaFlipStrike === null (never fabricate flip on deep-OTM underflow)
+    const allPosGex = analyzeOptionChain({
+      symbol: 'NIFTY',
+      expiry: '2026-12-29',
+      nowDate: new Date('2026-12-29T12:00:00+05:30'),
+      spot: 25000,
+      rawRows: [
+        { strike: 23000, ce: { ltp: 2000, oi: 100000 }, pe: { ltp: 0.5, oi: 100000 } },
+        { strike: 24950, ce: { ltp: 80, oi: 500000 }, pe: { ltp: 30, oi: 50000 } },
+        { strike: 25000, ce: { ltp: 50, oi: 800000 }, pe: { ltp: 50, oi: 100000 } },
+        { strike: 25050, ce: { ltp: 30, oi: 500000 }, pe: { ltp: 80, oi: 50000 } },
+      ],
+    });
+    assert.equal(allPosGex.summary.gammaFlipStrike, null, `All-positive GEX chain must not fabricate gammaFlipStrike=${allPosGex.summary.gammaFlipStrike}`);
+
+    // (4) indicatorSync failure-notification fallback includes issueCount & covers { ok: false } parse failures
+    const { buildIntegrityAlertMessage } = await import('../server/utils/indicatorSync.mjs');
+    const alertMsg = buildIntegrityAlertMessage({
+      status: 'anomalies',
+      anomalyCount: 1,
+      quarantinedCount: 0,
+      checks: [{ title: 'Integrity Audit Execution', passed: false, issueCount: 1, issues: ['Could not parse indicator integrity audit output'] }],
+    });
+    assert.ok(alertMsg && alertMsg.includes('Integrity Audit Execution (1)') && !alertMsg.includes('(undefined)'),
+      `Integrity alert fallback must format issueCount cleanly: ${alertMsg}`);
   });
 });

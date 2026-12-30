@@ -132,10 +132,11 @@ def _propagate_to_index_tables(conn, in_updates, us_updates, now):
         date_ok = _kite_date_ok(cand_dt, existing_dt, existing_bars, use_t.get("techSource") == "kite")
         newer_full = cand_bars >= 200 and bool(cand_dt and (not existing_dt or cand_dt > existing_dt))
         kite_same_date_ok = (not is_kite_cand) or _kite_not_same_date_downgrade(cand_bars, cand_dt, use_t)
+        kite_expired_idx = ci.is_kite_expired_for_fallback(existing_dt, cand_dt, cand_bars)
         if (
             isinstance(cand_t, dict)
             and date_ok
-            and not (existing_is_kite and not is_kite_cand)
+            and not (existing_is_kite and not is_kite_cand and not kite_expired_idx)
             and kite_same_date_ok
             and (cand_bars >= existing_bars or newer_full or (is_kite_cand and not existing_is_kite and cand_bars >= 200))
         ):
@@ -621,7 +622,7 @@ def refresh_user_holdings(
             tech_adopted = False
             adopted_local_tech = False
             if kite_bars_ok:
-                candles = ymd.adjust_unadjusted_splits(kite_bars) if ymd.has_unadjusted_split_jump(kite_bars) else kite_bars
+                candles = ymd.adjust_unadjusted_splits(kite_bars, kite_strict=True) if ymd.has_unadjusted_split_jump(kite_bars, kite_strict=True) else kite_bars
                 auth_close = _sf(candles[-1].get("close")) or 0.0
                 kite_auth_tech, kite_series = compute_tech_from_candles(candles, auth_close, tier)
                 kite_auth_tech["techSource"] = "kite"
@@ -656,8 +657,9 @@ def refresh_user_holdings(
                 idx_tech = local_idx["tech"]
                 loc_bars_cur = int(idx_tech.get("bars") or 0)
                 loc_dt_cur = str(idx_tech.get("lastDate") or "")
+                loc_kite_expired = ci.is_kite_expired_for_fallback(prev_t_dt, loc_dt_cur, loc_bars_cur)
                 if isinstance(prev_t, dict) and prev_t.get("techSource") == "kite" and prev_bars_h >= 200 and (
-                    idx_tech.get("techSource") != "kite"
+                    (idx_tech.get("techSource") != "kite" and not loc_kite_expired)
                     or not _kite_date_ok(loc_dt_cur, prev_t_dt, prev_bars_h, True)
                     or not _kite_not_same_date_downgrade(loc_bars_cur, loc_dt_cur, prev_t)
                 ):
@@ -688,10 +690,11 @@ def refresh_user_holdings(
                         or (raw_bars < prev_bars_h and not raw_newer_full)
                     )
                 )
-                if (raw_prev_is_kite and prev_bars_h >= 200) or raw_rejected:
+                raw_kite_expired = ci.is_kite_expired_for_fallback(prev_t_dt, raw_dt, raw_bars)
+                if (raw_prev_is_kite and prev_bars_h >= 200 and not raw_kite_expired) or raw_rejected:
                     if raw_rejected and not (raw_prev_is_kite and prev_bars_h >= 200) and prev_bars_h >= 150 and raw_bars < 50:
                         raw_short_quarantined = True
-                    # Preserve official Kite Connect split-adjusted 1D technicals (>=200 bars) and block stale/shorter downgrades
+                    # Preserve official Kite Connect split-adjusted 1D technicals (>=200 bars) unless Kite is >14 days stale
                     cand_tech = sync_tech_with_live_ltp(prev_t, ltp, allow_52w_stretch=False) if ltp > 0 else dict(prev_t)
                     if raw_prev_is_kite:
                         cand_tech["techSource"] = "kite"
@@ -868,7 +871,7 @@ def refresh_user_holdings(
             wl_tech_adopted = False
             wl_adopted_local_tech = False
             if kite_wl_ok:
-                c_use = ymd.adjust_unadjusted_splits(kite_wl_bars) if ymd.has_unadjusted_split_jump(kite_wl_bars) else kite_wl_bars
+                c_use = ymd.adjust_unadjusted_splits(kite_wl_bars, kite_strict=True) if ymd.has_unadjusted_split_jump(kite_wl_bars, kite_strict=True) else kite_wl_bars
                 auth_c = _sf(c_use[-1].get("close")) or 0.0
                 wl_auth_tech, wl_ser = compute_tech_from_candles(c_use, auth_c, tier)
                 wl_auth_tech["techSource"] = "kite"
@@ -890,8 +893,9 @@ def refresh_user_holdings(
                 idx_tech = local_wl_idx["tech"]
                 loc_wb_cur = int(idx_tech.get("bars") or 0)
                 loc_wdt_cur = str(idx_tech.get("lastDate") or "")
+                loc_w_kite_expired = ci.is_kite_expired_for_fallback(prev_wt_dt, loc_wdt_cur, loc_wb_cur)
                 if isinstance(prev_wt, dict) and prev_wt.get("techSource") == "kite" and prev_wb >= 200 and (
-                    idx_tech.get("techSource") != "kite"
+                    (idx_tech.get("techSource") != "kite" and not loc_w_kite_expired)
                     or not _kite_date_ok(loc_wdt_cur, prev_wt_dt, prev_wb, True)
                     or not _kite_not_same_date_downgrade(loc_wb_cur, loc_wdt_cur, prev_wt)
                 ):
@@ -918,7 +922,8 @@ def refresh_user_holdings(
                         or (raw_w_bars < prev_wb and not raw_w_newer_full)
                     )
                 )
-                if (raw_w_prev_is_kite and prev_wb >= 200) or raw_w_rejected:
+                raw_w_kite_expired = ci.is_kite_expired_for_fallback(prev_wt_dt, raw_w_dt, raw_w_bars)
+                if (raw_w_prev_is_kite and prev_wb >= 200 and not raw_w_kite_expired) or raw_w_rejected:
                     if raw_w_rejected and not (raw_w_prev_is_kite and prev_wb >= 200) and prev_wb >= 150 and raw_w_bars < 50:
                         raw_w_short_quarantined = True
                     cand_wt = sync_tech_with_live_ltp(prev_wt, ltp, allow_52w_stretch=False) if ltp > 0 else dict(prev_wt)

@@ -457,9 +457,11 @@ export async function handleAnalyticsRoutes(req, res, url, { sub }) {
   if (p === '/api/analytics/trailing-stops') {
     if (req.method === 'GET') {
       if (!checkRateLimit(`tsget:${sub}`, 60)) return sendJson(res, { ok: false, error: 'Rate limit exceeded' }, 429);
+      // Run peak-tracking evaluation BEFORE sendVersionedJson so any DB peak update advances dbVer first
+      const evaluated = evaluateTrailingStops(sub);
       return sendVersionedJson(req, res, {
         cacheKey: `trailing|${sub}`,
-        compute: () => ({ ok: true, ...evaluateTrailingStops(sub) }),
+        compute: () => ({ ok: true, ...evaluated }),
       });
     }
     if (req.method === 'POST') {

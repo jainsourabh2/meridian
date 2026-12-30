@@ -437,14 +437,21 @@ export async function runIndicatorSync({
           console.error('[indicators:audit]', err?.message || err);
           return null;
         });
-        shouldNotifyIntegrity = Boolean(
-          healthAudit && (Number(healthAudit.anomalyCount || 0) > 0 || Number(healthAudit.quarantinedCount || 0) > 0)
-        );
+        if (!healthAudit || healthAudit.ok === false) {
+          ok = false;
+          errors.push('Indicator integrity audit failed to complete');
+          shouldNotifyIntegrity = true;
+        } else {
+          shouldNotifyIntegrity = Boolean(
+            Number(healthAudit.anomalyCount || 0) > 0 || Number(healthAudit.quarantinedCount || 0) > 0
+          );
+        }
       }
 
       const durationMs = Date.now() - startedMs;
-      const runRec = {
-        at: new Date().toISOString(),
+      const nowIso = new Date().toISOString();
+      const baseRunRec = {
+        at: nowIso,
         day: istDay,
         market: safeMkt,
         trigger: String(triggerSource || 'manual').slice(0, 40),
@@ -456,36 +463,63 @@ export async function runIndicatorSync({
         durationMs,
         error: errors.length ? errors.join('; ').slice(0, 200) : null,
       };
+      const portfolioFailed = errors.some((e) => e.includes('Holdings indicator'));
+      const auditOk = isUserScoped || Boolean(healthAudit && healthAudit.ok !== false);
+      const inOk = inIdxOk && !portfolioFailed && auditOk;
+      const usOk = usIdxOk && !portfolioFailed && auditOk;
+      const inRunRec = safeMkt === 'ALL'
+        ? { ...baseRunRec, market: 'IN', ok: inOk, error: inOk ? null : errors.filter((e) => !e.includes('US indices')).join('; ').slice(0, 200) || baseRunRec.error }
+        : baseRunRec;
+      const usRunRec = safeMkt === 'ALL'
+        ? { ...baseRunRec, market: 'US', ok: usOk, error: usOk ? null : errors.filter((e) => !e.includes('Nifty 500')).join('; ').slice(0, 200) || baseRunRec.error }
+        : baseRunRec;
 
       // Only global/admin runs persist shared EOD metadata; non-admin runs stay user-private.
       // Preserve EOD inLastRun/usLastRun counts during manual holdings-only (includeIndices: false) runs.
       if (!isUserScoped) {
         const patch = {};
         if ((isScheduled || includeIndices) && (safeMkt === 'IN' || safeMkt === 'ALL')) {
-          patch.inLastRun = runRec;
-          if (isScheduled && ok) patch.inLastScheduledDay = istDay;
+          patch.inLastRun = inRunRec;
+          if (isScheduled && inOk) patch.inLastScheduledDay = istDay;
         }
         if ((isScheduled || includeIndices) && (safeMkt === 'US' || safeMkt === 'ALL')) {
-          patch.usLastRun = runRec;
-          if (isScheduled && ok) patch.usLastScheduledDay = istDay;
+          patch.usLastRun = usRunRec;
+          if (isScheduled && usOk) patch.usLastScheduledDay = istDay;
         }
         if (!isScheduled) {
-          patch.lastManualRun = runRec;
+          patch.lastManualRun = baseRunRec;
         }
         store.saveIndicatorSyncMeta(patch);
       }
 
-      if (!ok && isScheduled && (safeMkt === 'IN' || safeMkt === 'US')) {
-        lastAutoFailByMarket[safeMkt] = Date.now();
-      } else if (ok && !isUserScoped && (isScheduled || includeIndices)) {
-        if (safeMkt === 'IN' || safeMkt === 'ALL') lastAutoFailByMarket.IN = 0;
-        if (safeMkt === 'US' || safeMkt === 'ALL') lastAutoFailByMarket.US = 0;
+      if (!isUserScoped && (isScheduled || includeIndices)) {
+        if (safeMkt === 'IN' || safeMkt === 'ALL') {
+          if (inOk) lastAutoFailByMarket.IN = 0;
+          else if (isScheduled) lastAutoFailByMarket.IN = Date.now();
+        }
+        if (safeMkt === 'US' || safeMkt === 'ALL') {
+          if (usOk) lastAutoFailByMarket.US = 0;
+          else if (isScheduled) lastAutoFailByMarket.US = Date.now();
+        }
       }
 
       // Clear active lock BEFORE sending integrity webhooks or reading status snapshot so slow webhooks never hold the sync lock
       clearActiveLock();
       if (shouldNotifyIntegrity) {
-        await notifyIndicatorIntegrityIssues(healthAudit, { market: safeMkt, triggerSource }).catch(() => {});
+        const auditPayload = (healthAudit && healthAudit.ok !== false)
+          ? healthAudit
+          : {
+              status: 'anomalies',
+              anomalyCount: 1,
+              quarantinedCount: 0,
+              checks: [{
+                title: 'Integrity Audit Execution',
+                passed: false,
+                issueCount: 1,
+                issues: [healthAudit?.error || 'Audit process failed to complete'],
+              }],
+            };
+        await notifyIndicatorIntegrityIssues(auditPayload, { market: safeMkt, triggerSource }).catch(() => {});
       }
 
       return {
@@ -496,7 +530,7 @@ export async function runIndicatorSync({
         niftyUpdated,
         usUpdated,
         durationMs,
-        error: runRec.error,
+        error: baseRunRec.error,
         health: healthAudit,
         status: getIndicatorSyncStatus(new Date(), cleanUserSub, { isAdmin: !isUserScoped }),
       };

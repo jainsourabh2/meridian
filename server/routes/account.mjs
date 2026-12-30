@@ -55,7 +55,7 @@ export async function handleAccountRoutes(req, res, url, { session, sub }) {
         accent: ['cobalt', 'emerald', 'violet', 'slate', 'amber'],
         density: ['comfortable', 'compact'],
         defaultMarket: ['ALL', 'IN', 'US'],
-        defaultTab: ['overview', 'brief', 'holdings', 'networth', 'analytics', 'intelligence', 'wealth', 'pulse', 'losers', 'fundamentals', 'technicals', 'compare', 'sectors', 'tax', 'globalcues', 'intraday', 'indices', 'ipos', 'actions', 'earnings', 'watchlist', 'alerts', 'holidays', 'queue', 'learn'],
+        defaultTab: store.ALLOWED_DEFAULT_TABS,
         usCurrency: ['USD', 'INR'],
         chartType: ['line', 'candles'],
         chartRange: ['1M', '3M', '6M', '1Y'],
