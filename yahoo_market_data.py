@@ -53,8 +53,17 @@ def _detect_bar_split_factor(prev_c, cur_o, cur_c, cur_prev=None, kite_strict=Fa
     if not prev_c or prev_c <= 0 or not cur_c or cur_c <= 0 or not cur_o or cur_o <= 0:
         return None
     if cur_prev is not None and cur_prev > 0:
-        # Official exchange previous close matches prior bar -> real market crash/rally, NOT a split
+        # Official exchange previous close matches prior bar -> real market crash/rally, NOT a split,
+        # UNLESS the overnight cliff matches an unmistakable split/bonus/demerger (>=48% drop or >=95% jump
+        # with tight intraday range) where the exchange feed failed to adjust PrvsClsgPric.
         if abs(cur_prev - prev_c) / prev_c <= 0.02:
+            pct_c_chk = (cur_c - prev_c) / prev_c
+            pct_o_chk = (cur_o - prev_c) / prev_c
+            drift_chk = abs(cur_c - cur_o) / cur_o
+            is_unadjusted_down = pct_c_chk <= -0.48 and pct_o_chk <= -0.42 and drift_chk <= 0.22
+            is_unadjusted_up = pct_c_chk >= 0.95 and pct_o_chk >= 0.80 and drift_chk <= 0.22
+            if is_unadjusted_down or is_unadjusted_up:
+                return _snap_split_factor(prev_c / cur_o)
             return None
         # Official exchange previous close was adjusted for split/bonus/demerger -> exact exchange ratio
         ratio_prev = cur_prev / prev_c

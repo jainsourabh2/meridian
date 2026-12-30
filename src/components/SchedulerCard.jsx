@@ -20,6 +20,7 @@ export default function SchedulerCard({
   const [fxInfo, setFxInfo] = useState(null);
   const [indStatus, setIndStatus] = useState(null);
   const [ipoVidStatus, setIpoVidStatus] = useState(null);
+  const [morningEventsStatus, setMorningEventsStatus] = useState(null);
   const [saving, setSaving] = useState(false);
   const [runningTask, setRunningTask] = useState('');
   const [loading, setLoading] = useState(true);
@@ -41,7 +42,8 @@ export default function SchedulerCard({
       apiGet('/api/market/fx', opts),
       apiGet('/api/market/indicators/status', opts),
       apiGet('/api/ipos/videos/status', opts),
-    ]).then(([r, fx, ind, ipoVid]) => {
+      apiGet('/api/market/morning-events/status', opts),
+    ]).then(([r, fx, ind, ipoVid, morningEvt]) => {
       if (!alive || ac.signal.aborted) return;
       if (r?.ok) {
         setCfg(r.config);
@@ -52,6 +54,7 @@ export default function SchedulerCard({
       if (fx?.ok) setFxInfo(fx.fx || null);
       if (ind?.ok) setIndStatus(ind);
       if (ipoVid?.ok) setIpoVidStatus(ipoVid.status && typeof ipoVid.status === 'object' ? ipoVid.status : null);
+      if (morningEvt?.ok) setMorningEventsStatus(morningEvt.status && typeof morningEvt.status === 'object' ? morningEvt.status : null);
     }).catch(() => {
       if (alive && !ac.signal.aborted) setLoadError('Could not load scheduler settings.');
     }).finally(() => {
@@ -222,6 +225,31 @@ export default function SchedulerCard({
     }
   };
 
+  const refreshMorningEventsNow = async () => {
+    if (runningTaskRef.current) return;
+    runningTaskRef.current = 'morning_events';
+    setRunningTask('morning_events');
+    try {
+      const r = await apiPost('/api/market/morning-events/refresh', { force: true });
+      if (!mountedRef.current) return;
+      if (r?.status && typeof r.status === 'object') setMorningEventsStatus(r.status);
+      if (r?.ok) {
+        clearApiCache();
+        onFxUpdated?.();
+        onToast?.(
+          r.alreadyRunning
+            ? 'Morning IPO & corporate actions refresh is already running...'
+            : 'Dispatched IPO calendar & corporate actions refresh'
+        );
+      } else if (!r?.aborted) {
+        onToast?.(r?.error || 'Could not dispatch morning IPO & corporate actions refresh');
+      }
+    } finally {
+      runningTaskRef.current = '';
+      if (mountedRef.current) setRunningTask('');
+    }
+  };
+
   const scanIpoVideosNow = async () => {
     if (runningTaskRef.current) return;
     runningTaskRef.current = 'ipo_video_scan';
@@ -369,6 +397,40 @@ export default function SchedulerCard({
               <RefreshCw size={12} className={usSyncing ? 'spin' : ''} /> {usSyncing ? 'Syncing US...' : 'Refresh US EOD'}
             </button>
           </div>
+        </div>
+
+        <div style={{ border: '1px solid var(--border)', borderRadius: 10, padding: 10, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', background: 'var(--surface-subtle)' }}>
+          <div style={{ minWidth: 0, flex: '1 1 280px' }}>
+            <div style={{ fontSize: 'var(--text-xs)', fontWeight: 600 }}>
+              Daily IPO Calendar &amp; Corporate Actions Refresh · Every morning at {morningEventsStatus?.scheduleHhmm || '07:00'} IST
+            </div>
+            <div className="muted num" style={{ fontSize: '0.7rem', marginTop: 2 }}>
+              IPOs: {morningEventsStatus?.ipoCount ?? 0}
+              {morningEventsStatus?.iposUpdatedAt ? ` (${fmtDateTime(morningEventsStatus.iposUpdatedAt)})` : ''}
+              {' · '}
+              Corporate Actions: {morningEventsStatus?.caCount ?? 0}
+              {morningEventsStatus?.caUpdatedAt ? ` (${fmtDateTime(morningEventsStatus.caUpdatedAt)})` : ''}
+              {morningEventsStatus?.lastRunAt && (
+                <>
+                  {' · '}Last dispatch: {fmtDateTime(morningEventsStatus.lastRunAt)}
+                  {morningEventsStatus.ok === false && (
+                    <span className="neg" title={morningEventsStatus.error || 'Refresh failed'}> (Failed)</span>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            style={{ padding: '4px 10px', fontSize: '0.72rem' }}
+            disabled={!isAdmin || Boolean(runningTask) || Boolean(morningEventsStatus?.running)}
+            title={!isAdmin ? 'Admin access required to trigger global IPO & corporate actions refresh' : undefined}
+            onClick={refreshMorningEventsNow}
+          >
+            <RefreshCw size={12} className={runningTask === 'morning_events' || morningEventsStatus?.running ? 'spin' : ''} />{' '}
+            {runningTask === 'morning_events' || morningEventsStatus?.running ? 'Refreshing...' : 'Refresh IPOs & Actions now'}
+          </button>
         </div>
 
         <div style={{ border: '1px solid var(--border)', borderRadius: 10, padding: 10, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', background: 'var(--surface-subtle)' }}>

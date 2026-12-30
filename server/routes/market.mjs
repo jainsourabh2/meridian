@@ -15,6 +15,7 @@ import { isPlainObject, parsePythonJsonTail, trySendNotModified } from '../utils
 import { sendVersionedJson } from '../utils/responseCache.mjs';
 import { getIndicatorSyncStatus, runIndicatorIntegrityAudit, runIndicatorSync } from '../utils/indicatorSync.mjs';
 import { getIpoVideoScanStatus, scanIpoVideos } from '../utils/ipoVideoScanner.mjs';
+import { getMorningEventsRefreshStatus, triggerMorningEventsRefresh } from '../utils/morningEventsRefresher.mjs';
 import { fetchKiteOhlcQuotes, isKiteSessionActive } from '../utils/kiteConnect.mjs';
 import { invalidateUserCaches } from '../utils/userCacheCleanup.mjs';
 import {
@@ -594,6 +595,50 @@ export async function handleMarketRoutes(req, res, url, ctx) {
           etagSeed: `ipos|${todayIst}`,
           compute: () => store.getIpos(),
         });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/market/morning-events/status') {
+        if (!checkRateLimit(`mevt:get:${sub}`, 60)) {
+          res.statusCode = 429;
+          res.end(JSON.stringify({ ok: false, error: 'Too many morning-events status requests. Please wait a minute.' }));
+          return true;
+        }
+        res.end(JSON.stringify({ ok: true, status: getMorningEventsRefreshStatus() }));
+        return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/market/morning-events/refresh') {
+        if (!isAdminSession(session)) {
+          res.statusCode = 403;
+          res.end(JSON.stringify({ ok: false, error: 'Refreshing global IPOs & corporate actions requires admin access.' }));
+          return true;
+        }
+        if (!checkRateLimit(`mevt:${sub}`, 4) || !checkRateLimit('mevt:global', 8)) {
+          res.statusCode = 429;
+          res.end(JSON.stringify({ ok: false, error: 'Too many morning-events refresh requests. Please wait a minute.' }));
+          return true;
+        }
+        const body = await readBody(req, 4 * 1024).catch(() => null);
+        if (!isPlainObject(body)) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, error: 'Invalid JSON body' }));
+          return true;
+        }
+        if (body.force !== undefined && typeof body.force !== 'boolean') {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, error: 'force must be a boolean' }));
+          return true;
+        }
+        const result = await triggerMorningEventsRefresh({
+          triggerSource: 'manual',
+          force: body.force === true,
+          sub,
+        });
+        if (!result?.ok) {
+          res.statusCode = result?.cooldown ? 429 : 502;
+          res.end(JSON.stringify({ ok: false, error: result?.error || 'Could not dispatch morning refresh', status: result?.status || getMorningEventsRefreshStatus() }));
+          return true;
+        }
+        res.end(JSON.stringify(result));
+        return true;
       }
       if (req.method === 'GET' && url.pathname === '/api/ipos/videos/status') {
         if (!checkRateLimit(`ipovid:get:${sub}`, 60)) {

@@ -7,6 +7,7 @@ const INDICATOR_SYNC_META_KEY = 'indicator_eod_sync_json';
 const INDICATOR_HEALTH_META_KEY = 'indicator_health_json';
 const KITE_CONNECT_META_KEY = 'kite_connect_config_json';
 const IPO_VIDEO_SCAN_META_KEY = 'ipo_video_scan_json';
+const MORNING_EVENTS_META_KEY = 'morning_events_refresh_json';
 const OPTION_CHAIN_META_KEYS = new Set([
   'option_chain_nfo_master_json',
   'option_chain_snap_nifty_json',
@@ -356,6 +357,58 @@ export function hasScheduledIpoVideoScanForDay(day) {
   const safeDay = day == null ? getIstDay() : safeDate(day, '');
   if (!safeDay) return false;
   const cur = getIpoVideoScanMeta();
+  return cur.lastScheduledDay === safeDay;
+}
+
+export function getMorningEventsRefreshMeta() {
+  const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(MORNING_EVENTS_META_KEY);
+  const parsed = parseJsonSafe(row?.value, null);
+  const base = {
+    lastRunAt: null,
+    lastScheduledDay: null,
+    triggerSource: null,
+    ok: true,
+    iposTriggered: false,
+    caTriggered: false,
+    error: null,
+  };
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return base;
+  return {
+    ...base,
+    lastRunAt: typeof parsed.lastRunAt === 'string' && parsed.lastRunAt ? parsed.lastRunAt.slice(0, 40) : null,
+    lastScheduledDay: isStrictIsoDate(parsed.lastScheduledDay) ? parsed.lastScheduledDay : null,
+    triggerSource: typeof parsed.triggerSource === 'string' && parsed.triggerSource ? parsed.triggerSource.slice(0, 40) : null,
+    ok: parsed.ok !== false,
+    iposTriggered: Boolean(parsed.iposTriggered),
+    caTriggered: Boolean(parsed.caTriggered),
+    error: typeof parsed.error === 'string' && parsed.error ? parsed.error.slice(0, 240) : null,
+  };
+}
+
+export function saveMorningEventsRefreshMeta(patch = {}) {
+  return withWriteTx(() => {
+    const cur = getMorningEventsRefreshMeta();
+    const next = {
+      ...cur,
+      lastRunAt: typeof patch.lastRunAt === 'string' && patch.lastRunAt ? patch.lastRunAt.slice(0, 40) : (cur.lastRunAt || new Date().toISOString()),
+      lastScheduledDay: isStrictIsoDate(patch.lastScheduledDay) ? patch.lastScheduledDay : cur.lastScheduledDay,
+      triggerSource: typeof patch.triggerSource === 'string' && patch.triggerSource ? patch.triggerSource.slice(0, 40) : cur.triggerSource,
+      ok: patch.ok === undefined ? cur.ok : Boolean(patch.ok),
+      iposTriggered: patch.iposTriggered === undefined ? cur.iposTriggered : Boolean(patch.iposTriggered),
+      caTriggered: patch.caTriggered === undefined ? cur.caTriggered : Boolean(patch.caTriggered),
+      error: patch.error === undefined ? null : (typeof patch.error === 'string' && patch.error ? patch.error.slice(0, 240) : null),
+    };
+    db.prepare(
+      'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+    ).run(MORNING_EVENTS_META_KEY, JSON.stringify(next));
+    return next;
+  });
+}
+
+export function hasScheduledMorningEventsRefreshForDay(day) {
+  const safeDay = day == null ? getIstDay() : safeDate(day, '');
+  if (!safeDay) return false;
+  const cur = getMorningEventsRefreshMeta();
   return cur.lastScheduledDay === safeDay;
 }
 

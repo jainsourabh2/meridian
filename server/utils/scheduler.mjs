@@ -8,6 +8,7 @@ import { DAILY_FX_UPDATE_HHMM, refreshUsdInrRate } from './fxRateSync.mjs';
 import { getIndicatorEodSchedule, isIndicatorSyncRunning, runIndicatorSync } from './indicatorSync.mjs';
 import { isIntradayPullDue, pullNifty50IntradayCandles } from './intradayFetcher.mjs';
 import { DAILY_IPO_VIDEO_SCAN_HHMM, scanIpoVideos } from './ipoVideoScanner.mjs';
+import { DAILY_MORNING_EVENTS_HHMM, triggerMorningEventsRefresh } from './morningEventsRefresher.mjs';
 import { syncKitePreMarketAutoHold } from './kiteTicker.mjs';
 import { checkRateLimit } from '../security.mjs';
 import { PREOPEN_UPDATE_HHMM, computeIndiaOpeningImpact } from '../../src/utils/globalCuesModel.js';
@@ -364,6 +365,17 @@ async function tickGlobalTasks() {
   try {
     const { day, hhmm, dow } = getIstClock();
     const isNseTradingDay = isTradingDayIso(day, dow).ok;
+
+    // Automatic morning IPO calendar & corporate actions refresh (07:00 IST daily, with catch-up if server starts later in the day).
+    if (hhmm >= DAILY_MORNING_EVENTS_HHMM && !store.hasScheduledMorningEventsRefreshForDay(day)) {
+      triggerMorningEventsRefresh({ triggerSource: 'scheduled_0700', force: false })
+        .then((r) => {
+          if (r?.ok && !r.alreadyRunning && !r.skipped) {
+            console.log(`[scheduler:morning_events] Dispatched morning refresh (IPOs: ${r.iposTriggered ? 'yes' : 'no'}, Corporate Actions: ${r.caTriggered ? 'yes' : 'no'})`);
+          }
+        })
+        .catch((err) => console.error('[scheduler:morning_events]', err?.message || err));
+    }
 
     // Automatic daily USD/INR exchange-rate refresh every morning at 08:00 IST (with catch-up if server starts after 08:00 IST).
     if (hhmm >= DAILY_FX_UPDATE_HHMM && !store.hasScheduledUsdInrForDay(day)) {
