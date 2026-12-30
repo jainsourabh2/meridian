@@ -480,7 +480,22 @@ export function applyLiveTickToSelectedStock(
             ema21: roundOpt(ind.ema21[li], 2) ?? prevSnap.ema21 ?? null,
             ema200: roundOpt(ind.ema200?.[li], 2) ?? prevSnap.ema200 ?? null,
             rsi14: roundOpt(ind.rsi14[li], 1) ?? prevSnap.rsi14 ?? null,
+            adx14: roundOpt(ind.adx14?.[li], 1) ?? prevSnap.adx14 ?? null,
+            atr14: roundOpt(ind.atr14?.[li], 2) ?? prevSnap.atr14 ?? null,
             stDir: ind.stDir[li] ?? prevSnap.stDir ?? 0,
+            stLine: roundOpt(ind.stLine?.[li], 2) ?? prevSnap.stLine ?? null,
+            bbUp: roundOpt(ind.bbUp?.[li], 2) ?? prevSnap.bbUp ?? null,
+            bbMid: roundOpt(ind.bbMid?.[li], 2) ?? prevSnap.bbMid ?? null,
+            bbLo: roundOpt(ind.bbLo?.[li], 2) ?? prevSnap.bbLo ?? null,
+            orbHigh: roundOpt(ind.orbHigh?.[li], 2) ?? prevSnap.orbHigh ?? null,
+            orbLow: roundOpt(ind.orbLow?.[li], 2) ?? prevSnap.orbLow ?? null,
+            cprTc: roundOpt(ind.cprTc?.[li], 2) ?? prevSnap.cprTc ?? null,
+            cprBc: roundOpt(ind.cprBc?.[li], 2) ?? prevSnap.cprBc ?? null,
+            cprWidthPct: roundOpt(ind.cprWidthPct?.[li], 2) ?? prevSnap.cprWidthPct ?? null,
+            slotRvol: roundOpt(ind.slotRvol?.[li], 2) ?? prevSnap.slotRvol ?? null,
+            dailyEma5: roundOpt(ind.dailyEma5?.[li], 2) ?? prevSnap.dailyEma5 ?? null,
+            adr5Pct: roundOpt(ind.adr5Pct?.[li], 2) ?? prevSnap.adr5Pct ?? null,
+            prevDayClose: roundOpt(ind.prevDayClose?.[li], 2) ?? prevSnap.prevDayClose ?? null,
           },
           overlays,
         };
@@ -536,9 +551,10 @@ export function applyLiveTicksToIntraday(
         const tick = Object.hasOwn(liveTicks, sym) ? liveTicks[sym] : null;
         if (!tick || isTickStaleAgainstBase(tick, baseUpdatedAtMs)) return s;
         const ltp = optNum(tick?.ltp);
-        if (ltp == null || ltp <= 0 || ltp === s.ltp) return s;
-        stocksChanged = true;
+        if (ltp == null || ltp <= 0) return s;
         const prevClose = posNum(tick?.close, null) ?? posNum(s.prevClose, 0);
+        if (ltp === s.ltp && prevClose === posNum(s.prevClose, 0)) return s;
+        stocksChanged = true;
         const dayChg = prevClose > 0 ? (Number((ltp - prevClose).toFixed(2)) || 0) : (optNum(tick?.dayChg) ?? s.dayChg);
         const dayPct = prevClose > 0 ? (Number(((dayChg / prevClose) * 100).toFixed(2)) || 0) : (optNum(tick?.dayPct) ?? s.dayPct);
         return { ...s, ltp, prevClose, dayChg, dayPct };

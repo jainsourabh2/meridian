@@ -5,8 +5,9 @@ import UsIndicesTable from './UsIndicesTable';
 import ScoringProfileBar from './ScoringProfileBar';
 import { applyScoringProfileToStocks, cmpNullableMetric, resolveScoringProfile } from '../utils/scoringProfiles';
 import { getVisibleIndicators } from '../utils/indicatorCatalog';
+import { comparableFundNum } from '../utils/indicatorFundamentals';
 import { apiGet, apiPost } from '../utils/api';
-import { fmtDateTime, fmtPct, parseMetricNum as parseMetric, SIGNAL_FILTER_OPTIONS as SIGNALS } from '../utils/format';
+import { fmtDateTime, fmtPct, SIGNAL_FILTER_OPTIONS as SIGNALS } from '../utils/format';
 import { safePositiveFx } from '../utils/planningMath';
 import { optNum } from '../utils/safePrimitives';
 import { useMountedRef } from '../hooks/useMountedRef';
@@ -209,8 +210,8 @@ export default function UsIndicesPanel({
         if (sortBy === 'ret1y_desc') return cmpNullLast(a.tech?.ret1Y, b.tech?.ret1Y, 'desc');
         if (sortBy === 'rsi_asc') return cmpNullLast(a.tech?.rsi, b.tech?.rsi, 'asc');
         if (sortBy === 'pe_asc') {
-          const pa = parseMetric(a.fundamentals?.pe);
-          const pb = parseMetric(b.fundamentals?.pe);
+          const pa = comparableFundNum(a.fundamentals, 'pe');
+          const pb = comparableFundNum(b.fundamentals, 'pe');
           const va = pa != null && pa > 0 ? pa : Infinity;
           const vb = pb != null && pb > 0 ? pb : Infinity;
           if (va === vb) return (a.sym || '').localeCompare(b.sym || '');

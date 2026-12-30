@@ -98,10 +98,10 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
   const showChargeTip = useCallback((el, meta) => {
     if (!el || typeof window === 'undefined') return;
     const rect = el.getBoundingClientRect();
-    const width = Math.min(316, Math.max(230, window.innerWidth - 20));
+    const width = Math.min(340, Math.max(240, window.innerWidth - 20));
     let left = rect.left + rect.width / 2 - width / 2;
     left = Math.max(10, Math.min(window.innerWidth - width - 10, left));
-    const placeBelow = rect.top < 275;
+    const placeBelow = rect.top < 310;
     const top = placeBelow ? rect.bottom + 8 : rect.top - 8;
     setChargeTip({ ...meta, left, top, placeBelow, width });
   }, []);
@@ -469,7 +469,7 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
               <th className="num">Stop-Loss</th>
               <th className="num">Target</th>
               <th className="num">Live / Exit</th>
-              <th className="num">Gross P&amp;L</th>
+              <th className="num" title="Pre-tax P&L: BUY = (Exit − Entry) × Qty, SELL = (Entry − Exit) × Qty. Hover any cell for exact step-by-step calculation.">Gross P&amp;L</th>
               <th className="num" title="Total Zerodha NSE MIS brokerage + STT + NSE Txn/IPFT + SEBI + 18% GST + Stamp Duty">Brokerage &amp; Tax</th>
               <th className="num" title="Final net profit or loss after deducting total brokerage and statutory taxes">Final P&amp;L</th>
               <th>Settlement</th>
@@ -572,8 +572,28 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
                         </>
                       ) : '—'}
                     </td>
-                    <td className={`num ${row.pnlPct == null ? 'muted' : row.pnlPct >= 0 ? 'pos' : 'neg'}`}>
-                      <div>{fmtSignedPct(row.pnlPct)}</div>
+                    <td
+                      className={`num ${cost ? 'intraday-gross-cell ' : ''}${row.pnlPct == null ? 'muted' : row.pnlPct >= 0 ? 'pos' : 'neg'}`}
+                      title=""
+                      tabIndex={cost ? 0 : undefined}
+                      aria-describedby={chargeTip?.kind === 'gross-row' && chargeTip.rowId === row.id && activeChargeTipData ? chargeTipId : undefined}
+                      onMouseEnter={(e) => {
+                        if (cost) showChargeTip(e.currentTarget, { kind: 'gross-row', rowId: row.id });
+                      }}
+                      onMouseLeave={hideChargeTip}
+                      onFocus={(e) => {
+                        if (cost) showChargeTip(e.currentTarget, { kind: 'gross-row', rowId: row.id });
+                      }}
+                      onBlur={hideChargeTip}
+                      onClick={(e) => {
+                        if ((e.pointerType || e.nativeEvent?.pointerType) === 'touch' && cost) {
+                          e.stopPropagation();
+                          if (chargeTip?.kind === 'gross-row' && chargeTip.rowId === row.id) hideChargeTip();
+                          else showChargeTip(e.currentTarget, { kind: 'gross-row', rowId: row.id });
+                        }
+                      }}
+                    >
+                      <div className={cost ? 'intraday-gross-val' : undefined}>{fmtSignedPct(row.pnlPct)}</div>
                       {cost && (
                         <div className="muted-xs">
                           {fmtInrExact(cost.grossPnlInr, true)}

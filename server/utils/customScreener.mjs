@@ -5,6 +5,7 @@
 
 import { parseMetricNum as parseNum } from '../../src/utils/format.js';
 import { deriveFundamentals } from '../../src/utils/indicatorCatalog.js';
+import { comparableFundNum } from '../../src/utils/indicatorFundamentals.js';
 import { optNum } from '../../src/utils/safePrimitives.js';
 import { getVsSmaPct } from './marketBreadth.mjs';
 
@@ -26,22 +27,22 @@ export const SCREENER_FIELDS = {
   ltp: { label: 'Price (INR)', type: 'num', get: (s) => parseNum(s.ltp) },
   dayPct: { label: 'Day Change %', type: 'num', get: (s) => parseNum(s.dayPct) },
   mcapCr: { label: 'Market Cap (Cr)', type: 'num', get: (s) => parseNum(s.mcapCr) },
-  pe: { label: 'P/E Ratio', type: 'num', get: (s) => parseNum(s.fundamentals?.pe) },
-  pb: { label: 'P/B Ratio', type: 'num', get: (s) => parseNum(s.fundamentals?.pb) },
+  pe: { label: 'P/E Ratio', type: 'num', get: (s) => comparableFundNum(s.fundamentals, 'pe') },
+  pb: { label: 'P/B Ratio', type: 'num', get: (s) => comparableFundNum(s.fundamentals, 'pb') },
   peg: { label: 'PEG Ratio', type: 'num', get: (s) => getDerivedFundamentals(s).peg },
   earningsYield: { label: 'Earnings Yield %', type: 'num', get: (s) => getDerivedFundamentals(s).earningsYield },
   grahamMos: { label: 'Graham Margin of Safety %', type: 'num', get: (s) => getDerivedFundamentals(s).grahamMos },
   peToRoe: { label: 'P/E to ROE', type: 'num', get: (s) => getDerivedFundamentals(s).peToRoe },
-  roe: { label: 'ROE %', type: 'num', get: (s) => parseNum(s.fundamentals?.roe) },
-  roce: { label: 'ROCE %', type: 'num', get: (s) => parseNum(s.fundamentals?.roce) },
-  opm: { label: 'Operating Margin %', type: 'num', get: (s) => parseNum(s.fundamentals?.opm) },
-  npm: { label: 'Net Profit Margin %', type: 'num', get: (s) => parseNum(s.fundamentals?.npm) },
-  promoter: { label: 'Promoter Holding %', type: 'num', get: (s) => parseNum(s.fundamentals?.promoter) },
-  divYield: { label: 'Div Yield %', type: 'num', get: (s) => parseNum(s.fundamentals?.divYield) },
+  roe: { label: 'ROE %', type: 'num', get: (s) => comparableFundNum(s.fundamentals, 'roe') },
+  roce: { label: 'ROCE %', type: 'num', get: (s) => comparableFundNum(s.fundamentals, 'roce') },
+  opm: { label: 'Operating Margin %', type: 'num', get: (s) => comparableFundNum(s.fundamentals, 'opm') },
+  npm: { label: 'Net Profit Margin %', type: 'num', get: (s) => comparableFundNum(s.fundamentals, 'npm') },
+  promoter: { label: 'Promoter Holding %', type: 'num', get: (s) => comparableFundNum(s.fundamentals, 'promoter') },
+  divYield: { label: 'Div Yield %', type: 'num', get: (s) => comparableFundNum(s.fundamentals, 'divYield') },
   payoutRatio: { label: 'Div. Payout Ratio %', type: 'num', get: (s) => getDerivedFundamentals(s).payoutRatio },
-  debtEq: { label: 'Debt / Equity', type: 'num', get: (s) => parseNum(s.fundamentals?.de ?? s.fundamentals?.debtEq) },
-  revGrowth: { label: 'Rev Growth %', type: 'num', get: (s) => parseNum(s.fundamentals?.revGrowth) },
-  epsGrowth: { label: 'PAT / EPS Growth %', type: 'num', get: (s) => parseNum(s.fundamentals?.patGrowth ?? s.fundamentals?.epsGrowth) },
+  debtEq: { label: 'Debt / Equity', type: 'num', get: (s) => comparableFundNum(s.fundamentals, 'de') ?? parseNum(s.fundamentals?.debtEq) },
+  revGrowth: { label: 'Rev Growth %', type: 'num', get: (s) => comparableFundNum(s.fundamentals, 'revGrowth') },
+  epsGrowth: { label: 'PAT / EPS Growth %', type: 'num', get: (s) => comparableFundNum(s.fundamentals, 'patGrowth') ?? parseNum(s.fundamentals?.epsGrowth) },
   opLeverage: { label: 'Op. Leverage (PAT−Rev %)', type: 'num', get: (s) => getDerivedFundamentals(s).opLeverage },
   rsi: { label: 'RSI (14)', type: 'num', get: (s) => parseNum(s.tech?.rsi) },
   stochRsi: { label: 'StochRSI (14)', type: 'num', get: (s) => parseNum(s.tech?.stochRsi) },

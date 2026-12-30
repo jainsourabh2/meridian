@@ -31,11 +31,24 @@ def _is_fresh_iso(ts_str, now_dt, max_age_sec=CACHE_RATIO_MAX_AGE_SEC):
         return False
 
 
-def persist_nifty_full_sync(conn, stocks_meta, benchmarks, tt_map, candles_by_sym, latest_by_sym, last_bhav_day, sc_map=None):
+def persist_nifty_full_sync(
+    conn,
+    stocks_meta,
+    benchmarks,
+    tt_map,
+    candles_by_sym,
+    latest_by_sym,
+    last_bhav_day,
+    sc_map=None,
+    kite_quotes=None,
+    kite_tech_syms=None,
+):
     """Score, serialize, and persist Nifty 50/100/500 stocks, 1Y charts, and benchmarks."""
     now = isp.utc_now_iso()
     now_dt = datetime.now(timezone.utc)
     sc_map = sc_map if isinstance(sc_map, dict) else {}
+    kite_quotes = kite_quotes if isinstance(kite_quotes, dict) else {}
+    kite_tech_syms = set(kite_tech_syms) if kite_tech_syms else set()
     cache_rows = {}
     for r in conn.execute("SELECT cache_key, data_json, updated_at FROM enrichment_cache WHERE cache_key LIKE 'IN:%'").fetchall():
         sym = r["cache_key"][3:]
@@ -59,17 +72,29 @@ def persist_nifty_full_sync(conn, stocks_meta, benchmarks, tt_map, candles_by_sy
 
         tt = tt_map.get(sym)
         sc = sc_map.get(sym)
+        kq = kite_quotes.get(sym)
         latest = latest_by_sym.get(sym)
         candles = candles_by_sym.get(sym) or []
 
+        kq_price = isc.safe_float(kq.get("ltp")) if isinstance(kq, dict) else None
+        kq_close = isc.safe_float(kq.get("close")) if isinstance(kq, dict) else None
+        has_kq_price = kq_price is not None and kq_price > 0
         tt_price = isc.safe_float(tt.get("lastPrice")) if tt else None
         tt_pr1d = isc.safe_float(tt.get("pr1d")) if tt else None
         has_tt_price = tt_price is not None and tt_price > 0
         latest_close = isc.safe_float(latest.get("close")) if isinstance(latest, dict) else None
         latest_prev = isc.safe_float(latest.get("prev")) if isinstance(latest, dict) else None
-        ltp = tt_price if has_tt_price else (latest_close if (latest_close is not None and latest_close > 0) else 0.0)
+        ltp = (
+            kq_price
+            if has_kq_price
+            else (tt_price if has_tt_price else (latest_close if (latest_close is not None and latest_close > 0) else 0.0))
+        )
         prev_close = None
-        if has_tt_price and tt_pr1d is not None and (1.0 + tt_pr1d / 100.0) > 0.05:
+        if has_kq_price and kq_close is not None and kq_close > 0:
+            prev_close = kq_close
+        elif has_kq_price and len(candles) >= 2:
+            prev_close = isc.safe_float(candles[-2].get("close"))
+        elif has_tt_price and tt_pr1d is not None and (1.0 + tt_pr1d / 100.0) > 0.05:
             prev_close = round(ltp / (1.0 + tt_pr1d / 100.0), 2)
         elif not has_tt_price and latest_prev is not None and latest_prev > 0:
             prev_close = latest_prev
@@ -80,9 +105,9 @@ def persist_nifty_full_sync(conn, stocks_meta, benchmarks, tt_map, candles_by_sy
 
         day_chg = round(ltp - prev_close, 2) if ltp > 0 and prev_close > 0 else 0.0
         day_pct = round((day_chg / prev_close) * 100.0, 2) if prev_close > 0 else round(tt_pr1d or 0.0, 2)
-        op = (isc.safe_float(latest.get("open")) if isinstance(latest, dict) else None) or ltp
-        hi = (isc.safe_float(latest.get("high")) if isinstance(latest, dict) else None) or ltp
-        lo = (isc.safe_float(latest.get("low")) if isinstance(latest, dict) else None) or ltp
+        op = (isc.safe_float(kq.get("open")) if isinstance(kq, dict) else None) or (isc.safe_float(latest.get("open")) if isinstance(latest, dict) else None) or ltp
+        hi = (isc.safe_float(kq.get("high")) if isinstance(kq, dict) else None) or (isc.safe_float(latest.get("high")) if isinstance(latest, dict) else None) or ltp
+        lo = (isc.safe_float(kq.get("low")) if isinstance(kq, dict) else None) or (isc.safe_float(latest.get("low")) if isinstance(latest, dict) else None) or ltp
         vol = (isc.safe_float(latest.get("volume")) if isinstance(latest, dict) else None) or 0.0
         mcap_cr = (isc.safe_float(tt.get("mcapCr")) if tt else None) or (isc.safe_float(sc.get("mcapCr")) if isinstance(sc, dict) else None)
 
@@ -127,6 +152,8 @@ def persist_nifty_full_sync(conn, stocks_meta, benchmarks, tt_map, candles_by_sy
         tech, series, f_score, t_score, total_score, signal, reason, score_bd = isp.score_index_constituent(
             sym, tier, meta["sector"], candles, ltp, fund
         )
+        if sym in kite_tech_syms and isinstance(tech, dict) and (tech.get("bars") or 0) > 0:
+            tech["techSource"] = "kite"
         scored_items.append((sym, meta, ltp, prev_close, day_chg, day_pct, op, hi, lo, vol, mcap_cr, tier, fund, tech, series, f_score, t_score, total_score, signal, reason, score_bd))
 
     fallback_day = last_bhav_day or db.ist_now().strftime("%Y-%m-%d")
@@ -279,6 +306,7 @@ def persist_nifty_full_sync(conn, stocks_meta, benchmarks, tt_map, candles_by_sy
         "nifty100": counts["NIFTY100"],
         "nifty500": counts["NIFTY500"],
         "chartsSaved": len(chart_rows),
+        "kiteTechCount": sum(1 for r in canon_records if r.get("tech_source") == "kite"),
         "lastBhavDay": last_bhav_day,
         "updatedAt": now,
     }

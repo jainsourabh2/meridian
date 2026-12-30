@@ -262,6 +262,9 @@ def main():
     ap.add_argument("--prev-close", type=float, default=None)
     ap.add_argument("--candles-file", default="")
     ap.add_argument("--fund-json", default="", help="JSON string or @path with pe,pb,roe,roce,de,divYield,opm,promoter,revGrowth,patGrowth,mcap,summary,bull,bear")
+    ap.add_argument("--tech-source", default="", choices=["", "kite", "bhavcopy", "yahoo", "watchlist"], help="Authoritative source of historical OHLCV candles")
+    ap.add_argument("--fund-source", default="", choices=["", "screener", "tickertape", "yahoo", "nasdaq", "watchlist", "etf"], help="Authoritative source of fundamentals")
+    ap.add_argument("--fetch-screener", action="store_true", help="Fetch coherent TTM fundamentals from Screener.in for Indian equities (Kite has no fundamentals API)")
     ap.add_argument("--meta-file", default="", help="Path to 0600 JSON file with sym, exch, token, name, sector, tier, ltp, prevClose, candlesFile, fundamentals")
     ap.add_argument("--no-shared-cache", action="store_true", help="Do not write to shared global enrichment_cache")
     ap.add_argument("--user-sub", default="", help="User sub key in SQLite")
@@ -324,9 +327,10 @@ def main():
             raw_fund_src = meta.get("fundamentals")
         elif meta.get("fund") is not None:
             raw_fund_src = meta.get("fund")
-        elif not args.meta_file:
+        elif not args.meta_file and not args.fetch_screener:
             raise SystemExit("--fund-json is required.")
     fund = load_fund_json(raw_fund_src, name_val, tier_val, allow_file_ref=from_cli_fund)
+    fetched_fund_source = args.fund_source
 
     # Never read arbitrary filesystem paths embedded in untrusted --meta-file JSON
     candles_path = args.candles_file
@@ -340,6 +344,31 @@ def main():
     exch = exch_pre
     is_us = exch in db.US_EXCH
     mkt = "US" if is_us else "IN"
+
+    # When invoked via direct Kite Connect Watchlist fetch, Kite supplies live prices & 1Y daily OHLCV,
+    # while Screener.in supplies Indian TTM fundamentals (falling back to index_stocks / TickerTape if absent).
+    if args.fetch_screener and mkt == "IN":
+        try:
+            import index_sync_pipeline as isp
+            import screener_fundamentals as scf
+            sc_row = scf.fetch_screener_fundamentals(sym, name_val, timeout=10)
+            if isinstance(sc_row, dict) and sc_row:
+                built_f = isp.build_nifty_fund_dict(
+                    {"name": name_val, "sector": sector_val, "in_nifty50": 0, "in_nifty100": 0, "in_nifty500": 0},
+                    None,
+                    tier_val,
+                    sc_row=sc_row,
+                )
+                for k in FUND_KEYS:
+                    v = built_f.get(k)
+                    if v and v != "N/A":
+                        fund[k] = v
+                if sc_row.get("name") and name_val == sym:
+                    name_val = clean_str(sc_row.get("name"), sym, max_len=160) or name_val
+                    fund["name"] = name_val
+                fetched_fund_source = "screener"
+        except Exception as exc:
+            print(f"[save_watchlist_item:screener] {exc}", file=sys.stderr)
 
     conn = db.get_conn(args.db or None)
     try:
@@ -368,7 +397,29 @@ def main():
             close_val = round(base_prev, 2) if base_prev > 0 else ltp
 
         cand_tech_raw, cand_series_raw = compute_tech_from_candles(inr_candles, ltp, tier_val)
+        cand_is_kite = (args.tech_source == "kite" and mkt == "IN" and isinstance(cand_tech_raw, dict) and (cand_tech_raw.get("bars") or 0) >= 5)
+        if cand_is_kite:
+            cand_tech_raw["techSource"] = "kite"
         with db.write_tx(conn):
+            # If --fetch-screener missed a ratio, backfill from local index_stocks / market_instruments if present
+            if args.fetch_screener and mkt == "IN":
+                idx_r = conn.execute(
+                    "SELECT name, sector, fundamentals_json FROM index_stocks WHERE sym = ? LIMIT 1",
+                    (sym,),
+                ).fetchone()
+                if idx_r:
+                    if name_val == sym and idx_r["name"]:
+                        name_val = clean_str(idx_r["name"], sym, max_len=160) or name_val
+                        fund["name"] = name_val
+                    if sector_val == "Other" and idx_r["sector"]:
+                        sector_val = clean_str(idx_r["sector"], "Other", max_len=80) or sector_val
+                    idx_f = db._safe_json(idx_r["fundamentals_json"], {})
+                    if isinstance(idx_f, dict):
+                        for k in FUND_KEYS:
+                            if (not fund.get(k) or fund.get(k) == "N/A") and idx_f.get(k) and idx_f.get(k) != "N/A":
+                                fund[k] = idx_f[k]
+                                if not fetched_fund_source:
+                                    fetched_fund_source = "tickertape"
             prev_row = conn.execute(
                 "SELECT status, data_json FROM watchlist_items WHERE sub = ? AND sym = ? AND market = ?",
                 (sub, sym, mkt),
@@ -398,7 +449,7 @@ def main():
                 wl_date_stale or (cand_wl_bars < prev_wl_bars and not wl_newer_full)
             )
             wl_kite_expired = ci.is_kite_expired_for_fallback(prev_wl_dt, cand_wl_dt, cand_wl_bars)
-            kite_wl_protected = prev_wl_is_kite and prev_wl_bars >= 200 and not wl_kite_expired
+            kite_wl_protected = prev_wl_is_kite and prev_wl_bars >= 200 and not cand_is_kite and not wl_kite_expired
             wl_tech_preserved = kite_wl_protected or wl_stale_or_shorter
             wl_short_quarantined = (
                 wl_stale_or_shorter
@@ -421,11 +472,15 @@ def main():
                     )
                 series = None
             is_etf_wl = tier_val == "D" or str(safe_fund.get("pe") or "").strip().lower() == "etf"
-            eff_f_src_wl = (str(prev_typed_wl.get("fundSource") or "") if fund_quarantined else "") or ("" if fund_quarantined else ("etf" if is_etf_wl else "watchlist"))
-            eff_t_src_wl = (
-                "kite" if kite_wl_protected
-                else (str(prev_typed_wl.get("techSource") or ("kite" if prev_wl_is_kite else "")) if (wl_tech_preserved or "QUARANTINED_SHORT_SERIES" in q_flags) else "watchlist")
+            eff_f_src_wl = (str(prev_typed_wl.get("fundSource") or "") if fund_quarantined else "") or (
+                "" if fund_quarantined else ("etf" if is_etf_wl else (fetched_fund_source or "watchlist"))
             )
+            eff_t_src_wl = (
+                "kite" if (kite_wl_protected or (cand_is_kite and not wl_tech_preserved and "QUARANTINED_SHORT_SERIES" not in q_flags))
+                else (str(prev_typed_wl.get("techSource") or ("kite" if prev_wl_is_kite else "")) if (wl_tech_preserved or "QUARANTINED_SHORT_SERIES" in q_flags) else (args.tech_source or "watchlist"))
+            )
+            if eff_t_src_wl == "kite" and isinstance(tech_obj, dict):
+                tech_obj["techSource"] = "kite"
             wl_extra_flags = list(q_flags)
             if wl_short_quarantined and "QUARANTINED_SHORT_SERIES" not in wl_extra_flags:
                 wl_extra_flags.append("QUARANTINED_SHORT_SERIES")
@@ -465,6 +520,8 @@ def main():
                 auth_close = safe_float(inr_candles[-1].get("close")) or 0.0
                 if auth_close > 0:
                     cache_tech, cache_series = compute_tech_from_candles(inr_candles, auth_close, tier_val)
+                    if cand_is_kite and isinstance(cache_tech, dict):
+                        cache_tech["techSource"] = "kite"
                     cf_sc, ct_sc, ctot_sc, csig, cfund_sub, creason = metrics.score_stock(
                         {"sym": sym, "market": mkt, "tier": tier_val, "sector": sector_val, "name": name_val}, cache_tech, fund
                     )

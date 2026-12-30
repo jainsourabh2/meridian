@@ -3,7 +3,7 @@ import { fmtLakh } from '../utils/format';
 import { finiteOr } from '../utils/planningMath';
 import { classifyCapAndStyle } from '../utils/xirr';
 
-export default function IntelligenceStyleBoxSection({ holdings = [] }) {
+export default function IntelligenceStyleBoxSection({ holdings = [], fxRate = 86 }) {
   const styleData = useMemo(() => {
     const caps = ['Large', 'Mid', 'Small'];
     const styles = ['Value', 'Blend', 'Growth'];
@@ -13,7 +13,7 @@ export default function IntelligenceStyleBoxSection({ holdings = [] }) {
     const total = clean.reduce((a, h) => a + Math.max(0, finiteOr(h.cur, 0)), 0) || 1;
     for (const c of caps) for (const s of styles) grid[`${c}:${s}`] = { val: 0, count: 0 };
     for (const h of clean) {
-      const { cap, style } = classifyCapAndStyle(h);
+      const { cap, style } = classifyCapAndStyle(h, fxRate);
       const cellKey = `${cap}:${style}`;
       const v = Math.max(0, finiteOr(h.cur, 0));
       if (grid[cellKey]) {
@@ -23,7 +23,7 @@ export default function IntelligenceStyleBoxSection({ holdings = [] }) {
       if (Object.hasOwn(capTotals, cap)) capTotals[cap] += v;
     }
     return { caps, styles, grid, capTotals, total };
-  }, [holdings]);
+  }, [holdings, fxRate]);
 
   return (
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: 14 }}>

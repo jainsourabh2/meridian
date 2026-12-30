@@ -230,7 +230,7 @@ export default function IndicesScannerPanel({ onSelectIndexStock, onOpenIndexCha
                     {st.score != null ? <span className={`sig-pill ${signalClass(st.signal)}`} style={{ fontSize: '0.66rem' }}>{st.score}</span> : '-'}
                   </td>
                   <td className="r num" style={{ fontSize: '0.74rem' }}>{st.pe} · {st.roe}</td>
-                  <td className={`r num ${rsiN != null && rsiN < 35 ? 'pos' : rsiN != null && rsiN >= 70 ? 'neg' : ''}`}>{rsiN != null ? Math.round(rsiN) : '-'}</td>
+                  <td className={`r num ${rsiN != null && rsiN < 35 ? 'neg' : rsiN != null && rsiN >= 60 ? 'pos' : ''}`}>{rsiN != null ? Math.round(rsiN) : '-'}</td>
                   <td className="r">
                     <button
                       type="button"

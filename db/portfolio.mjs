@@ -10,7 +10,7 @@ import { cleanSym, isStrictIsoDate, parseMarketSymbol, safeFxRate, stripUnsafeKe
 import { getUsdInrMeta } from './market.mjs';
 import { optNum } from '../src/utils/safePrimitives.js';
 import { US_EXCHANGES } from '../src/utils/format.js';
-export { getDataStats, getInstrumentTokenMap, listIndianPortfolioTargets, purgeAllData, searchInstruments } from './instrumentsAndPurge.mjs';
+export { getDataStats, getInstrumentTokenMap, listIndianPortfolioTargets, purgeAllData, searchInstruments, upsertInstrumentsBatch } from './instrumentsAndPurge.mjs';
 export { revalueAllPortfoliosForFx } from './portfolioFx.mjs';
 
 const STATE_STRIP_OPTS = { maxDepth: 6, maxArr: 200, maxKeys: 120 };
@@ -364,13 +364,22 @@ export function getPortfolio(sub) {
   applyFxMetaFallback(summary, fxMeta);
   const cMap = getCanonicalInstrumentMapRef();
   const fx = safeFxRate(summary.usdInr, fxMeta?.rate ?? 86);
+  const holdings = rows.map((r) => hydrateWithCanonical(holdingRowToObj(r), { fxRate: fx, isHolding: true, map: cMap }));
+  // Recompute signalCounts from hydrated holdings so OverviewTab badges always match FundamentalsTab
+  const signalCounts = { 'Strong Buy': 0, Buy: 0, Hold: 0, Sell: 0, 'Strong Sell': 0 };
+  for (const h of holdings) {
+    if (h?.signal && Object.hasOwn(signalCounts, h.signal)) {
+      signalCounts[h.signal] += 1;
+    }
+  }
+  summary.signalCounts = signalCounts;
   return {
     asOf: pr.as_of,
     cash: Number(pr.cash || 0),
     pricesUpdatedAt: pr.prices_updated_at || null,
     summary,
     sectors: asArr(parseJsonSafe(pr.sectors_json, [])),
-    holdings: rows.map((r) => hydrateWithCanonical(holdingRowToObj(r), { fxRate: fx, isHolding: true, map: cMap })),
+    holdings,
   };
 }
 

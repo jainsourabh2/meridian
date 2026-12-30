@@ -137,12 +137,14 @@ export function scoreStockWithProfile(stock, profile) {
   const pe = peM.status === 'ok' ? peM.val : null;
   const pb = pbM.status === 'ok' ? pbM.val : null;
   const divY = readTypedMetric(f, 'divYield').val;
-  const roe = readTypedMetric(f, 'roe').val;
-  const roce = readTypedMetric(f, 'roce').val;
+  const roeM = readTypedMetric(f, 'roe');
+  const roe = roeM.status === 'distorted' ? null : roeM.val;
+  const roceM = readTypedMetric(f, 'roce');
+  const roce = roceM.status === 'bank' || roceM.status === 'distorted' ? null : roceM.val;
   const opm = readTypedMetric(f, 'opm').val;
   const revG = readTypedMetric(f, 'revGrowth').val;
   const patM = readTypedMetric(f, 'patGrowth');
-  const patG = patM.val;
+  const patG = patM.status === 'distorted' || patM.status === 'loss' || peM.status === 'distorted' ? null : patM.val;
   const deM = readTypedMetric(f, 'de');
   const de = deM.val;
 
@@ -266,6 +268,10 @@ export function scoreStockWithProfile(stock, profile) {
     finalTech = clamp(finalScore - finalFund, 0, techMaxR);
   }
   let finalSig = signalFromScore(finalScore);
+  // ETFs never receive Strong Buy (matches Python metrics.py ETF cap)
+  if (isEtf && finalSig === 'Strong Buy') {
+    finalSig = 'Buy';
+  }
   const applyCap = (capMax) => {
     if (finalScore > capMax) finalScore = capMax;
     if (finalTech > finalScore) finalTech = finalScore;
@@ -289,6 +295,14 @@ export function scoreStockWithProfile(stock, profile) {
       finalSig = 'Hold';
     }
   }
+  const pillarContrib = {};
+  for (const p of SCORING_PILLARS) {
+    pillarContrib[p.key] = {
+      score: round1((pillars[p.key] * w[p.key]) / 100),
+      max: round1(w[p.key]),
+      label: p.label,
+    };
+  }
   return {
     score: finalScore,
     signal: finalSig,
@@ -297,6 +311,8 @@ export function scoreStockWithProfile(stock, profile) {
     fundMax: fundMaxR,
     techMax: techMaxR,
     delta: Number.isFinite(baseScore) ? finalScore - Math.round(baseScore) : 0,
+    profileLabel: SCORING_PRESETS[resolved.preset]?.label || 'Custom Weights',
+    pillarContrib,
   };
 }
 
@@ -319,6 +335,8 @@ export function applyScoringProfileToStocks(items, scoringProfile) {
       fundMax: res.fundMax,
       techMax: res.techMax,
       scoreDelta: res.delta,
+      scoringProfileLabel: res.profileLabel,
+      scoringProfileBreakdown: res.pillarContrib,
     };
   });
 }

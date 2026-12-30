@@ -402,12 +402,13 @@ export async function exchangeKiteRequestToken(rawInput) {
 
 /**
  * Fetch batched live OHLC quotes (up to 450 instruments per HTTP call) from api.kite.trade/quote/ohlc.
+ * Supports equities (NSE:RELIANCE) and NSE indices (NSE:NIFTY 50, NSE:NIFTY 100, NSE:NIFTY 500, NSE:NIFTY BANK, NSE:INDIA VIX).
  */
 export async function fetchKiteOhlcQuotes(instruments = []) {
   const cleanList = [...new Set(
     (Array.isArray(instruments) ? instruments : [])
-      .map((s) => String(s || '').trim().toUpperCase())
-      .filter((s) => KITE_INSTRUMENT_RE.test(s))
+      .map((s) => String(s || '').trim().toUpperCase().replace(/\s+/g, ' '))
+      .filter((s) => KITE_QUOTE_INSTRUMENT_RE.test(s))
   )];
   if (!cleanList.length) return { ok: true, data: {} };
 
@@ -579,16 +580,217 @@ export async function fetchKiteHistoricalCandles(instrumentToken, interval = '5m
   return { ok: true, candles };
 }
 
+const EQUITY_INST_SYNC_META_KEY = 'kite_equity_instruments_day';
+let inflightEquityInstSync = null;
+
+function parseSimpleCsvLine(line) {
+  const cols = [];
+  let cur = '';
+  let inQ = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQ && line[i + 1] === '"') {
+        cur += '"';
+        i += 1;
+      } else {
+        inQ = !inQ;
+      }
+    } else if (ch === ',' && !inQ) {
+      cols.push(cur);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  cols.push(cur);
+  return cols;
+}
+
+/**
+ * Fetch official daily NSE or BSE instruments CSV dump from api.kite.trade/instruments/{exch}.
+ */
+export async function fetchKiteEquityInstrumentsCsv(exch = 'NSE') {
+  const safeExch = String(exch || 'NSE').trim().toUpperCase();
+  if (safeExch !== 'NSE' && safeExch !== 'BSE') {
+    return { ok: false, status: 400, error: 'Unsupported exchange for Kite instruments sync.' };
+  }
+  const st = readKiteStateInternal();
+  const headers = { 'X-Kite-Version': '3', Accept: 'text/csv,*/*' };
+  if (st.sessionActive && st.apiKey && st.accessToken) {
+    headers.Authorization = `token ${st.apiKey}:${st.accessToken}`;
+  }
+  try {
+    const target = await resolveKiteApiTarget(`/instruments/${safeExch}`);
+    const resp = await requestPinnedHttps(target, {
+      method: 'GET',
+      headers,
+      timeoutMs: 20_000,
+      maxBytes: 24 * 1024 * 1024,
+    });
+    if (!resp.ok || !resp.text || !resp.text.includes('instrument_token')) {
+      return {
+        ok: false,
+        status: resp.status || 502,
+        error: `Kite ${safeExch} instruments download failed (HTTP ${resp.status || 502}).`,
+      };
+    }
+    return { ok: true, csv: resp.text };
+  } catch (err) {
+    cachedKiteTarget = { target: null, expiresAt: 0 };
+    return {
+      ok: false,
+      status: 502,
+      error: String(err?.message || `Kite ${safeExch} instruments request failed.`).slice(0, 180),
+    };
+  }
+}
+
+/**
+ * Keep the local SQLite instruments table (NSE & BSE equities + NSE indices) fresh from
+ * Zerodha Kite Connect /instruments/NSE & /instruments/BSE (at most once per IST day unless forced).
+ */
+export async function ensureKiteEquityInstrumentsFresh({ force = false } = {}) {
+  if (!isKiteSessionActive()) return { ok: false, skipped: true };
+  const today = getIstDateAndHhmm(new Date()).day;
+  if (!force && typeof store.getMeta === 'function') {
+    const lastDay = String(store.getMeta(EQUITY_INST_SYNC_META_KEY) || '');
+    if (lastDay === today) return { ok: true, cached: true, day: today };
+  }
+  if (inflightEquityInstSync) return inflightEquityInstSync;
+  inflightEquityInstSync = (async () => {
+    const toUpsert = [];
+    for (const exch of ['NSE', 'BSE']) {
+      const dl = await fetchKiteEquityInstrumentsCsv(exch);
+      if (!dl.ok || !dl.csv) continue;
+      const lines = dl.csv.split(/\r?\n/);
+      if (lines.length < 2) continue;
+      const hdr = parseSimpleCsvLine(lines[0]).map((h) => h.trim().toLowerCase());
+      const iTok = hdr.indexOf('instrument_token');
+      const iSym = hdr.indexOf('tradingsymbol');
+      const iName = hdr.indexOf('name');
+      const iType = hdr.indexOf('instrument_type');
+      const iSeg = hdr.indexOf('segment');
+      if (iTok < 0 || iSym < 0) continue;
+      for (let i = 1; i < lines.length; i += 1) {
+        const line = lines[i];
+        if (!line) continue;
+        const cols = parseSimpleCsvLine(line);
+        const sym = String(cols[iSym] || '').trim().toUpperCase();
+        const tok = Math.trunc(optNum(cols[iTok]) ?? 0);
+        const itype = iType >= 0 ? String(cols[iType] || '').trim().toUpperCase() : 'EQ';
+        const seg = iSeg >= 0 ? String(cols[iSeg] || '').trim().toUpperCase() : '';
+        if (!sym || !Number.isInteger(tok) || tok <= 0) continue;
+        const isIdx = seg === 'INDICES' || (exch === 'NSE' && /^(?:NIFTY\s|INDIA VIX)/.test(sym));
+        if (itype !== 'EQ' && !isIdx) continue;
+        const name = (iName >= 0 ? String(cols[iName] || '').trim() : '') || sym;
+        const isClean = !isIdx && /^[A-Z0-9][A-Z0-9&_-]{0,20}$/.test(sym);
+        toUpsert.push({ sym, exch, name, token: tok, clean: isClean });
+      }
+    }
+    if (toUpsert.length >= 1000 && typeof store.upsertInstrumentsBatch === 'function') {
+      const res = store.upsertInstrumentsBatch(toUpsert);
+      if (typeof store.setMeta === 'function') {
+        store.setMeta(EQUITY_INST_SYNC_META_KEY, today);
+      }
+      return { ok: true, cached: false, day: today, upserted: res.upserted };
+    }
+    return { ok: false, upserted: 0 };
+  })().finally(() => {
+    inflightEquityInstSync = null;
+  });
+  return inflightEquityInstSync;
+}
+
+/**
+ * Fetch live Kite Connect OHLC quotes + 5-day historical sparkline for mapped Indian benchmarks
+ * (e.g. [{ alias: '^NSEI', kiteKey: 'NSE:NIFTY 50' }, { alias: '^NSEBANK', kiteKey: 'NSE:NIFTY BANK' }, { alias: '^INDIAVIX', kiteKey: 'NSE:INDIA VIX' }]).
+ */
+export async function fetchKiteIndexQuotesWithSparkline(mappings = []) {
+  if (!isKiteSessionActive() || !Array.isArray(mappings) || !mappings.length) {
+    return { ok: false, quotes: {} };
+  }
+  const kiteKeys = mappings.map((m) => m.kiteKey).filter(Boolean);
+  const qResp = await fetchKiteOhlcQuotes(kiteKeys);
+  if (!qResp.ok || !isPlainObject(qResp.data)) {
+    return { ok: false, tokenExpired: qResp.tokenExpired, quotes: {} };
+  }
+  const out = Object.create(null);
+  const nowIso = new Date().toISOString();
+  const todayIst = getIstDateAndHhmm(new Date()).day;
+
+  for (const m of mappings) {
+    const row = qResp.data[m.kiteKey];
+    if (!isPlainObject(row)) continue;
+    const price = optNum(row.last_price);
+    if (price == null || price <= 0) continue;
+    const ohlc = isPlainObject(row.ohlc) ? row.ohlc : {};
+    const tok = Math.trunc(optNum(row.instrument_token) ?? 0);
+    let sparkline = [];
+    let firstClose = null;
+    let prevClose = optNum(ohlc.close);
+    let sessionDate = todayIst;
+
+    if (tok > 0) {
+      try {
+        const okSlot = await scheduleKiteHistoricalSlot();
+        if (okSlot) {
+          const hist = await fetchKiteHistoricalCandles(tok, 'day', { lookbackDays: 12 });
+          if (hist.ok && Array.isArray(hist.candles) && hist.candles.length) {
+            const parsed = parseKiteDailyCandles(hist.candles).slice(-6);
+            if (parsed.length) {
+              sparkline = parsed.map((c) => Number(c.close.toFixed(4)));
+              firstClose = parsed[0].close;
+              const lastBar = parsed[parsed.length - 1];
+              sessionDate = lastBar.date || todayIst;
+              if (prevClose == null || prevClose <= 0) {
+                prevClose = parsed.length >= 2 ? parsed[parsed.length - 2].close : lastBar.close;
+              }
+              const priceRounded = Number(price.toFixed(4));
+              if (Math.abs(sparkline[sparkline.length - 1] - price) / price > 0.0001) {
+                sparkline[sparkline.length - 1] = priceRounded;
+              }
+            }
+          }
+        }
+      } catch {}
+    }
+
+    if (prevClose == null || prevClose <= 0) prevClose = price;
+    if (!sparkline.length) sparkline = [Number(prevClose.toFixed(4)), Number(price.toFixed(4))];
+    if (firstClose == null || firstClose <= 0) firstClose = prevClose;
+
+    const change = price - prevClose;
+    const changePct = prevClose > 0 ? ((price - prevClose) / prevClose) * 100 : 0;
+    const fiveDayPct = firstClose > 0 ? ((price - firstClose) / firstClose) * 100 : changePct;
+
+    out[m.alias] = {
+      sym: m.alias,
+      price,
+      prevClose,
+      change,
+      changePct,
+      fiveDayPct,
+      sparkline,
+      asOf: nowIso,
+      sessionDate,
+      currency: 'INR',
+      source: 'kite',
+    };
+  }
+  return { ok: Object.keys(out).length > 0, quotes: out };
+}
+
 /**
  * Fetch official split-adjusted 1Y daily OHLCV bars from Kite Connect for a batch of Indian symbols,
  * paced strictly under Zerodha's 3 requests/second Historical API limit via the shared slot pacer.
  */
-export async function fetchKiteDailyCandlesBatch(symExchList = [], { lookbackDays = 380, maxSymbols = 150, minBars = 25 } = {}) {
+export async function fetchKiteDailyCandlesBatch(symExchList = [], { lookbackDays = 380, maxSymbols = 150, minBars = 5 } = {}) {
   if (!isKiteSessionActive()) {
     return { ok: false, skipped: true, tokenExpired: false, candlesBySym: {}, fetched: 0, attempted: 0 };
   }
   const rawMax = optNum(maxSymbols);
-  const cap = Math.max(1, Math.min(300, Math.floor(rawMax != null && rawMax > 0 ? rawMax : 150)));
+  const cap = Math.max(1, Math.min(600, Math.floor(rawMax != null && rawMax > 0 ? rawMax : 150)));
   const nseMap = typeof store.getInstrumentTokenMap === 'function' ? store.getInstrumentTokenMap('NSE') : new Map();
   const bseMap = typeof store.getInstrumentTokenMap === 'function' ? store.getInstrumentTokenMap('BSE') : new Map();
 

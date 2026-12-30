@@ -1,6 +1,6 @@
 import * as store from '../../db.mjs';
 import { isUsHolding } from '../config.mjs';
-import { parseMetricNum } from '../../src/utils/format.js';
+import { comparableFundNum } from '../../src/utils/indicatorFundamentals.js';
 import { optNum } from '../../src/utils/safePrimitives.js';
 
 const r2 = (n) => (Number.isFinite(n) ? (Number(n.toFixed(2)) || 0) : 0);
@@ -205,11 +205,11 @@ export function runNiftyBacktest(rawInput = {}, getCachedIndexChartsAndBench) {
     const stRsi = numOpt(t.rsi);
     if (sector && st.sector !== sector) return false;
     if (minScore !== null && (stScore == null || stScore < minScore)) return false;
-    const roe = parseMetricNum(f.roe);
-    const pe = parseMetricNum(f.pe);
-    const de = parseMetricNum(f.de);
-    const opm = parseMetricNum(f.opm);
-    const revG = parseMetricNum(f.revGrowth);
+    const roe = comparableFundNum(f, 'roe');
+    const pe = comparableFundNum(f, 'pe');
+    const de = comparableFundNum(f, 'de');
+    const opm = comparableFundNum(f, 'opm');
+    const revG = comparableFundNum(f, 'revGrowth');
     if (minRoe !== null && (roe == null || roe < minRoe)) return false;
     if (maxPe !== null && (pe == null || pe <= 0 || pe > maxPe)) return false;
     if (maxDe !== null && (de == null || de < 0 || de > maxDe)) return false;
@@ -222,7 +222,7 @@ export function runNiftyBacktest(rawInput = {}, getCachedIndexChartsAndBench) {
   });
 
   matching.sort((a, b) => {
-    if (rankBy === 'roe') return (parseMetricNum(b.fundamentals?.roe) ?? -999) - (parseMetricNum(a.fundamentals?.roe) ?? -999);
+    if (rankBy === 'roe') return (comparableFundNum(b.fundamentals, 'roe') ?? -999) - (comparableFundNum(a.fundamentals, 'roe') ?? -999);
     if (rankBy === 'mcap') return (numOpt(b.mcapCr) ?? 0) - (numOpt(a.mcapCr) ?? 0);
     if (rankBy === 'ret1y') return (numOpt(b.tech?.ret1Y) ?? -999) - (numOpt(a.tech?.ret1Y) ?? -999);
     return (numOpt(b.score) ?? -1) - (numOpt(a.score) ?? -1) || (numOpt(b.mcapCr) ?? 0) - (numOpt(a.mcapCr) ?? 0);

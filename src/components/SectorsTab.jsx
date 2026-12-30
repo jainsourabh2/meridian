@@ -12,6 +12,7 @@ import {
   rowKeyOf,
 } from './SectorPeersColumns';
 import { fmtInr, fmtUsd, isUsHolding as isUs, parseMetricNum, resolveUsPositionUsd } from '../utils/format';
+import { comparableFundNum } from '../utils/indicatorFundamentals';
 import { safePositiveFx } from '../utils/safePrimitives';
 export { SECTOR_FAMILY, getRelatedSectorName, getSectorPeers, parseMetricNum };
 
@@ -161,8 +162,8 @@ export default function SectorsTab({
     }
     return {
       score: medianOf(sortedRows.map((s) => parseMetricNum(s.score))),
-      pe: medianOf(sortedRows.map((s) => { const n = parseMetricNum(s.fundamentals?.pe); return n !== null && n > 0 ? n : null; })),
-      roe: medianOf(sortedRows.map((s) => parseMetricNum(s.fundamentals?.roe))),
+      pe: medianOf(sortedRows.map((s) => comparableFundNum(s.fundamentals, 'pe'))),
+      roe: medianOf(sortedRows.map((s) => comparableFundNum(s.fundamentals, 'roe'))),
       rsi: medianOf(sortedRows.map((s) => parseMetricNum(s.tech?.rsi))),
       ret1Y: medianOf(sortedRows.map((s) => parseMetricNum(s.tech?.ret1Y))),
       cur: sortedRows.reduce((a, s) => a + (s.cur || 0), 0),

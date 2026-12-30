@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -5,10 +6,17 @@ import * as store from '../../db.mjs';
 import { detectChartPatterns } from '../../src/utils/chartPatterns.js';
 import { optNum } from '../../src/utils/safePrimitives.js';
 import { ROOT } from '../config.mjs';
-import { buildSafeChildEnv, checkRateLimit, isAdminSession, readBody } from '../security.mjs';
+import { buildSafeChildEnv, checkRateLimit, isAdminSession, makeTempJsonPath, readBody, unlinkTempFiles } from '../security.mjs';
 import { isPlainObject, parsePythonJsonTail, sendJson } from './http.mjs';
+import {
+  ensureKiteEquityInstrumentsFresh,
+  fetchKiteDailyCandlesBatch,
+  fetchKiteOhlcQuotes,
+  isKiteSessionActive,
+} from './kiteConnect.mjs';
 
 const execFileAsync = promisify(execFile);
+const KITE_NIFTY_BENCHMARKS = ['NSE:NIFTY 50', 'NSE:NIFTY 100', 'NSE:NIFTY 500'];
 
 export function createIndexRefresher({ scriptName, logTag, rateKey, globalPriceRateKey, getStatus, marketCode, label }) {
   let activePromise = null;
@@ -22,12 +30,56 @@ export function createIndexRefresher({ scriptName, logTag, rateKey, globalPriceR
     }
     const timeout = safeMode === 'full' ? 360_000 : 35_000;
     activeRefreshMode = safeMode;
-    const p = execFileAsync(
-      'python3',
-      [path.join(ROOT, scriptName), '--mode', safeMode],
-      { timeout, maxBuffer: 4 * 1024 * 1024, env: buildSafeChildEnv() }
-    )
-      .then(({ stdout }) => {
+    const p = (async () => {
+      let kiteTmp = null;
+      let kiteDailyTmp = null;
+      const pyArgs = [path.join(ROOT, scriptName), '--mode', safeMode];
+      try {
+        // For India Nifty 500 refreshes (both fast prices and full EOD), pull authoritative live NSE OHLC
+        // (including Nifty 50 / 100 / 500 benchmarks) and split-adjusted 1Y daily OHLCV directly from
+        // Zerodha Kite Connect when the daily session is active, falling back to Bhavcopy/TickerTape/Yahoo only when needed.
+        if (marketCode === 'IN' && isKiteSessionActive()) {
+          try {
+            if (safeMode === 'full') {
+              await ensureKiteEquityInstrumentsFresh().catch(() => null);
+            }
+            const idxRows = store.getIndexStocks('NIFTY500') || [];
+            const equitySyms = idxRows
+              .map((r) => String(r?.sym || '').trim().toUpperCase())
+              .filter((s) => /^[A-Z0-9][A-Z0-9._&-]{0,23}$/.test(s));
+            const instruments = [
+              ...KITE_NIFTY_BENCHMARKS,
+              ...equitySyms.map((s) => `NSE:${s}`),
+            ];
+            if (instruments.length) {
+              const kq = await fetchKiteOhlcQuotes(instruments);
+              if (kq?.ok && kq.data && Object.keys(kq.data).length > 0) {
+                kiteTmp = makeTempJsonPath('meridian-kite-nifty');
+                fs.writeFileSync(kiteTmp, JSON.stringify({ data: kq.data }), { encoding: 'utf8', mode: 0o600 });
+                pyArgs.push(`--kite-ohlc-file=${kiteTmp}`);
+              }
+            }
+            if (safeMode === 'full' && equitySyms.length) {
+              const batch = await fetchKiteDailyCandlesBatch(equitySyms, {
+                lookbackDays: 380,
+                maxSymbols: 550,
+                minBars: 5,
+              });
+              if (batch?.fetched > 0) {
+                kiteDailyTmp = makeTempJsonPath('meridian-kite-nifty-daily');
+                fs.writeFileSync(kiteDailyTmp, JSON.stringify(batch.candlesBySym), { encoding: 'utf8', mode: 0o600 });
+                pyArgs.push(`--kite-daily-file=${kiteDailyTmp}`);
+              }
+            }
+          } catch (err) {
+            console.error(`[${logTag}:kite]`, err?.message || err);
+          }
+        }
+        const { stdout } = await execFileAsync(
+          'python3',
+          pyArgs,
+          { timeout, maxBuffer: 4 * 1024 * 1024, env: buildSafeChildEnv() }
+        );
         const tail = parsePythonJsonTail(stdout, store.safeJsonReviver);
         const parsed = tail.ok ? tail.data : null;
         if (isPlainObject(parsed) && parsed.ok === true) return parsed;
@@ -36,17 +88,17 @@ export function createIndexRefresher({ scriptName, logTag, rateKey, globalPriceR
           mode: safeMode,
           error: (typeof parsed?.error === 'string' && parsed.error) || `Could not parse ${label} refresh output.`,
         };
-      })
-      .catch((err) => {
+      } catch (err) {
         console.error(`[${logTag}:${safeMode}]`, err?.message || err);
         return { ok: false, mode: safeMode, error: `Could not refresh ${label} index data right now.` };
-      })
-      .finally(() => {
+      } finally {
+        unlinkTempFiles(kiteTmp, kiteDailyTmp);
         if (activePromise === p) {
           activePromise = null;
           activeRefreshMode = null;
         }
-      });
+      }
+    })();
     activePromise = p;
     return p;
   }

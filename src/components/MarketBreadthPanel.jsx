@@ -124,14 +124,14 @@ export default function MarketBreadthPanel({ pricesEpoch = 0, onToast }) {
             <div className="admin-kpi">
               <span>Median RSI &amp; Score</span>
               <strong>RSI {active.medianRsi ?? '-'}</strong>
-              <small>{active.overbought} OB (≥70) · {active.oversold} OS (≤35) · Avg {active.avgScore ?? '-'}</small>
+              <small>{active.overbought} OB (≥70) · {active.oversold} OS (&lt;35) · Avg {active.avgScore ?? '-'}</small>
             </div>
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: 12, padding: 12, border: '1px solid var(--border)', borderRadius: 10 }}>
-            <GaugeRow label="Above 20 DMA (Short-term)" pct={active.above20Pct} detail={`${active.aboveSma20}/${active.total}`} />
-            <GaugeRow label="Above 50 DMA (Intermediate)" pct={active.above50Pct} detail={`${active.aboveSma50}/${active.total}`} />
-            <GaugeRow label="Above 200 DMA (Primary Trend)" pct={active.above200Pct} detail={`${active.aboveSma200}/${active.total}`} />
+            <GaugeRow label="Above 20 DMA (Short-term)" pct={active.above20Pct} detail={`${active.aboveSma20}/${active.sma20Denom ?? active.total}`} />
+            <GaugeRow label="Above 50 DMA (Intermediate)" pct={active.above50Pct} detail={`${active.aboveSma50}/${active.sma50Denom ?? active.total}`} />
+            <GaugeRow label="Above 200 DMA (Primary Trend)" pct={active.above200Pct} detail={`${active.aboveSma200}/${active.sma200Denom ?? active.total}`} />
           </div>
 
           <div>

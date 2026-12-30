@@ -266,7 +266,7 @@ export default function IntelligenceTab({ portfolio, marketFilter = 'ALL', fxRat
             ) : subTab === 'hedge' ? (
               <OptionsHedgePanel portfolio={portfolio} />
             ) : (
-              <IntelligenceStyleBoxSection holdings={holdings} />
+              <IntelligenceStyleBoxSection holdings={holdings} fxRate={safeFx} />
             )}
           </Suspense>
         )}

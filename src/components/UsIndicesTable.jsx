@@ -5,6 +5,7 @@ import RangeBar from './RangeBar';
 import CompanyHoverCard from './CompanyHoverCard';
 import { FundamentalIndicatorCells, IndicatorHeaders, TechnicalIndicatorCells } from './IndicatorCells';
 import { deriveFundamentals } from '../utils/indicatorCatalog';
+import { formatStoredFund } from '../utils/indicatorFundamentals';
 import { fmtPct, fmtPrice, fmtUsd, signalClass } from '../utils/format';
 import { useProgressiveSlice } from '../hooks/useProgressiveSlice';
 
@@ -182,9 +183,9 @@ const UsIndicesTable = memo(function UsIndicesTable({
                       </span>
                     ) : '-'}
                   </td>
-                  <td className="r num">{f.pe || '-'}</td>
-                  <td className="r num">{f.roe || '-'}</td>
-                  <td className={`r num ${t.rsi != null && t.rsi < 35 ? 'pos' : t.rsi != null && t.rsi >= 70 ? 'neg' : ''}`}>{t.rsi != null ? Math.round(t.rsi) : '-'}</td>
+                  <td className="r num">{formatStoredFund('pe', st)}</td>
+                  <td className="r num">{formatStoredFund('roe', st)}</td>
+                  <td className={`r num ${t.rsi != null && t.rsi < 35 ? 'neg' : t.rsi != null && t.rsi >= 60 ? 'pos' : ''}`}>{t.rsi != null ? Math.round(t.rsi) : '-'}</td>
                   <td className={`r num ${t.ret1Y == null ? 'muted' : t.ret1Y >= 0 ? 'pos' : 'neg'}`}>{t.ret1Y != null ? fmtPct(t.ret1Y) : '-'}</td>
                   <td className="r" style={{ whiteSpace: 'nowrap' }}>
                     <div style={{ display: 'inline-flex', gap: 4 }}>

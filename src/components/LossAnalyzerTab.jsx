@@ -6,6 +6,7 @@ import BrokerIcons from './BrokerIcons';
 import CompanyHoverCard from './CompanyHoverCard';
 import UpgradeIdeasPanel from './UpgradeIdeasPanel';
 import { dayMoveInfo, fmtInr, fmtLakh, fmtPct, fmtPrice, fmtQty, fmtUsd, isIpoStub, isUsHolding as isUs, resolveUsPositionUsd, resolveUsdPrice, signalClass } from '../utils/format';
+import { formatStoredFund } from '../utils/indicatorFundamentals';
 import { safePositiveFx } from '../utils/safePrimitives';
 
 function SlCellInput({ sym, sl, showUsd, safeFx, isCustom, onUpdateSl }) {
@@ -383,7 +384,7 @@ export default function LossAnalyzerTab({
               <th className="r">LTP / Avg</th>
               <th className="r">P&amp;L</th>
               <th className="r"><InfoTip id="rsi">RSI</InfoTip></th>
-              <th className="r"><InfoTip id="support">S2 / S1</InfoTip></th>
+              <th className="r"><InfoTip id="support">S1 / S2</InfoTip></th>
               <th className="c"><InfoTip id="rangeBar">SL · S1 · LTP · R1</InfoTip></th>
               <th className="r"><InfoTip id="resistance">R1 / R2</InfoTip></th>
               <th className="r"><InfoTip id="sl">Stop-loss ({marketFilter === 'US' && usCurrency === 'USD' ? '$' : marketFilter === 'IN' ? '₹' : '₹/$'})</InfoTip></th>
@@ -488,8 +489,8 @@ export default function LossAnalyzerTab({
                       </div>
                     </td>
                     <td className="r num">
-                      <div>{l.fundamentals?.pe ?? '-'}</div>
-                      <div className="muted" style={{ fontSize: 'var(--text-xs)' }}>{l.fundamentals?.roe ?? '-'}</div>
+                      <div>{formatStoredFund('pe', l)}</div>
+                      <div className="muted" style={{ fontSize: 'var(--text-xs)' }}>{formatStoredFund('roe', l)}</div>
                     </td>
                     <td>
                       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2 }}>

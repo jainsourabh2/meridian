@@ -428,6 +428,7 @@ export default function CompareTab({
     fxRate: safeFx,
     shareOpen,
     privacyMode,
+    hiddenIndicators,
     onToast,
   });
 

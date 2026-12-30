@@ -1,18 +1,106 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import * as store from '../../db.mjs';
-import { isUsExchange } from '../config.mjs';
+import { ROOT, isUsExchange } from '../config.mjs';
 import { buildWatchlistPrompt, createAntigravityConversation } from '../prompts.mjs';
 import {
+  buildSafeChildEnv,
   checkRateLimit,
   isAdminSession,
+  makeTempJsonPath,
   patternsCache,
   readBody,
   sanitizeExch,
+  sanitizeSub,
   sanitizeSym,
   unlinkTempFiles,
 } from '../security.mjs';
 import { isPlainObject, parseOptionalMarket, sendJson } from '../utils/http.mjs';
 import { sendVersionedJson } from '../utils/responseCache.mjs';
+import {
+  ensureKiteEquityInstrumentsFresh,
+  fetchKiteDailyCandlesBatch,
+  fetchKiteOhlcQuotes,
+  isKiteSessionActive,
+} from '../utils/kiteConnect.mjs';
 import { refreshKiteTickerSubscriptions } from '../utils/kiteTicker.mjs';
+import { optNum } from '../../src/utils/safePrimitives.js';
+
+const execFileAsync = promisify(execFile);
+
+async function fetchIndianWatchlistDirectlyViaKite(inSymbols, sub) {
+  if (!inSymbols.length || !isKiteSessionActive()) {
+    return { fetched: [], remaining: inSymbols };
+  }
+  await ensureKiteEquityInstrumentsFresh().catch(() => null);
+  const nseMap = typeof store.getInstrumentTokenMap === 'function' ? store.getInstrumentTokenMap('NSE') : new Map();
+  const bseMap = typeof store.getInstrumentTokenMap === 'function' ? store.getInstrumentTokenMap('BSE') : new Map();
+
+  const quoteInstruments = [];
+  for (const s of inSymbols) {
+    const pref = s.exch === 'BSE' ? 'BSE' : 'NSE';
+    const alt = pref === 'BSE' ? 'NSE' : 'BSE';
+    quoteInstruments.push(`${pref}:${s.sym}`);
+    quoteInstruments.push(`${alt}:${s.sym}`);
+  }
+  const [ohlcRes, dailyRes] = await Promise.all([
+    fetchKiteOhlcQuotes(quoteInstruments).catch(() => ({ ok: false, data: {} })),
+    fetchKiteDailyCandlesBatch(inSymbols, { lookbackDays: 380, maxSymbols: 20, minBars: 5 }).catch(() => ({ ok: false, candlesBySym: {} })),
+  ]);
+  const ohlcData = ohlcRes?.ok && isPlainObject(ohlcRes.data) ? ohlcRes.data : {};
+  const dailyMap = dailyRes?.candlesBySym || {};
+  const safeSub = sanitizeSub(sub);
+  if (!safeSub) return { fetched: [], remaining: inSymbols };
+
+  const fetched = [];
+  const remaining = [];
+  for (const s of inSymbols) {
+    const pref = s.exch === 'BSE' ? 'BSE' : 'NSE';
+    const alt = pref === 'BSE' ? 'NSE' : 'BSE';
+    const qPref = ohlcData[`${pref}:${s.sym}`];
+    const qAlt = ohlcData[`${alt}:${s.sym}`];
+    const chosenExch = qPref?.last_price > 0 ? pref : (qAlt?.last_price > 0 ? alt : pref);
+    const q = chosenExch === pref ? qPref : qAlt;
+    const candles = dailyMap[s.sym] || dailyMap[`${s.sym}-BE`] || [];
+    const ltp = optNum(q?.last_price) ?? (candles.length ? optNum(candles[candles.length - 1]?.close) : null);
+    const prevClose = optNum(q?.ohlc?.close) ?? (candles.length >= 2 ? optNum(candles[candles.length - 2]?.close) : ltp);
+    if (!candles.length || ltp == null || ltp <= 0) {
+      remaining.push(s);
+      continue;
+    }
+    const bare = s.sym.endsWith('-BE') ? s.sym.slice(0, -3) : s.sym;
+    const tok = optNum(q?.instrument_token)
+      ?? (chosenExch === 'BSE' ? (bseMap.get(s.sym) || bseMap.get(bare)) : (nseMap.get(s.sym) || nseMap.get(bare)))
+      ?? 0;
+    let candlesTmp = null;
+    try {
+      candlesTmp = makeTempJsonPath('meridian-wl-kite');
+      fs.writeFileSync(candlesTmp, JSON.stringify(candles), { encoding: 'utf8', mode: 0o600 });
+      const pyArgs = [
+        path.join(ROOT, 'save_watchlist_item.py'),
+        '--sym', s.sym,
+        '--exch', chosenExch,
+        '--token', String(Math.max(0, Math.trunc(tok))),
+        '--ltp', String(ltp),
+        '--prev-close', String(prevClose != null && prevClose > 0 ? prevClose : ltp),
+        '--candles-file', candlesTmp,
+        '--tech-source', 'kite',
+        '--fetch-screener',
+        '--user-sub', safeSub,
+      ];
+      await execFileAsync('python3', pyArgs, { timeout: 30_000, maxBuffer: 2 * 1024 * 1024, env: buildSafeChildEnv() });
+      fetched.push(s.sym);
+    } catch (err) {
+      console.error(`[watchlist:kite-direct:${s.sym}]`, err?.message || err);
+      remaining.push(s);
+    } finally {
+      unlinkTempFiles(candlesTmp);
+    }
+  }
+  return { fetched, remaining };
+}
 
 export async function handleWatchlistRoutes(req, res, url, { session, sub }) {
   if (req.method === 'POST' && url.pathname === '/api/watchlist/fetch') {
@@ -54,12 +142,42 @@ export async function handleWatchlistRoutes(req, res, url, { session, sub }) {
     if (!symbols.length) {
       return sendJson(res, { ok: false, error: 'No valid symbols provided' }, 400);
     }
+
+    // Kite-first path for Indian watchlist stocks: fetch live OHLC + 1Y daily candles directly from Zerodha Kite Connect
+    // and coherent TTM fundamentals from Screener.in (~2-4s, no external MCP conversation required).
+    const inSymbols = symbols.filter((s) => s.market === 'IN');
+    const usSymbols = symbols.filter((s) => s.market !== 'IN');
+    let directFetched = [];
+    let fallbackSymbols = [...usSymbols];
+    if (inSymbols.length && isKiteSessionActive()) {
+      const kiteRes = await fetchIndianWatchlistDirectlyViaKite(inSymbols, sub);
+      directFetched = kiteRes.fetched;
+      fallbackSymbols = [...kiteRes.remaining, ...usSymbols];
+      if (directFetched.length) {
+        patternsCache.delete(sub);
+        refreshKiteTickerSubscriptions();
+      }
+    } else {
+      fallbackSymbols = symbols;
+    }
+
+    if (!fallbackSymbols.length && directFetched.length) {
+      return sendJson(res, {
+        ok: true,
+        directKite: true,
+        autoTriggered: false,
+        fetched: directFetched,
+        source: 'Zerodha Kite Connect + Screener.in',
+        watchlist: store.getWatchlist(sub),
+      });
+    }
+
     const tempFiles = [];
-    const prompt = buildWatchlistPrompt(symbols, sub, { tempFiles });
+    const prompt = buildWatchlistPrompt(fallbackSymbols, sub, { tempFiles });
     let result;
     try {
       result = await createAntigravityConversation({
-        title: `Meridian fetch: ${symbols.map((s) => s.sym).join(', ').slice(0, 60)}`,
+        title: `Meridian fetch: ${fallbackSymbols.map((s) => s.sym).join(', ').slice(0, 60)}`,
         tags: ['meridian', 'watchlist'],
         prompt,
       });
@@ -78,14 +196,17 @@ export async function handleWatchlistRoutes(req, res, url, { session, sub }) {
         const isUs = hasUsDot ? true : (hasInDot ? false : (mktU === 'US' || (mktU !== 'IN' && isUsExchange(s?.exch))));
         return `${isUs ? 'US' : 'IN'}:${sym.replace(/\.(?:US|IN|NS|BO)$/i, '')}`;
       };
-      const keySet = new Set(symbols.map(keyOf));
+      const keySet = new Set(fallbackSymbols.map(keyOf));
       const updated = (wl.items || []).map((it) =>
         keySet.has(keyOf(it)) ? { ...it, status: 'fetching', conversationId: result.conversationId, error: null } : it
       );
       store.saveWatchlist(sub, updated);
       patternsCache.delete(sub);
     }
-    return sendJson(res, result);
+    return sendJson(res, {
+      ...result,
+      ...(directFetched.length ? { directKite: true, fetched: directFetched, watchlist: store.getWatchlist(sub) } : {}),
+    });
   }
 
   if (req.method === 'GET' && url.pathname === '/api/watchlist') {

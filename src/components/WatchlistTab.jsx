@@ -5,6 +5,7 @@ import CompanyHoverCard from './CompanyHoverCard';
 import WatchlistAddBar from './WatchlistAddBar';
 import { apiGet } from '../utils/api';
 import { dayMoveInfo, fmtPct, fmtPrice, fmtUsd, isUsHolding, resolveUsdPrice, signalClass } from '../utils/format';
+import { formatStoredFund } from '../utils/indicatorFundamentals';
 import { optNum, safePositiveFx } from '../utils/safePrimitives';
 import { useMountedRef } from '../hooks/useMountedRef';
 
@@ -370,8 +371,8 @@ export default function WatchlistTab({
                       <td className="r num">
                         {isReady ? (
                           <>
-                            <div>{f.pe || '-'}</div>
-                            <div className="muted" style={{ fontSize: 'var(--text-xs)' }}>{f.roe || '-'}</div>
+                            <div>{formatStoredFund('pe', item)}</div>
+                            <div className="muted" style={{ fontSize: 'var(--text-xs)' }}>{formatStoredFund('roe', item)}</div>
                           </>
                         ) : '-'}
                       </td>

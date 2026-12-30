@@ -9,7 +9,7 @@ import { isPlainObject, parsePythonJsonTail } from './http.mjs';
 import { runNiftyRefresh, runUsRefresh } from './indexRefresher.mjs';
 import { invalidateUserCaches } from './userCacheCleanup.mjs';
 import { deliverNotificationText } from './channelDelivery.mjs';
-import { fetchKiteDailyCandlesBatch, isKiteSessionActive } from './kiteConnect.mjs';
+import { ensureKiteEquityInstrumentsFresh, fetchKiteDailyCandlesBatch, isKiteSessionActive } from './kiteConnect.mjs';
 import { shiftIsoDate } from './kiteParsers.mjs';
 import { getIstParts as getMarketIstParts, isTradingDayIso, isUsTradingDayIso } from '../../src/utils/marketClock.js';
 
@@ -158,9 +158,10 @@ async function runPortfolioIndicatorsPy({ userSub = '', market = 'ALL' } = {}) {
   let kiteDailyFetched = 0;
   if ((safeMkt === 'IN' || safeMkt === 'ALL') && isKiteSessionActive() && typeof store.listIndianPortfolioTargets === 'function') {
     try {
+      await ensureKiteEquityInstrumentsFresh().catch(() => null);
       const targets = store.listIndianPortfolioTargets(cleanSub, maxSyms);
       if (targets.length) {
-        const batch = await fetchKiteDailyCandlesBatch(targets, { lookbackDays: 380, maxSymbols: maxSyms });
+        const batch = await fetchKiteDailyCandlesBatch(targets, { lookbackDays: 380, maxSymbols: maxSyms, minBars: 5 });
         if (batch.fetched > 0) {
           kiteDailyTmp = makeTempJsonPath('meridian-kite-daily');
           fs.writeFileSync(kiteDailyTmp, JSON.stringify(batch.candlesBySym), { mode: 0o600 });

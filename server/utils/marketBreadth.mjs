@@ -89,7 +89,7 @@ export function computeMarketBreadth(stocks = [], { universe = 'NIFTY500', bench
     if (rsi != null) {
       rsis.push(rsi);
       if (rsi >= 70) overbought += 1;
-      if (rsi <= 35) oversold += 1;
+      if (rsi < 35) oversold += 1;
     }
     if (t.cross === 'Golden') goldenCross += 1;
     else if (t.cross === 'Death') deathCross += 1;
@@ -197,10 +197,13 @@ export function computeMarketBreadth(stocks = [], { universe = 'NIFTY500', bench
     advPct,
     adRatio,
     aboveSma20,
+    sma20Denom,
     above20Pct,
     aboveSma50,
+    sma50Denom,
     above50Pct,
     aboveSma200,
+    sma200Denom,
     above200Pct,
     near52wHigh,
     near52wLow,

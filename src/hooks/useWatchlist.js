@@ -230,6 +230,18 @@ export function useWatchlist({
             }
             const data = await resp.json().catch(() => ({}));
             if (!mountedRef.current || !authRef.current || ac.signal.aborted || reqEpoch !== getEpoch()) return;
+            if (resp.ok && data.ok && data.directKite && data.watchlist) {
+              clearApiCache();
+              mutationSeqRef.current += 1;
+              const nextWl = applyFetchingMeta(data.watchlist);
+              wlRef.current = nextWl;
+              confirmedWlRef.current = nextWl;
+              setWatchlistRaw(nextWl);
+              const fetchedSyms = Array.isArray(data.fetched) ? data.fetched : [];
+              if (fetchedSyms.length) {
+                showToast(`Fetched ${fetchedSyms.join(', ')} via Zerodha Kite Connect + Screener.in`);
+              }
+            }
             if (resp.ok && data.ok && data.autoTriggered) {
               const curByKey = new Map((wlRef.current.items || []).map((i) => [wlItemKey(i), i]));
               const liveSymbols = activeSymbols.filter((s) => {
@@ -258,7 +270,7 @@ export function useWatchlist({
               confirmedWlRef.current = stampFetching(confirmedWlRef.current);
               setWatchlistRaw(nextWl);
               showToast(`Fetching ${liveSymbols.map((s) => s.sym).join(', ')} via Antigravity...`);
-            } else {
+            } else if (!(resp.ok && data.ok && data.directKite)) {
               showToast('Auto-fetch unavailable — use Copy prompt below');
             }
           } catch (err) {

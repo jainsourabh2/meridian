@@ -10,6 +10,7 @@ import {
   resolveUsdPrice,
   signalClass,
 } from '../utils/format';
+import { comparableFundNum, formatStoredFund } from '../utils/indicatorFundamentals';
 import { optNum } from '../utils/safePrimitives';
 import { SECTOR_FAMILY, getRelatedSectorName, getSectorPeers } from '../utils/sectorHelpers';
 
@@ -31,7 +32,11 @@ export function medianOf(nums) {
 export function bestSymSet(rows, getter, mode) {
   if (!mode || rows.length < 2) return new Set();
   const valid = rows
-    .map((r) => ({ key: rowKeyOf(r), v: parseMetricNum(getter(r)) }))
+    .map((r) => {
+      const raw = getter(r);
+      if (typeof raw === 'string' && (raw.includes('*') || /\b(?:bank|nbfc|loss)\b/i.test(raw))) return { key: rowKeyOf(r), v: null };
+      return { key: rowKeyOf(r), v: parseMetricNum(raw) };
+    })
     .filter(({ v }) => v !== null && (mode === 'low_pos' ? v > 0 : mode === 'low_nonneg' ? v >= 0 : true));
   if (valid.length < 2) return new Set();
   const target = mode === 'high' ? Math.max(...valid.map((x) => x.v)) : Math.min(...valid.map((x) => x.v));
@@ -109,6 +114,16 @@ export function buildSectorPeerColumns(view, usCurrency, safeFx, techMax = 40) {
     return n != null ? <span className={n >= 0 ? 'pos' : 'neg'}>{n >= 0 ? `+${n.toFixed(2)}` : n.toFixed(2)}</span> : '-';
   };
 
+  const fundCol = (key, label, best, medFmt) => ({
+    key,
+    label,
+    tip: key,
+    best,
+    get: (s) => comparableFundNum(s.fundamentals, key),
+    render: (s) => formatStoredFund(key, s),
+    medFmt,
+  });
+
   if (view === 'fundamentals') {
     return [
       { key: 'score', label: 'Signal / Score', tip: 'signal', best: 'high', get: (s) => s.score, render: (s) => (
@@ -118,16 +133,16 @@ export function buildSectorPeerColumns(view, usCurrency, safeFx, techMax = 40) {
         </div>
       ) },
       { key: 'mcap', label: 'M.Cap', get: (s) => parseMcapCr(s, safeFx), render: (s) => s.fundamentals?.mcap || '-' },
-      { key: 'pe', label: 'P/E', tip: 'pe', best: 'low_pos', get: (s) => s.fundamentals?.pe, medFmt: (v) => fmtMed(v, 'x', 1) },
-      { key: 'pb', label: 'P/B', tip: 'pb', best: 'low_pos', get: (s) => s.fundamentals?.pb, medFmt: (v) => fmtMed(v, 'x', 1) },
-      { key: 'roe', label: 'ROE', tip: 'roe', best: 'high', get: (s) => s.fundamentals?.roe, medFmt: (v) => fmtMed(v, '%', 1) },
-      { key: 'roce', label: 'ROCE', tip: 'roce', best: 'high', get: (s) => s.fundamentals?.roce, medFmt: (v) => fmtMed(v, '%', 1) },
-      { key: 'de', label: 'D/E', tip: 'de', best: 'low_nonneg', get: (s) => s.fundamentals?.de, medFmt: (v) => fmtMed(v, '', 2) },
-      { key: 'divYield', label: 'Div %', tip: 'divYield', best: 'high', get: (s) => s.fundamentals?.divYield, medFmt: (v) => fmtMed(v, '%', 2) },
-      { key: 'opm', label: 'OPM', tip: 'opm', best: 'high', get: (s) => s.fundamentals?.opm, medFmt: (v) => fmtMed(v, '%', 1) },
-      { key: 'promoter', label: 'Promoter', tip: 'promoter', best: 'high', get: (s) => s.fundamentals?.promoter, medFmt: (v) => fmtMed(v, '%', 1) },
-      { key: 'revGrowth', label: 'Rev Gr', tip: 'revGrowth', best: 'high', get: (s) => s.fundamentals?.revGrowth, medFmt: (v) => fmtMed(v, '%', 1) },
-      { key: 'patGrowth', label: 'PAT Gr', tip: 'patGrowth', best: 'high', get: (s) => s.fundamentals?.patGrowth, medFmt: (v) => fmtMed(v, '%', 1) },
+      fundCol('pe', 'P/E', 'low_pos', (v) => fmtMed(v, 'x', 1)),
+      fundCol('pb', 'P/B', 'low_pos', (v) => fmtMed(v, 'x', 1)),
+      fundCol('roe', 'ROE', 'high', (v) => fmtMed(v, '%', 1)),
+      fundCol('roce', 'ROCE', 'high', (v) => fmtMed(v, '%', 1)),
+      fundCol('de', 'D/E', 'low_nonneg', (v) => fmtMed(v, '', 2)),
+      fundCol('divYield', 'Div %', 'high', (v) => fmtMed(v, '%', 2)),
+      fundCol('opm', 'OPM', 'high', (v) => fmtMed(v, '%', 1)),
+      fundCol('promoter', 'Promoter', 'high', (v) => fmtMed(v, '%', 1)),
+      fundCol('revGrowth', 'Rev Gr', 'high', (v) => fmtMed(v, '%', 1)),
+      fundCol('patGrowth', 'PAT Gr', 'high', (v) => fmtMed(v, '%', 1)),
     ];
   }
   if (view === 'technicals') {
@@ -155,11 +170,11 @@ export function buildSectorPeerColumns(view, usCurrency, safeFx, techMax = 40) {
         <span className="muted" style={{ fontSize: '0.68rem' }}>{s.score ?? '-'}/100</span>
       </div>
     ), medFmt: (v) => fmtMed(v, '/100', 0) },
-    { key: 'pe', label: 'P/E', tip: 'pe', best: 'low_pos', get: (s) => s.fundamentals?.pe, medFmt: (v) => fmtMed(v, 'x', 1) },
-    { key: 'pb', label: 'P/B', tip: 'pb', best: 'low_pos', get: (s) => s.fundamentals?.pb, medFmt: (v) => fmtMed(v, 'x', 1) },
-    { key: 'roe', label: 'ROE', tip: 'roe', best: 'high', get: (s) => s.fundamentals?.roe, medFmt: (v) => fmtMed(v, '%', 1) },
-    { key: 'roce', label: 'ROCE', tip: 'roce', best: 'high', get: (s) => s.fundamentals?.roce, medFmt: (v) => fmtMed(v, '%', 1) },
-    { key: 'de', label: 'D/E', tip: 'de', best: 'low_nonneg', get: (s) => s.fundamentals?.de, medFmt: (v) => fmtMed(v, '', 2) },
+    fundCol('pe', 'P/E', 'low_pos', (v) => fmtMed(v, 'x', 1)),
+    fundCol('pb', 'P/B', 'low_pos', (v) => fmtMed(v, 'x', 1)),
+    fundCol('roe', 'ROE', 'high', (v) => fmtMed(v, '%', 1)),
+    fundCol('roce', 'ROCE', 'high', (v) => fmtMed(v, '%', 1)),
+    fundCol('de', 'D/E', 'low_nonneg', (v) => fmtMed(v, '', 2)),
     { key: 'rsi', label: 'RSI', tip: 'rsi', get: (s) => s.tech?.rsi, render: (s) => fmtRoundInt(s.tech?.rsi), medFmt: (v) => fmtMed(v, '', 0) },
     { key: 'trend', label: 'Trend', align: 'l', get: (s) => s.tech?.trend || '', render: (s) => s.tech?.trend || '-' },
     { key: 'stDir', label: 'SuperTrend', tip: 'supertrend', align: 'l', get: (s) => s.tech?.stDir || '', render: (s) => s.tech?.stDir ? <span className={s.tech.stDir === 'Bullish' ? 'pos' : s.tech.stDir === 'Bearish' ? 'neg' : ''}>{s.tech.stDir}</span> : '-' },

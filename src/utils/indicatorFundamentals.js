@@ -56,6 +56,16 @@ export function readTypedMetric(fundamentals, key) {
   }
   if (key === 'patGrowth') {
     if (low.includes('loss')) return { val: null, status: 'loss' };
+    if (isDistortedPeText(s)) return { val: num, status: 'distorted' };
+    return { val: num, status: num != null ? 'ok' : 'na' };
+  }
+  if (key === 'roce') {
+    if (isDistortedPeText(s)) return { val: num, status: 'bank' };
+    return { val: num, status: num != null ? 'ok' : 'na' };
+  }
+  if (key === 'roe') {
+    if (isNegText(s) && num == null) return { val: null, status: 'negative' };
+    if (isDistortedPeText(s)) return { val: num, status: 'distorted' };
     return { val: num, status: num != null ? 'ok' : 'na' };
   }
   if (key === 'de') {
@@ -87,7 +97,7 @@ export function isLenderFinancial(stock) {
     && (roceM.status === 'bank' || String(f.roce || '').includes('*') || (deM.val != null && deM.val >= 2.0));
 }
 
-function formatStoredFund(id, st) {
+export function formatStoredFund(id, st) {
   const f = st?.fundamentals;
   const raw = f?.[id];
   const txt = cleanFundText(raw);
@@ -102,6 +112,31 @@ function formatStoredFund(id, st) {
     if (pgM.status === 'loss' || (peM.status === 'loss' && pgM.val != null && pgM.val > 0)) return 'Loss';
   }
   return txt;
+}
+
+const NON_COMPARABLE_STATUSES = new Set(['distorted', 'bank', 'nbfc', 'loss', 'etf', 'na']);
+
+/**
+ * Canonical comparable numeric reader for fundamental metrics.
+ * Returns null for non-comparable statuses (distorted `*` P/E or PAT, Bank ROCE `*`,
+ * NBFC/Bank D/E, loss-maker P/E or suppressed +PAT growth, negative equity D/E or P/B, ETFs, N/A)
+ * so tables, medians, sorts, screeners, and peer "Best" highlights stay 100% consistent.
+ */
+export function comparableFundNum(fundamentals, id) {
+  const f = fundamentals && typeof fundamentals === 'object' ? fundamentals : {};
+  const m = readTypedMetric(f, id);
+  if (NON_COMPARABLE_STATUSES.has(m.status)) return null;
+  if (id === 'pe' || id === 'pb') {
+    return m.status === 'ok' && m.val != null && m.val > 0 ? m.val : null;
+  }
+  if (id === 'de') {
+    return m.status === 'negative' || m.val == null || m.val < 0 ? null : m.val;
+  }
+  if (id === 'patGrowth') {
+    const peM = readTypedMetric(f, 'pe');
+    if (peM.status === 'loss' && m.val != null && m.val > 0) return null;
+  }
+  return m.val;
 }
 
 function fmtMoneyVal(val, showUsd) {
@@ -120,7 +155,7 @@ function storedFund(id, label, shortLabel, group, compareBest, core = true) {
     core,
     compareBest,
     format: (st) => formatStoredFund(id, st),
-    numVal: (st) => parseMetricNum(formatStoredFund(id, st)),
+    numVal: (st) => comparableFundNum(st?.fundamentals, id),
   };
 }
 
@@ -161,19 +196,28 @@ export function deriveFundamentals(stock, { usCurrency = 'USD', fxRate = 86 } = 
 
   const peM = readTypedMetric(f, 'pe');
   const pbM = readTypedMetric(f, 'pb');
+  const roeM = readTypedMetric(f, 'roe');
+  const roceM = readTypedMetric(f, 'roce');
+  const deM = readTypedMetric(f, 'de');
   const isNegPe = peM.status === 'loss';
-  const pe = peM.status === 'ok' && peM.val != null && peM.val > 0 ? peM.val : null;
-  const pb = pbM.status === 'ok' && pbM.val != null && pbM.val > 0 ? pbM.val : null;
-  const roe = readTypedMetric(f, 'roe').val;
-  const roce = readTypedMetric(f, 'roce').val;
-  const de = readTypedMetric(f, 'de').val;
-  const divYield = readTypedMetric(f, 'divYield').val;
+  const isDistortedPe = peM.status === 'distorted';
+  const peSnap = peM.status === 'ok' && peM.val != null && peM.val > 0 ? peM.val : null;
+  const pbSnap = pbM.status === 'ok' && pbM.val != null && pbM.val > 0 ? pbM.val : null;
+  const roe = roeM.status === 'distorted' ? null : roeM.val;
+  const roce = roceM.status === 'bank' || roceM.status === 'distorted' ? null : roceM.val;
+  const de = deM.status === 'bank' || deM.status === 'nbfc' ? null : deM.val;
+  const divYieldSnap = readTypedMetric(f, 'divYield').val;
   const opm = readTypedMetric(f, 'opm').val;
   const npm = readTypedMetric(f, 'npm').val;
   const promoter = readTypedMetric(f, 'promoter').val;
   const revGrowth = readTypedMetric(f, 'revGrowth').val;
   const patM = readTypedMetric(f, 'patGrowth');
-  const patGrowth = (isNegPe || patM.status === 'loss') && (patM.val == null || patM.val > 0) ? null : patM.val;
+  const patGrowth =
+    patM.status === 'distorted'
+    || isDistortedPe
+    || ((isNegPe || patM.status === 'loss') && (patM.val == null || patM.val > 0))
+      ? null
+      : patM.val;
 
   const rawLtp = optNum(stock?.ltp);
   const ltpInr = rawLtp != null && rawLtp > 0 ? rawLtp : null;
@@ -184,18 +228,32 @@ export function deriveFundamentals(stock, { usCurrency = 'USD', fxRate = 86 } = 
       })()
     : ltpInr;
 
+  // When live Kite WS ticks move ltp away from the REST snapshot price (_baseLtp), keep trailing
+  // EPS / BVPS / Graham Number anchored to _baseLtp and scale P/E, P/B, and Dividend Yield live.
+  const rawBaseInr = optNum(stock?._baseLtp);
+  const basePx = rawBaseInr != null && rawBaseInr > 0
+    ? (showUsd ? rawBaseInr / safeFx : rawBaseInr)
+    : px;
+  const liveScale = basePx != null && basePx > 0 && px != null && px > 0 ? px / basePx : 1;
+  const pe = peSnap != null ? Number((peSnap * liveScale).toFixed(2)) : null;
+  const pb = pbSnap != null ? Number((pbSnap * liveScale).toFixed(2)) : null;
+  const divYield = divYieldSnap != null && liveScale > 0
+    ? Number((divYieldSnap / liveScale).toFixed(2))
+    : divYieldSnap;
+
   const peg = pe != null && patGrowth != null && patGrowth > 0 ? Number((pe / patGrowth).toFixed(2)) : null;
   const earningsYield = pe != null ? Number((100 / pe).toFixed(2)) : null;
-  const rawEps = px != null && pe != null ? px / pe : null;
-  const rawBvps = px != null && pb != null ? px / pb : null;
+  const rawEps = basePx != null && peSnap != null ? basePx / peSnap : null;
+  const rawBvps = basePx != null && pbSnap != null ? basePx / pbSnap : null;
   const eps = rawEps != null ? Number(rawEps.toFixed(2)) : null;
   const bvps = rawBvps != null ? Number(rawBvps.toFixed(2)) : null;
   const rawGraham = rawEps != null && rawEps > 0 && rawBvps != null && rawBvps > 0
     ? Math.sqrt(22.5 * rawEps * rawBvps)
     : null;
   const grahamNum = rawGraham != null ? Number(rawGraham.toFixed(2)) : null;
-  const grahamMos = rawGraham != null && px != null && px > 0
-    ? (Number((((rawGraham - px) / px) * 100).toFixed(1)) || 0)
+  // Benjamin Graham Margin of Safety: (Graham Number − Price) ÷ Graham Number × 100 (bounded < 100%)
+  const grahamMos = rawGraham != null && rawGraham > 0 && px != null && px > 0
+    ? (Number((((rawGraham - px) / rawGraham) * 100).toFixed(1)) || 0)
     : null;
   const peToRoe = pe != null && roe != null && roe > 0 ? Number((pe / roe).toFixed(2)) : null;
   const rawPayout = divYield != null && divYield >= 0 && pe != null ? divYield * pe : null;

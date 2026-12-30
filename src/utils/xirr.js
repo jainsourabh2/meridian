@@ -1,4 +1,6 @@
-import { isUsHolding, parseMetricNum } from './format.js';
+import { isUsHolding } from './format.js';
+import { comparableFundNum } from './indicatorFundamentals.js';
+import { safePositiveFx } from './safePrimitives.js';
 import { parseDateOrIsoMs } from './planningMath.js';
 import { optNum } from './safePrimitives.js';
 
@@ -61,7 +63,7 @@ export function computeXirr(flows, guess = 0.12) {
   return null;
 }
 
-export function parseMcapCr(raw, market = 'IN') {
+export function parseMcapCr(raw, market = 'IN', fxRate = 86) {
   if (typeof raw !== 'number' && typeof raw !== 'string') return null;
   if (typeof raw === 'number' && !Number.isFinite(raw)) return null;
   const s = String(raw).replace(/,/g, '').replace(/−/g, '-').replace(/–/g, '-').trim();
@@ -76,21 +78,21 @@ export function parseMcapCr(raw, market = 'IN') {
   if (u === 'cr' || u === 'crore' || u === 'crores') return n;
   if (u.startsWith('t') || u.startsWith('b') || u.startsWith('m') || market === 'US') {
     const usdB = u.startsWith('t') ? n * 1000 : u.startsWith('b') ? n : u.startsWith('m') ? n / 1000 : n;
-    return usdB * 8600; // approx INR Cr
+    return usdB * safePositiveFx(fxRate, 86) * 100; // exact USD Bn -> INR Cr at live FX
   }
   return n;
 }
 
-export function classifyCapAndStyle(h) {
+export function classifyCapAndStyle(h, fxRate = 86) {
   const us = isUsHolding(h);
-  const cr = parseMcapCr(h?.fundamentals?.mcap, us ? 'US' : 'IN');
+  const cr = parseMcapCr(h?.fundamentals?.mcap, us ? 'US' : 'IN', fxRate);
   let cap = 'Mid';
   if (cr == null) cap = us ? 'Large' : 'Mid';
   else if (cr >= 20000) cap = 'Large';
   else if (cr >= 5000) cap = 'Mid';
   else cap = 'Small';
 
-  const pe = parseMetricNum(h?.fundamentals?.pe);
+  const pe = comparableFundNum(h?.fundamentals, 'pe');
   let style = 'Blend';
   if (pe != null && Number.isFinite(pe) && pe > 0) {
     if (pe <= 20) style = 'Value';

@@ -1,4 +1,5 @@
 import { US_EXCHANGES, csvCell, dayMoveInfo, fmtInr, fmtPct, fmtPrice, fmtQty, fmtUsd, isUsHolding as isUs, parseMetricNum, resolveUsPositionUsd, resolveUsdPrice, tierLabel } from './format.js';
+import { comparableFundNum, formatStoredFund } from './indicatorFundamentals.js';
 import { optNum, safePositiveFx } from './safePrimitives.js';
 import { COLORS, MAX_ITEMS, RANGES, bestIndices, stockCompareKey } from './compareBasics.js';
 import {
@@ -39,7 +40,8 @@ function fmtExportAmt(st, v, usCurrency, fxRate, sign = false) {
   return isUs(st) && usCurrency === 'USD' ? fmtUsd(n / safeFx(fxRate), sign) : fmtInr(n, sign);
 }
 
-function buildExportSections(stocks, usCurrency, fxRate, { includePosition = false, includeSummary = false } = {}) {
+function buildExportSections(stocks, usCurrency, fxRate, { includePosition = false, includeSummary = false, hiddenIndicators = [] } = {}) {
+  const hiddenSet = new Set(Array.isArray(hiddenIndicators) ? hiddenIndicators.map((x) => String(x || '').trim()) : []);
   const secs = [
     {
       title: 'Price & model signal',
@@ -144,33 +146,40 @@ function buildExportSections(stocks, usCurrency, fxRate, { includePosition = fal
     });
   }
 
+  const fundRows = [
+    { id: 'pe', label: 'P/E ratio', text: (st) => formatStoredFund('pe', st), get: (st) => comparableFundNum(st.fundamentals, 'pe'), best: 'low_pos' },
+    { id: 'pb', label: 'P/B ratio', text: (st) => formatStoredFund('pb', st), get: (st) => comparableFundNum(st.fundamentals, 'pb'), best: 'low_pos' },
+    { id: 'roe', label: 'ROE', text: (st) => formatStoredFund('roe', st), get: (st) => comparableFundNum(st.fundamentals, 'roe'), best: 'high' },
+    { id: 'roce', label: 'ROCE', text: (st) => formatStoredFund('roce', st), get: (st) => comparableFundNum(st.fundamentals, 'roce'), best: 'high' },
+    { id: 'de', label: 'Debt / Equity', text: (st) => formatStoredFund('de', st), get: (st) => comparableFundNum(st.fundamentals, 'de'), best: 'low_nonneg' },
+    { id: 'divYield', label: 'Dividend yield', text: (st) => formatStoredFund('divYield', st), get: (st) => comparableFundNum(st.fundamentals, 'divYield'), best: 'high' },
+    { id: 'opm', label: 'OPM', text: (st) => formatStoredFund('opm', st), get: (st) => comparableFundNum(st.fundamentals, 'opm'), best: 'high' },
+    { id: 'promoter', label: 'Promoter holding', text: (st) => formatStoredFund('promoter', st), get: (st) => comparableFundNum(st.fundamentals, 'promoter'), best: 'high' },
+    { id: 'revGrowth', label: 'Revenue growth', text: (st) => formatStoredFund('revGrowth', st), get: (st) => comparableFundNum(st.fundamentals, 'revGrowth'), best: 'high' },
+    { id: 'patGrowth', label: 'PAT growth', text: (st) => formatStoredFund('patGrowth', st), get: (st) => comparableFundNum(st.fundamentals, 'patGrowth'), best: 'high' },
+  ].filter((r) => !hiddenSet.has(r.id));
+
+  if (fundRows.length) {
+    secs.push({
+      title: `Fundamentals (${fundRows.length} indicators)`,
+      rows: fundRows,
+    });
+  }
+
   secs.push(
-    {
-      title: 'Fundamentals (10 indicators)',
-      rows: [
-        { label: 'P/E ratio', text: (st) => cleanExportStr(st.fundamentals?.pe), get: (st) => st.fundamentals?.pe, best: 'low_pos' },
-        { label: 'P/B ratio', text: (st) => cleanExportStr(st.fundamentals?.pb), get: (st) => st.fundamentals?.pb, best: 'low_pos' },
-        { label: 'ROE', text: (st) => cleanExportStr(st.fundamentals?.roe), get: (st) => st.fundamentals?.roe, best: 'high' },
-        { label: 'ROCE', text: (st) => cleanExportStr(st.fundamentals?.roce), get: (st) => st.fundamentals?.roce, best: 'high' },
-        { label: 'Debt / Equity', text: (st) => cleanExportStr(st.fundamentals?.de), get: (st) => st.fundamentals?.de, best: 'low_nonneg' },
-        { label: 'Dividend yield', text: (st) => cleanExportStr(st.fundamentals?.divYield), get: (st) => st.fundamentals?.divYield, best: 'high' },
-        { label: 'OPM', text: (st) => cleanExportStr(st.fundamentals?.opm), get: (st) => st.fundamentals?.opm, best: 'high' },
-        { label: 'Promoter holding', text: (st) => cleanExportStr(st.fundamentals?.promoter), get: (st) => st.fundamentals?.promoter, best: 'high' },
-        { label: 'Revenue growth', text: (st) => cleanExportStr(st.fundamentals?.revGrowth), get: (st) => st.fundamentals?.revGrowth, best: 'high' },
-        { label: 'PAT growth', text: (st) => cleanExportStr(st.fundamentals?.patGrowth), get: (st) => st.fundamentals?.patGrowth, best: 'high' },
-      ],
-    },
     {
       title: 'Technicals & key levels',
       rows: [
         { label: 'Trend', text: (st) => st.tech?.trend || '-' },
-        { label: 'RSI (14)', text: (st) => (Number.isFinite(optFinite(st.tech?.rsi)) ? String(Math.round(optFinite(st.tech.rsi))) : '-') },
+        { id: 'rsi', label: 'RSI (14)', text: (st) => (Number.isFinite(optFinite(st.tech?.rsi)) ? String(Math.round(optFinite(st.tech.rsi))) : '-') },
         {
+          id: 'supertrend',
           label: 'SuperTrend',
           text: (st) => st.tech?.stDir || '-',
           tone: (st) => (st.tech?.stDir === 'Bullish' ? 'pos' : st.tech?.stDir === 'Bearish' ? 'neg' : null),
         },
         {
+          id: 'macd',
           label: 'MACD Hist',
           text: (st) => {
             const mh = optFinite(st.tech?.macdHist);
@@ -184,7 +193,7 @@ function buildExportSections(stocks, usCurrency, fxRate, { includePosition = fal
             return Number.isFinite(mh) ? (mh >= 0 ? 'pos' : 'neg') : null;
           },
         },
-        { label: 'ADX (14)', text: (st) => (Number.isFinite(optFinite(st.tech?.adx)) ? String(Math.round(optFinite(st.tech.adx))) : '-') },
+        { id: 'adx', label: 'ADX (14)', text: (st) => (Number.isFinite(optFinite(st.tech?.adx)) ? String(Math.round(optFinite(st.tech.adx))) : '-') },
         {
           label: '1M return',
           text: (st) => (optNum(st.tech?.ret1M) != null ? fmtPct(optNum(st.tech.ret1M)) : '-'),
@@ -222,7 +231,7 @@ function buildExportSections(stocks, usCurrency, fxRate, { includePosition = fal
           text: (st) => (st.tech?.sl != null ? fmtExportVal(st, st.tech.sl, usCurrency, fxRate) : '-'),
           tone: (st) => (st.tech?.sl != null ? 'neg' : null),
         },
-      ],
+      ].filter((r) => !r.id || !hiddenSet.has(r.id)),
     }
   );
 

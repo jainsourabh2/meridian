@@ -26,7 +26,7 @@ export function bestIndices(stocks, getter, mode) {
   if (!mode || stocks.length < 2) return new Set();
   const vals = stocks.map((s) => {
     const raw = getter(s);
-    if (mode === 'low_pos' && typeof raw === 'string' && raw.includes('*')) return null;
+    if (typeof raw === 'string' && (raw.includes('*') || /\b(?:bank|nbfc|loss)\b/i.test(raw))) return null;
     return parseMetricNum(raw);
   });
   const valid = vals

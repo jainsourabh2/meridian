@@ -3646,10 +3646,20 @@ describe('Consolidated Security Audit frontend regressions (M5, M6, M9, L1)', ()
       ltp: 33.64,
       fundamentals: { pe: '401.0x', pb: '0.65x', roe: '1.3%', divYield: '0.00%' },
     });
-    const exactMos = Number(((Math.sqrt(22.5 / (401.0 * 0.65)) - 1) * 100).toFixed(1));
-    assert.equal(d.grahamMos, exactMos, `Expected exact Graham MoS ${exactMos}%, got ${d.grahamMos}%`);
-    const exactGraham = Number((33.64 * Math.sqrt(22.5 / (401.0 * 0.65))).toFixed(2));
+    const ratio = Math.sqrt(22.5 / (401.0 * 0.65));
+    const exactMos = Number(((1 - 1 / ratio) * 100).toFixed(1));
+    assert.equal(d.grahamMos, exactMos, `Expected exact Benjamin Graham MoS ${exactMos}%, got ${d.grahamMos}%`);
+    const exactGraham = Number((33.64 * ratio).toFixed(2));
     assert.equal(d.grahamNum, exactGraham, `Expected exact Graham # ${exactGraham}, got ${d.grahamNum}`);
+    // Deep-value stock where Graham = 2x Price must have MoS = +50.0% (always < 100%)
+    const dDeep = deriveFundamentals({
+      sym: 'BANKBARODA',
+      market: 'IN',
+      ltp: 100,
+      fundamentals: { pe: '7.5x', pb: '0.75x', roe: '15%', divYield: '2.5%' },
+    });
+    assert.equal(dDeep.grahamNum, 200);
+    assert.equal(dDeep.grahamMos, 50, `Expected +50.0% Graham MoS when Graham=2x Price, got ${dDeep.grahamMos}`);
   });
 
   it('zooms in, zooms out, pans, clamps, and auto-follows live bars cleanly in chartZoom.js', async () => {
@@ -5621,5 +5631,138 @@ describe('Consolidated Security Audit frontend regressions (M5, M6, M9, L1)', ()
     });
     assert.ok(alertMsg && alertMsg.includes('Integrity Audit Execution (1)') && !alertMsg.includes('(undefined)'),
       `Integrity alert fallback must format issueCount cleanly: ${alertMsg}`);
+
+    // (5) computeTradeBookNetSummary exposes exact buy/sell values and winning/losing/flat gross breakdown for Gross P&L hover popover
+    const { computeTradeBookNetSummary } = await import('../src/utils/intradayConstants.js');
+    const grossSum = computeTradeBookNetSummary([
+      { signal: 'BUY', price: 1000, exitPrice: 1020 },   // 100 sh -> Buy 100000, Sell 102000, Gross +2000
+      { signal: 'SELL', price: 500, exitPrice: 510 },    // 200 sh -> Sell 100000, Buy 102000, Gross -2000
+      { signal: 'BUY', price: 250, exitPrice: 250 },     // 400 sh -> Buy 100000, Sell 100000, Gross 0
+    ], { capitalPerTrade: 100_000 });
+    assert.equal(grossSum.totalBuyValue, 302000);
+    assert.equal(grossSum.totalSellValue, 302000);
+    assert.equal(grossSum.grossWinners, 1);
+    assert.equal(grossSum.grossLosers, 1);
+    assert.equal(grossSum.grossFlat, 1);
+    assert.equal(grossSum.grossWinInr, 2000);
+    assert.equal(grossSum.grossLossInr, 2000);
+    assert.equal(grossSum.totalGrossPnlInr, 0);
+  });
+
+  it('Indicator Full-Audit Regressions: live WS sync, canonical parity, Graham MoS, distorted guards, BB %B, FX cap, breadth & scoringProfiles', async () => {
+    const { applyLiveTicksToPortfolio } = await import('../src/utils/portfolioLiveOverlay.js');
+    const { comparableFundNum, deriveFundamentals, FUNDAMENTAL_INDICATORS } = await import('../src/utils/indicatorFundamentals.js');
+    const { TECHNICAL_INDICATORS } = await import('../src/utils/indicatorTechnicals.js');
+    const { dayMoveInfo, parseMetricNum: parseNum } = await import('../src/utils/format.js');
+    const { parseMcapCr, classifyCapAndStyle } = await import('../src/utils/xirr.js');
+    const { scoreStockWithProfile } = await import('../src/utils/scoringProfiles.js');
+    const { computeMarketBreadth } = await import('../server/utils/marketBreadth.mjs');
+    const { computeIntradayIndicators } = await import('../src/utils/intradayIndicators.js');
+
+    // (1) Live WebSocket overlay re-syncs all LTP-dependent technicals & keeps trailing EPS/BVPS/Graham invariant via _baseLtp
+    const basePort = {
+      holdings: [{
+        sym: 'HAL', exch: 'NSE', market: 'IN', qty: 10, avg: 4000, ltp: 4200, prevClose: 4200,
+        inv: 40000, cur: 42000, pnl: 2000, pnlPct: 5.0, dayChg: 0, dayPct: 0,
+        fundScore: 45, techScore: 28, score: 73, signal: 'Buy',
+        fundamentals: { pe: '42.0x', pb: '10.0x', roe: '24%', divYield: '1.00%' },
+        tech: {
+          s20: 4100, s50: 4050, s200: 3900, trend: 'Strong Uptrend',
+          superTrend: 4000, stDir: 'Bullish', psar: 4020, psarDir: 'Bullish',
+          ichiSpanTop: 4080, ichiSpanBot: 4010, ichimokuBias: 'Above Cloud',
+          bbUp: 4300, bbMid: 4100, bbLo: 3900, bbPctB: 75,
+          dcUp: 4300, dcLo: 3900, dcPos: 75,
+          hi52: 4500, lo52: 3200, fromHi: -6.7, fromLo: 31.3,
+          ret1Y: 20,
+        },
+        scoreBreakdown: { fundamental: { valuation: 10, profitability: 16, growth: 8, balanceSheet: 8, income: 3 }, technical: { trend: 14, momentum: 5, macd: 4, returns: 5 } },
+      }],
+      summary: { totalInv: 40000, totalCur: 42000, totalPnl: 2000, signalCounts: { Buy: 1 } },
+    };
+    const ticked = applyLiveTicksToPortfolio(basePort, {
+      HAL: { ltp: 3800, close: 4200, ts: '2026-12-30T10:00:00Z' },
+    });
+    const th = ticked.holdings[0];
+    assert.equal(th._baseLtp, 4200, 'applyLiveTicksToPortfolio must anchor _baseLtp to pre-tick price');
+    assert.equal(th.tech.stDir, 'Bearish', 'LTP below SuperTrend line must flip stDir to Bearish');
+    assert.equal(th.tech.psarDir, 'Bearish', 'LTP below PSAR must flip psarDir to Bearish');
+    assert.equal(th.tech.ichimokuBias, 'Below Cloud', 'LTP below Ichimoku cloud must update ichimokuBias to Below Cloud');
+    assert.equal(th.tech.trend, 'Downtrend', 'LTP below SMA50 & SMA200 must update trend to Downtrend');
+    assert.ok(th.tech.bbPctB < 0, `LTP below BB lower band must yield negative bbPctB, got ${th.tech.bbPctB}`);
+    assert.equal(th.tech.dcPos, 0, `LTP stretching Donchian lower band must yield dcPos=0, got ${th.tech.dcPos}`);
+    assert.equal(th.score, th.fundScore + th.techScore, 'Live ticked score must equal fundScore + techScore');
+    // Trailing EPS = 4200/42 = 100 and BVPS = 4200/10 = 420 must stay invariant on live WS tick, while live P/E drops to 38.0x
+    const dTick = deriveFundamentals(th);
+    assert.equal(dTick.eps, 100, `Trailing EPS must remain anchored at 100 across live ticks, got ${dTick.eps}`);
+    assert.equal(dTick.bvps, 420, `Trailing BVPS must remain anchored at 420 across live ticks, got ${dTick.bvps}`);
+    assert.equal(dTick.pe, 38, `Live P/E must scale dynamically from 42x to 38x on drop to 3800, got ${dTick.pe}`);
+
+    // (2) comparableFundNum & storedFund.numVal exclude distorted *, Bank ROCE *, NBFC D/E, and loss-maker +PAT; opLeverage guards distorted P/E
+    const kiri = { sym: 'KIRIINDUS', ltp: 500, fundamentals: { pe: '4.0x*', pb: '0.5x', roe: '5.0%*', roce: '7.2%*', de: '3.4 (NBFC)', revGrowth: '+30.0%', patGrowth: '+524.0%' } };
+    assert.equal(comparableFundNum(kiri.fundamentals, 'pe'), null);
+    assert.equal(comparableFundNum(kiri.fundamentals, 'roe'), null);
+    assert.equal(comparableFundNum(kiri.fundamentals, 'roce'), null);
+    assert.equal(comparableFundNum(kiri.fundamentals, 'de'), null);
+    const peInd = FUNDAMENTAL_INDICATORS.find((i) => i.id === 'pe');
+    const roceInd = FUNDAMENTAL_INDICATORS.find((i) => i.id === 'roce');
+    assert.equal(peInd.numVal(kiri), null);
+    assert.equal(roceInd.numVal(kiri), null);
+    const dKiri2 = deriveFundamentals(kiri);
+    assert.equal(dKiri2.opLeverage, null, 'Distorted * P/E must suppress opLeverage');
+    assert.equal(dKiri2.peToRoe, null, 'Distorted * ROE/PE must suppress peToRoe');
+
+    // (3) Technical BB indicator numVal reads bbPctB (not bbBw)
+    const bbInd = TECHNICAL_INDICATORS.find((i) => i.id === 'bb');
+    assert.equal(bbInd.numVal({ tech: { bbPctB: 82.5, bbBw: 14.2 } }), 82.5);
+
+    // (4) parseMetricNum handles scientific notation and negative loss annotation without accepting bare "Loss"
+    assert.equal(parseNum('1.5e2'), 150);
+    assert.equal(parseNum('-15% (loss)'), -15);
+    assert.equal(parseNum('Loss'), null);
+    assert.equal(parseNum('Neg (loss)'), null);
+
+    // (5) dayMoveInfo uses native USD close delta when showUsd=true
+    const dmUsd = dayMoveInfo({ ltp: 9300, prevClose: 9000, ltpUsd: 100.0, closeUsd: 98.0, dayPct: 2.04 }, true, 93);
+    assert.ok(dmUsd && dmUsd.text.includes('+$2.00'), `Expected native USD delta +$2.00, got ${dmUsd?.text}`);
+
+    // (6) xirr parseMcapCr & classifyCapAndStyle use live fxRate and exclude distorted * P/E from Value style
+    assert.equal(parseMcapCr('$10B', 'US', 93), 93000);
+    assert.equal(classifyCapAndStyle({ sym: 'KIRIINDUS', market: 'IN', fundamentals: { mcap: '₹2,500 Cr', pe: '4.0x*' } }, 93).style, 'Blend');
+
+    // (7) scoringProfiles caps ETF at Buy (never Strong Buy) and exposes pillarContrib
+    const etfHigh = scoreStockWithProfile({
+      sym: 'NIFTYBEES', tier: 'D', fundamentals: { pe: 'ETF' },
+      score: 70, fundScore: 30, techScore: 40,
+      scoreBreakdown: { fundamental: {}, technical: { trend: 16, momentum: 8, macd: 8, returns: 8 } },
+    }, { preset: 'momentum' });
+    assert.ok(etfHigh.score >= 74 && etfHigh.signal === 'Buy', `ETF with score ${etfHigh.score} must cap at Buy, got ${etfHigh.signal}`);
+    assert.ok(etfHigh.pillarContrib && Object.keys(etfHigh.pillarContrib).length === 6);
+
+    // (8) Market Breadth aligns oversold RSI < 35 and reports exact non-null SMA denominators
+    const br = computeMarketBreadth([
+      { sym: 'A', ltp: 110, dayPct: 1, tech: { rsi: 34, s20: 100, s50: 100, s200: 100 } },
+      { sym: 'B', ltp: 90, dayPct: -1, tech: { rsi: 50, s20: 100, s50: 100, s200: null } },
+    ], 'TEST');
+    assert.equal(br.oversold, 1, 'RSI 34 must count as oversold (< 35)');
+    assert.equal(br.sma200Denom, 1, 'sma200Denom must count only stocks with valid s200');
+    assert.equal(br.above200Pct, 100, '1 of 1 valid s200 must equal 100%');
+
+    // (9) Intraday indicators use prevDayClose (not curDayOpen) for adrUsed on multi-day series
+    const iInd = computeIntradayIndicators([
+      { ts: 1798515900, istDate: '2026-12-29', istTime: '09:15', o: 100, h: 106, l: 100, c: 100, v: 1000 }, // 6% prior-day ADR, close=100
+      { ts: 1798602300, istDate: '2026-12-30', istTime: '09:15', o: 120, h: 126, l: 120, c: 123, v: 1200 }, // 6pt range; vs prevDayClose 100 = 6%/6% = 1.0 (vs curDayOpen 120 = 0.833)
+    ]);
+    assert.ok(iInd && Math.abs(iInd.adrUsed[1] - 1.0) < 0.02, `Expected adrUsed ~1.0 ((126-120)/100 / 6%), got ${iInd?.adrUsed?.[1]}`);
+
+    // (10) compareExport excludes distorted * / Bank / NBFC from winners and honors hiddenIndicators
+    const cmpExp = buildExportSections([
+      { sym: 'KIRIINDUS', exch: 'NSE', fundamentals: { pe: '4.0x*', roce: '7.2%*', de: 'Bank' }, tech: { rsi: 55 } },
+      { sym: 'TCS', exch: 'NSE', fundamentals: { pe: '25.0x', roce: '50.0%', de: '0.05' }, tech: { rsi: 60 } },
+      { sym: 'INFY', exch: 'NSE', fundamentals: { pe: '28.0x', roce: '40.0%', de: '0.10' }, tech: { rsi: 45 } },
+    ], 'INR', 93, { hiddenIndicators: ['roce', 'adx'] });
+    const fundSec = cmpExp.find((s) => s.title.startsWith('Fundamentals'));
+    assert.ok(fundSec && !fundSec.rows.some((r) => r.label === 'ROCE'), 'compareExport must hide ROCE when in hiddenIndicators');
+    const peRow = fundSec.rows.find((r) => r.label === 'P/E ratio');
+    assert.deepEqual([...peRow.winners], [1], 'TCS (25.0x) must beat INFY (28.0x) while distorted KIRIINDUS (4.0x*) is excluded');
   });
 });

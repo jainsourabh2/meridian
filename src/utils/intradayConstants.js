@@ -169,6 +169,8 @@ export function computeTradeBookNetSummary(items, { capitalPerTrade = DEFAULT_IN
   const list = Array.isArray(items) ? items : [];
   let pricedCount = 0;
   let totalCapital = 0;
+  let totalBuyValue = 0;
+  let totalSellValue = 0;
   let totalTurnover = 0;
   let totalBrokerage = 0;
   let totalStt = 0;
@@ -181,6 +183,11 @@ export function computeTradeBookNetSummary(items, { capitalPerTrade = DEFAULT_IN
   let totalNetPnlInr = 0;
   let grossPctSum = 0;
   let netPctSum = 0;
+  let grossWinners = 0;
+  let grossLosers = 0;
+  let grossFlat = 0;
+  let grossWinInr = 0;
+  let grossLossInr = 0;
   let netWinners = 0;
   let netGrossWinInr = 0;
   let netGrossLossInr = 0;
@@ -190,6 +197,8 @@ export function computeTradeBookNetSummary(items, { capitalPerTrade = DEFAULT_IN
     if (!c) continue;
     pricedCount += 1;
     totalCapital += c.entryValue;
+    totalBuyValue += c.buyValue;
+    totalSellValue += c.sellValue;
     totalTurnover += c.turnover;
     totalBrokerage += c.brokerage;
     totalStt += c.stt;
@@ -202,6 +211,15 @@ export function computeTradeBookNetSummary(items, { capitalPerTrade = DEFAULT_IN
     totalNetPnlInr += c.netPnlInr;
     grossPctSum += c.grossPnlPct;
     netPctSum += c.netPnlPct;
+    if (c.grossPnlInr > 0) {
+      grossWinners += 1;
+      grossWinInr += c.grossPnlInr;
+    } else if (c.grossPnlInr < 0) {
+      grossLosers += 1;
+      grossLossInr += Math.abs(c.grossPnlInr);
+    } else {
+      grossFlat += 1;
+    }
     if (c.netPnlInr > 0) {
       netWinners += 1;
       netGrossWinInr += c.netPnlInr;
@@ -213,6 +231,8 @@ export function computeTradeBookNetSummary(items, { capitalPerTrade = DEFAULT_IN
   return {
     pricedCount,
     totalCapital: round2ZeroSafe(totalCapital),
+    totalBuyValue: round2ZeroSafe(totalBuyValue),
+    totalSellValue: round2ZeroSafe(totalSellValue),
     totalTurnover: round2ZeroSafe(totalTurnover),
     totalBrokerage: round2ZeroSafe(totalBrokerage),
     totalStt: round2ZeroSafe(totalStt),
@@ -223,6 +243,11 @@ export function computeTradeBookNetSummary(items, { capitalPerTrade = DEFAULT_IN
     totalGrossPnlInr: round2ZeroSafe(totalGrossPnlInr),
     totalChargesInr: round2ZeroSafe(totalChargesInr),
     totalNetPnlInr: round2ZeroSafe(totalNetPnlInr),
+    grossWinners,
+    grossLosers,
+    grossFlat,
+    grossWinInr: round2ZeroSafe(grossWinInr),
+    grossLossInr: round2ZeroSafe(grossLossInr),
     totalGrossPnlPct: pricedCount && totalCapital > 0 ? round2ZeroSafe((totalGrossPnlInr / totalCapital) * 100) : null,
     totalNetPnlPct: pricedCount && totalCapital > 0 ? round2ZeroSafe((totalNetPnlInr / totalCapital) * 100) : null,
     grossPnlPctSum: pricedCount ? round2ZeroSafe(grossPctSum) : null,

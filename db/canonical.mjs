@@ -2,6 +2,7 @@ import { db, getDbVersionToken, parseJsonSafe } from './connection.mjs';
 import { safeFxRate, scaleTechPrices } from './helpers.mjs';
 import { optNum } from '../src/utils/safePrimitives.js';
 import { US_EXCHANGES } from '../src/utils/format.js';
+import { applyLiveTechAndScore } from '../src/utils/portfolioLiveOverlay.js';
 
 let canonicalCache = { token: '', map: null };
 
@@ -198,7 +199,7 @@ export function hydrateWithCanonical(item, { fxRate = 86, isHolding = false, all
   }
 
   const hasCanonTech = Boolean(canon.tech && Object.keys(canon.tech).length > 0);
-  const nextTech = hasCanonTech
+  const baseTech = hasCanonTech
     ? (mkt === 'US' ? scaleTechPrices(canon.tech, effFx) : scaleTechPrices(canon.tech, 1))
     : item.tech;
   const resolvedTechSrc = hasCanonTech
@@ -212,7 +213,7 @@ export function hydrateWithCanonical(item, { fxRate = 86, isHolding = false, all
     updatedAt: canon.updatedAt || null,
   };
 
-  return {
+  const hydrated = {
     ...item,
     tier: canon.tier === 'D' ? 'D' : (item.tier || canon.tier || 'B'),
     fundScore: canon.fundScore ?? item.fundScore,
@@ -222,7 +223,30 @@ export function hydrateWithCanonical(item, { fxRate = 86, isHolding = false, all
     signalReason: canon.signalReason || item.signalReason,
     scoreBreakdown: cloneScoreBreakdown(canon.scoreBreakdown) || item.scoreBreakdown,
     fundamentals: mergedFund,
-    tech: nextTech,
+    tech: baseTech,
     indicatorMeta,
   };
+
+  // If the holding/watchlist item carries a fresher live LTP that diverges from canonical snapshot LTP,
+  // re-sync LTP-dependent indicators (SuperTrend/PSAR/Ichimoku bias, BB %B, Donchian %, Williams %R,
+  // SMA trend, returns, score & signal) to item.ltp so stale canonical tech never contradicts live LTP.
+  const itemLtp = optNum(item.ltp);
+  const itemLtpCanonUnit = mkt === 'US'
+    ? (optNum(item.ltpUsd) ?? (itemLtp != null && effFx > 0 ? itemLtp / effFx : null))
+    : itemLtp;
+  const canonLtp = optNum(canon.ltp);
+  if (
+    hasCanonTech
+    && itemLtp != null && itemLtp > 0
+    && itemLtpCanonUnit != null && itemLtpCanonUnit > 0
+    && canonLtp != null && canonLtp > 0
+    && Math.abs(itemLtpCanonUnit - canonLtp) / canonLtp > 0.001
+  ) {
+    const livePatch = applyLiveTechAndScore(hydrated, itemLtp, { allow52wStretch: false });
+    if (livePatch) {
+      Object.assign(hydrated, livePatch);
+      hydrated._baseLtp = mkt === 'US' ? Number((canonLtp * effFx).toFixed(2)) : canonLtp;
+    }
+  }
+  return hydrated;
 }

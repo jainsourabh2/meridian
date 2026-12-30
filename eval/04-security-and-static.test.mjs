@@ -2783,5 +2783,35 @@ describe('Static security & UI contract invariants', () => {
     assert.ok(read('server/utils/optionChainFetcher.mjs').includes('onKiteSessionCleared(clearOptionChainLiveCaches)'), 'optionChainFetcher must clear live caches on Kite session clear');
     assert.ok(ocTabSrc.includes('csvCell('), 'OptionChainTab CSV export must sanitize cells via csvCell()');
     assert.ok(read('server/routes/intraday.mjs').includes('cutoffExclusive') && read('sync_user_portfolio.py').includes('collateral_quantity'), 'intradayStateToken must include 08:30 cutoffExclusive and sync_user_portfolio must include collateral_quantity');
+
+    // 40. Trade Book Gross P&L calculation hover popover invariants
+    const popSrc = read('src/components/IntradayChargePopover.jsx');
+    const tbKpiSrc = read('src/components/IntradayTradeBookKpis.jsx');
+    assert.ok(popSrc.includes("chargeTip.kind === 'gross-summary'") && popSrc.includes("chargeTip.kind === 'gross-row'"), 'IntradayChargePopover must support both gross-summary and gross-row calculation popovers');
+    assert.ok(tbSrc.includes("kind: 'gross-row'") && tbKpiSrc.includes("kind: 'gross-summary'"), 'IntradayTradeBook and IntradayTradeBookKpis must wire Gross P&L hover/focus popovers');
+
+    // 41. Full Indicator Validation invariants: Kite-first index sync (no TickerTape overwrite race), canonical diverged-LTP sync,
+    //     post-hydrated signalCounts, unified RSI color coding, LossAnalyzer S1 / S2 header, and comparableFundNum guards
+    assert.ok(read('sync_nifty_indices.py').includes('--kite-ohlc-file'), 'sync_nifty_indices.py must support --kite-ohlc-file for authoritative Kite OHLC quotes');
+    assert.ok(read('server/utils/indexRefresher.mjs').includes('--kite-ohlc-file='), 'indexRefresher must feed Kite OHLC quotes into sync_nifty_indices.py');
+    assert.ok(read('db/canonical.mjs').includes('applyLiveTechAndScore('), 'hydrateWithCanonical must re-sync LTP-dependent technicals when live LTP diverges from canonical');
+    assert.ok(read('db/portfolio.mjs').includes("const signalCounts = { 'Strong Buy': 0,"), 'getPortfolio must recompute summary.signalCounts from post-hydrated holdings');
+    assert.ok(read('src/components/LossAnalyzerTab.jsx').includes('>S1 / S2<') && !read('src/components/LossAnalyzerTab.jsx').includes('>S2 / S1<'), 'LossAnalyzerTab header must match S1 / S2 cell order');
+    for (const rel of ['src/components/NiftyIndiaTable.jsx', 'src/components/UsIndicesTable.jsx', 'src/components/IndicesScannerPanel.jsx']) {
+      const s = read(rel);
+      assert.ok(!s.includes("< 35 ? 'pos'") && s.includes("< 35 ? 'neg'"), `${rel} must use canonical RSI coloring (< 35 neg, >= 60 pos)`);
+    }
+    assert.ok(read('server/utils/customScreener.mjs').includes('comparableFundNum('), 'customScreener must use comparableFundNum to exclude distorted/bank/nbfc metrics');
+    assert.ok(read('src/components/MarketBreadthPanel.jsx').includes('sma200Denom'), 'MarketBreadthPanel must render exact SMA non-null denominators');
+    assert.ok(read('src/hooks/useStockSelection.js').includes('applyScoringProfileToStocks'), 'useStockSelection must apply active scoringProfile so StockDrawer matches table rows');
+
+    // 42. Kite-First Data Architecture invariants across Nifty 500 1D/live, Global Cues India refs, Instrument Master, and Watchlist
+    const kcSrc42 = read('server/utils/kiteConnect.mjs');
+    assert.ok(kcSrc42.includes('ensureKiteEquityInstrumentsFresh') && kcSrc42.includes('fetchKiteIndexQuotesWithSparkline') && kcSrc42.includes('Math.min(600,'), 'kiteConnect must provide NSE/BSE instrument master sync, index sparkline quotes, and 600-symbol daily candle cap');
+    const irSrc42 = read('server/utils/indexRefresher.mjs');
+    assert.ok(irSrc42.includes('KITE_NIFTY_BENCHMARKS') && irSrc42.includes('--kite-daily-file='), 'indexRefresher must pull Nifty 50/100/500 benchmark OHLC and 1Y daily candles from Kite Connect');
+    assert.ok(read('sync_nifty_indices.py').includes('--kite-daily-file') && read('sync_nifty_indices.py').includes('_extract_kite_benchmarks'), 'sync_nifty_indices must support --kite-daily-file and Kite benchmark quotes');
+    assert.ok(read('server/utils/globalCuesFetcher.mjs').includes('KITE_INDIA_CUE_MAPPINGS') && read('server/utils/globalCuesFetcher.mjs').includes('fetchKiteIndexQuotesWithSparkline'), 'globalCuesFetcher must fetch ^NSEI/^NSEBANK/^INDIAVIX from Kite Connect first with Yahoo fallback');
+    assert.ok(read('server/routes/watchlist.mjs').includes('fetchIndianWatchlistDirectlyViaKite') && read('save_watchlist_item.py').includes('--fetch-screener') && read('src/hooks/useWatchlist.js').includes('data.directKite'), 'Watchlist fetch must use direct Kite Connect + Screener.in for Indian symbols');
   });
 });

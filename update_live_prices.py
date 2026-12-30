@@ -59,9 +59,15 @@ def parse_kite_ohlc(path):
         out[sym] = {
             "ltp": ltp,
             "close": _pos_float(ohlc.get("close")),
+            "open": _pos_float(ohlc.get("open")),
+            "high": _pos_float(ohlc.get("high")),
+            "low": _pos_float(ohlc.get("low")),
         }
         seen_exch[sym] = exch
     return out
+
+
+load_kite_ohlc_quotes = parse_kite_ohlc
 
 
 def _strip_market_suffix(raw_sym):

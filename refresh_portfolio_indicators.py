@@ -125,7 +125,7 @@ def _propagate_to_index_tables(conn, in_updates, us_updates, now):
         existing_bars = (use_t.get("bars") or 0) if isinstance(use_t, dict) else 0
         existing_is_kite = use_t.get("techSource") == "kite" and existing_bars >= 200
         cand_bars = (cand_t.get("bars") or 0) if isinstance(cand_t, dict) else 0
-        is_kite_cand = isinstance(cand_t, dict) and cand_t.get("techSource") == "kite" and cand_bars >= 25
+        is_kite_cand = isinstance(cand_t, dict) and cand_t.get("techSource") == "kite" and cand_bars >= 5
         adopted_cand_tech = False
         existing_dt = str(use_t.get("lastDate") or "").strip()[:10] if isinstance(use_t, dict) else ""
         cand_dt = str(cand_t.get("lastDate") or "").strip()[:10] if isinstance(cand_t, dict) else ""

@@ -420,12 +420,18 @@ export async function handleMarketRoutes(req, res, url, ctx) {
         // so concurrent requests cannot race during index syncs or MCP conversation startup.
         inflightDirectPriceRefresh.add(sub);
         try {
-          // Direct Zerodha Kite Connect REST path when daily session is active (instant ~500ms NSE/BSE OHLC without spawning MCP)
+          // Direct Zerodha Kite Connect REST path when daily session is active (instant ~500ms NSE/BSE OHLC without spawning MCP).
+          // Wait for any in-flight Nifty index refresh FIRST so TickerTape can never finish later and overwrite Kite prices.
           let kiteDirectUpdated = 0;
           let kiteDirectAt = null;
           let remainingInList = inList;
+          let settledNiftyRes = null;
           if (inList.length && isKiteSessionActive()) {
-            const kiteQuotes = await fetchKiteOhlcQuotes(inList).catch(() => ({ ok: false }));
+            const [niftyFirst, kiteQuotes] = await Promise.all([
+              niftyRefreshPromise || Promise.resolve(null),
+              fetchKiteOhlcQuotes(inList).catch(() => ({ ok: false })),
+            ]);
+            settledNiftyRes = niftyFirst;
             if (kiteQuotes.ok && kiteQuotes.data && Object.keys(kiteQuotes.data).length > 0) {
               const directTmp = makeTempJsonPath('meridian-kite-direct');
               try {
@@ -456,7 +462,7 @@ export async function handleMarketRoutes(req, res, url, ctx) {
           // If Kite Connect handled all requested India quotes and no US MCP quotes are required, return immediately
           if (!remainingInList.length && !usList.length && kiteDirectAt) {
             const [niftyRes, usRes] = await Promise.all([
-              niftyRefreshPromise || Promise.resolve(null),
+              settledNiftyRes !== null ? Promise.resolve(settledNiftyRes) : (niftyRefreshPromise || Promise.resolve(null)),
               usIndexRefreshPromise || Promise.resolve(null),
             ]);
             const nextStatus = {

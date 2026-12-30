@@ -22,10 +22,10 @@ function wrapCanvasText(ctx, text, maxWidth) {
 }
 
 async function renderComparisonPngBlob(
-  { stocks, chartMap, range, usCurrency, fxRate, includePosition = false, includeSummary = false },
+  { stocks, chartMap, range, usCurrency, fxRate, includePosition = false, includeSummary = false, hiddenIndicators = [] },
   { buildExportSections, COLORS, RANGES }
 ) {
-  const exportSections = buildExportSections(stocks, usCurrency, fxRate, { includePosition, includeSummary });
+  const exportSections = buildExportSections(stocks, usCurrency, fxRate, { includePosition, includeSummary, hiddenIndicators });
   const W = 1200;
   const dpr = 2;
   const tx = 48;

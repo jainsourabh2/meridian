@@ -380,18 +380,83 @@ def _needs_nifty_screener_tiebreak(sym, tt):
     return False
 
 
-def full_sync(conn, calendar_days=375):
+def _extract_kite_benchmarks(kite_quotes):
+    """Build live Nifty 50 / 100 / 500 benchmark quote entries directly from Kite OHLC quotes."""
+    if not isinstance(kite_quotes, dict) or not kite_quotes:
+        return {}
+    today_iso = db.ist_now().strftime("%Y-%m-%d")
+    out = {}
+    for kite_key, code, name in (
+        ("NIFTY 50", "NIFTY50", "Nifty 50"),
+        ("NIFTY 100", "NIFTY100", "Nifty 100"),
+        ("NIFTY 500", "NIFTY500", "Nifty 500"),
+    ):
+        q = kite_quotes.get(kite_key)
+        if not isinstance(q, dict):
+            continue
+        lv = _f(q.get("ltp"))
+        if lv is None or lv <= 0:
+            continue
+        pc = _f(q.get("close")) or lv
+        pts = round(lv - pc, 2)
+        pct = round((pts / pc) * 100.0, 2) if pc > 0 else 0.0
+        out[code] = {
+            "code": code,
+            "name": name,
+            "last_value": round(lv, 2),
+            "prev_close": round(pc, 2),
+            "points_change": pts,
+            "pct_change": pct,
+            "open": _f(q.get("open")),
+            "high": _f(q.get("high")),
+            "low": _f(q.get("low")),
+            "as_of": today_iso,
+        }
+    return out
+
+
+def full_sync(conn, calendar_days=375, kite_quotes=None, kite_daily_candles=None):
     """Run full sync of Nifty 50 / 100 / 500 constituents, fundamentals, 1Y OHLCV technicals, and benchmarks."""
     stocks_meta = fetch_constituents()
     if not stocks_meta:
         raise RuntimeError("Could not fetch NSE Nifty constituent lists.")
     benchmarks = fetch_benchmarks()
+    kite_bms = _extract_kite_benchmarks(kite_quotes)
+    for code, kb in kite_bms.items():
+        base = dict(benchmarks.get(code) or {})
+        base.update({k: v for k, v in kb.items() if v is not None})
+        benchmarks[code] = base
     tt_map = fetch_tickertape_snapshot()
-    candles_by_sym, latest_by_sym, last_bhav_day = fetch_bhavcopy_history(
-        set(stocks_meta.keys()), calendar_days=calendar_days
-    )
 
-    # Rescue short Bhavcopy history (< 200 bars, e.g. renamed/demerged NSE tickers like HEGAM & ICICILIFE) via Yahoo .NS/.BO
+    kite_daily = kite_daily_candles if isinstance(kite_daily_candles, dict) else {}
+    candles_by_sym = {s: [] for s in stocks_meta}
+    latest_by_sym = {}
+    kite_tech_syms = set()
+    last_kite_day = None
+    for s in stocks_meta:
+        kb = kite_daily.get(s) or kite_daily.get(f"{s}-BE") or []
+        if isinstance(kb, list) and len(kb) >= 5:
+            candles_by_sym[s] = kb
+            latest_by_sym[s] = kb[-1]
+            kite_tech_syms.add(s)
+            d_last = str(kb[-1].get("date") or "")[:10]
+            if d_last and (not last_kite_day or d_last > last_kite_day):
+                last_kite_day = d_last
+
+    # Fall back to NSE Bhavcopy ONLY for symbols not already covered by official Kite Connect 1D bars
+    non_kite_syms = {s for s in stocks_meta if s not in kite_tech_syms}
+    last_bhav_day = last_kite_day
+    if non_kite_syms:
+        bhav_candles, bhav_latest, bhav_day = fetch_bhavcopy_history(non_kite_syms, calendar_days=calendar_days)
+        for s in non_kite_syms:
+            if bhav_candles.get(s):
+                candles_by_sym[s] = bhav_candles[s]
+            if s in bhav_latest:
+                latest_by_sym[s] = bhav_latest[s]
+        if bhav_day and (not last_bhav_day or bhav_day > last_bhav_day):
+            last_bhav_day = bhav_day
+
+    # Rescue short history (< 200 bars, e.g. renamed/demerged NSE tickers) via Yahoo .NS/.BO only when not already full Kite
     short_syms = [s for s in stocks_meta if len(candles_by_sym.get(s) or []) < 200]
     if short_syms:
         ysess, ycrumb = ymd.create_yahoo_crumb_session(timeout=10)
@@ -402,6 +467,7 @@ def full_sync(conn, calendar_days=375):
                 if len(best) > len(cur):
                     candles_by_sym[s] = best
                     latest_by_sym[s] = best[-1]
+                    kite_tech_syms.discard(s)
         finally:
             try:
                 ysess.close()
@@ -417,15 +483,36 @@ def full_sync(conn, calendar_days=375):
     sc_map = scf.fetch_screener_batch(sc_targets, max_workers=2) if sc_targets else {}
 
     return persist_nifty_full_sync(
-        conn, stocks_meta, benchmarks, tt_map, candles_by_sym, latest_by_sym, last_bhav_day, sc_map=sc_map
+        conn,
+        stocks_meta,
+        benchmarks,
+        tt_map,
+        candles_by_sym,
+        latest_by_sym,
+        last_bhav_day,
+        sc_map=sc_map,
+        kite_quotes=kite_quotes,
+        kite_tech_syms=kite_tech_syms,
     )
 
 
 def refresh_prices_fast(conn, kite_quotes=None, fetch_remote=True):
-    """Fast (~1-2s) price refresh for all Nifty 50 / 100 / 500 stocks and benchmarks."""
-    tt_map = fetch_tickertape_snapshot() if fetch_remote else {}
-    benchmarks = fetch_benchmarks() if fetch_remote else {}
-    return apply_nifty_price_updates(conn, tt_map, benchmarks, kite_quotes=kite_quotes)
+    """Fast (~1-2s) price refresh for all Nifty 50 / 100 / 500 stocks and benchmarks (Kite-first, TickerTape/NSE fallback)."""
+    kq = kite_quotes if isinstance(kite_quotes, dict) else {}
+    existing_syms = [r["sym"] for r in conn.execute("SELECT sym FROM index_stocks").fetchall()]
+    covered = sum(1 for s in existing_syms if isinstance(kq.get(s), dict) and (_f(kq[s].get("ltp")) or 0) > 0)
+    kite_complete = bool(existing_syms) and (covered / len(existing_syms)) >= 0.98
+    tt_map = {} if (not fetch_remote or kite_complete) else fetch_tickertape_snapshot()
+    kite_bms = _extract_kite_benchmarks(kq)
+    if len(kite_bms) >= 3 or not fetch_remote:
+        benchmarks = kite_bms
+    else:
+        benchmarks = fetch_benchmarks()
+        for code, kb in kite_bms.items():
+            base = dict(benchmarks.get(code) or {})
+            base.update({k: v for k, v in kb.items() if v is not None})
+            benchmarks[code] = base
+    return apply_nifty_price_updates(conn, tt_map, benchmarks, kite_quotes=kq)
 
 
 def main():
@@ -433,15 +520,40 @@ def main():
     ap.add_argument("--mode", choices=["full", "prices"], default="prices")
     ap.add_argument("--days", type=int, default=375)
     ap.add_argument("--db", default="", help="Optional path to meridian.db")
+    ap.add_argument("--kite-ohlc-file", default="", help="Optional Kite Connect OHLC JSON file for authoritative live NSE quotes")
+    ap.add_argument("--kite-daily-file", default="", help="Optional Kite Connect split-adjusted 1Y daily OHLCV JSON file")
     ap.add_argument("--no-remote", action="store_true", help="Skip remote network fetches (for offline tests)")
     args = ap.parse_args()
+
+    kite_quotes = None
+    if args.kite_ohlc_file:
+        try:
+            import update_live_prices as ulp
+            kite_quotes = ulp.parse_kite_ohlc(args.kite_ohlc_file)
+        except Exception as exc:
+            print(f"[sync_nifty_indices:kite_ohlc] {exc}", file=sys.stderr)
+            kite_quotes = None
+
+    kite_daily_candles = None
+    if args.kite_daily_file:
+        try:
+            import portfolio_indicator_feeds as pif
+            kite_daily_candles = pif.load_kite_daily_file(args.kite_daily_file)
+        except Exception as exc:
+            print(f"[sync_nifty_indices:kite_daily] {exc}", file=sys.stderr)
+            kite_daily_candles = None
 
     conn = db.get_conn(args.db or None)
     try:
         if args.mode == "full":
-            res = full_sync(conn, calendar_days=max(30, min(730, args.days)))
+            res = full_sync(
+                conn,
+                calendar_days=max(30, min(730, args.days)),
+                kite_quotes=kite_quotes,
+                kite_daily_candles=kite_daily_candles,
+            )
         else:
-            res = refresh_prices_fast(conn, fetch_remote=not args.no_remote)
+            res = refresh_prices_fast(conn, kite_quotes=kite_quotes, fetch_remote=not args.no_remote)
         print(db.safe_json_dumps(res))
     finally:
         conn.close()

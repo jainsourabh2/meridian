@@ -3736,6 +3736,36 @@ with tempfile.TemporaryDirectory() as td_wf:
         assert ci.is_kite_expired_for_fallback("2026-12-24", "2026-12-30", 250) is False
         assert ci.is_kite_expired_for_fallback("2026-12-01", "2026-12-16", 250) is True
         assert ci.is_kite_expired_for_fallback("2026-12-01", "2026-12-20", 120) is False
+
+        # Kite-First Nifty 500 & Benchmark Sync regressions: live Kite quotes/benchmarks + Kite 1D techSource stamping
+        import sync_nifty_indices as sni_k
+        import nifty_sync_store as nss_k
+        kbms = sni_k._extract_kite_benchmarks({
+            "NIFTY 50": {"ltp": 25100.0, "close": 25000.0, "open": 25050.0, "high": 25150.0, "low": 24980.0},
+            "NIFTY 100": {"ltp": 25900.0, "close": 25800.0, "open": 25820.0, "high": 25950.0, "low": 25790.0},
+            "NIFTY 500": {"ltp": 23450.0, "close": 23350.0, "open": 23380.0, "high": 23500.0, "low": 23310.0},
+        })
+        assert len(kbms) == 3 and kbms["NIFTY50"]["last_value"] == 25100.0 and kbms["NIFTY50"]["points_change"] == 100.0 and kbms["NIFTY50"]["pct_change"] == 0.4
+        k_bars_60 = [
+            {"date": f"2026-{(10 + i // 28):02d}-{(1 + i % 28):02d}", "open": 500.0 + i, "high": 506.0 + i, "low": 496.0 + i, "close": 502.0 + i, "volume": 100000 + i * 500}
+            for i in range(60)
+        ]
+        k_full_res = nss_k.persist_nifty_full_sync(
+            p3c,
+            {"KITEIDX": {"sym": "KITEIDX", "name": "Kite Index Co", "isin": "INE000A01010", "sector": "IT", "in_nifty50": 1, "in_nifty100": 1, "in_nifty500": 1}},
+            kbms,
+            {"KITEIDX": {"lastPrice": 400.0, "pr1d": -5.0, "mcapCr": 60000, "pe": 20.0, "pb": 3.0, "roe": 18.0, "roce": 21.0, "de": 0.1, "opm": 22.0, "npm": 15.0, "promoter": 60.0, "revGrowth": 14.0, "patGrowth": 16.0}},
+            {"KITEIDX": k_bars_60},
+            {"KITEIDX": k_bars_60[-1]},
+            k_bars_60[-1]["date"],
+            kite_quotes={"KITEIDX": {"ltp": 565.0, "close": 560.0, "open": 561.0, "high": 568.0, "low": 559.0}},
+            kite_tech_syms={"KITEIDX"},
+        )
+        assert k_full_res["ok"] is True and k_full_res["kiteTechCount"] == 1
+        ki_row = p3c.execute("SELECT ltp, close, tech_json FROM index_stocks WHERE sym='KITEIDX'").fetchone()
+        ki_mi = p3c.execute("SELECT tech_source, ltp FROM market_instruments WHERE market='IN' AND sym='KITEIDX'").fetchone()
+        assert ki_row["ltp"] == 565.0 and ki_row["close"] == 560.0, f"Kite OHLC must override delayed TickerTape 400.0: {dict(ki_row)}"
+        assert json.loads(ki_row["tech_json"]).get("techSource") == "kite" and ki_mi["tech_source"] == "kite"
     finally:
         p3c.close()
 

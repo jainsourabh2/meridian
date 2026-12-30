@@ -11,6 +11,7 @@ import {
   resolveUsPositionUsd,
   resolveUsdPrice,
 } from './format.js';
+import { comparableFundNum } from './indicatorFundamentals.js';
 import { effectiveIpoStatus, lookupPatternsEntry, lookupPatternsForStock, safePositiveFx as safeFx } from './planningMath.js';
 import { optNum } from './safePrimitives.js';
 
@@ -325,7 +326,7 @@ export function extractNumericClauses(ql) {
 export function readClauseVal(h, field) {
   if (field === 'rsi') return optNum(h.tech?.rsi);
   if (field === 'score') return optNum(h.score);
-  return parseNum(h.fundamentals?.[field]);
+  return comparableFundNum(h.fundamentals, field);
 }
 
 export function matchesClause(h, c) {

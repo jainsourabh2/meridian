@@ -76,8 +76,8 @@ export const INDICATORS = {
   },
   grahamMos: {
     title: 'Graham Margin of Safety (%)',
-    desc: 'Percentage discount (+) or premium (−) of current price versus the Graham Number: (Graham − Price) ÷ Price.',
-    guide: 'Positive % = trading below Graham value · Negative % = priced for high growth or quality premium.',
+    desc: 'Percentage discount (+) or premium (−) of current price versus the Graham Number: (Graham − Price) ÷ Graham × 100.',
+    guide: 'Positive % = trading below Graham value (max <100%) · Negative % = priced for high growth or quality premium.',
   },
   peToRoe: {
     title: 'P/E to ROE Multiple',

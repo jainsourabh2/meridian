@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isUsHolding } from '../utils/format';
+import { applyScoringProfileToStocks } from '../utils/scoringProfiles';
 import { notifyUnauthorized } from '../utils/api';
 import { useSessionAbort } from './useSessionAbort';
 
@@ -19,6 +20,7 @@ export function useStockSelection({
   portfolio,
   losers,
   watchlist,
+  scoringProfile = null,
   onNotFound,
   authenticated = true,
   sessionEpochRef: externalSessionEpochRef = null,
@@ -78,24 +80,28 @@ export function useStockSelection({
   const selectedStock = useMemo(() => {
     if (!selectedSym || !portfolio) return null;
     const wantMkt = selectedMarket === 'US' || selectedMarket === 'IN' ? selectedMarket : '';
+    let base = null;
     const h = (portfolio.holdings || []).find((x) => symMatches(x, selectedSym, wantMkt))
       || (!wantMkt ? (portfolio.holdings || []).find((x) => symMatches(x, selectedSym, '')) : null);
     if (h) {
       const hMkt = isUsHolding(h) ? 'US' : 'IN';
       const l = loserMap[`${hMkt}:${h.sym}`];
-      if (l) return { ...l, ...h };
-      return h.tech ? { ...h.tech, ...h } : h;
+      base = l ? { ...l, ...h } : (h.tech ? { ...h.tech, ...h } : h);
+    } else {
+      const w = (watchlist?.items || []).find((x) => x.status === 'ready' && symMatches(x, selectedSym, wantMkt))
+        || (!wantMkt ? (watchlist?.items || []).find((x) => x.status === 'ready' && symMatches(x, selectedSym, '')) : null);
+      if (w) {
+        base = { ...(w.tech || {}), ...w, isWatchlist: true, qty: 0, pnl: 0, pnlPct: 0, avg: w.ltp, cur: 0 };
+      } else if (externalStock && symMatches(externalStock, selectedSym, wantMkt)) {
+        base = externalStock;
+      }
     }
-    const w = (watchlist?.items || []).find((x) => x.status === 'ready' && symMatches(x, selectedSym, wantMkt))
-      || (!wantMkt ? (watchlist?.items || []).find((x) => x.status === 'ready' && symMatches(x, selectedSym, '')) : null);
-    if (w) {
-      return { ...(w.tech || {}), ...w, isWatchlist: true, qty: 0, pnl: 0, pnlPct: 0, avg: w.ltp, cur: 0 };
+    if (!base) return null;
+    if (scoringProfile && !base.scoringProfileLabel) {
+      return applyScoringProfileToStocks([base], scoringProfile)[0] || base;
     }
-    if (externalStock && symMatches(externalStock, selectedSym, wantMkt)) {
-      return externalStock;
-    }
-    return null;
-  }, [selectedSym, selectedMarket, portfolio, loserMap, watchlist, externalStock]);
+    return base;
+  }, [selectedSym, selectedMarket, portfolio, loserMap, watchlist, externalStock, scoringProfile]);
 
   const openLoser = useCallback(
     (sym, marketHint = '') => {

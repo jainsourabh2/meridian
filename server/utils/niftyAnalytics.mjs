@@ -1,7 +1,7 @@
 import * as store from '../../db.mjs';
 import { isUsHolding } from '../config.mjs';
 import { detectChartPatterns, downsampleCloses } from '../../src/utils/chartPatterns.js';
-import { parseMetricNum } from '../../src/utils/format.js';
+import { comparableFundNum, formatStoredFund } from '../../src/utils/indicatorFundamentals.js';
 import { optNum } from '../../src/utils/safePrimitives.js';
 import { computePortfolioXrayImpl } from './niftyXray.mjs';
 import {
@@ -129,10 +129,10 @@ export function scanNiftyPatternsAndBreakouts({
         mcapCr: st.mcapCr,
         score: st.score,
         signal: st.signal,
-        peNum: parseMetricNum(f.pe),
-        roeNum: parseMetricNum(f.roe),
-        pe: f.pe || '-',
-        roe: f.roe || '-',
+        peNum: comparableFundNum(f, 'pe'),
+        roeNum: comparableFundNum(f, 'roe'),
+        pe: formatStoredFund('pe', st),
+        roe: formatStoredFund('roe', st),
         rsi: t.rsi ?? null,
         trend: t.trend || '-',
         stDir: t.stDir || '-',

@@ -80,12 +80,47 @@ export function getInstrumentTokenMap(exch = 'NSE') {
 }
 
 /**
+ * Atomically upsert NSE/BSE instrument tokens from official Zerodha Kite Connect /instruments/{exch}.
+ */
+export function upsertInstrumentsBatch(rows = []) {
+  if (!Array.isArray(rows) || !rows.length) return { upserted: 0 };
+  const clean = [];
+  for (const r of rows) {
+    const sym = String(r?.sym || '').trim().toUpperCase();
+    const exch = String(r?.exch || '').trim().toUpperCase();
+    const tok = Math.trunc(optNum(r?.token) ?? 0);
+    if (!sym || sym.length > 40 || (exch !== 'NSE' && exch !== 'BSE') || !Number.isInteger(tok) || tok <= 0) continue;
+    const name = String(r?.name || sym).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 160) || sym;
+    const cleanFlag = r?.clean === false ? 0 : 1;
+    clean.push({ sym, exch, name, token: tok, sym_u: sym, name_u: name.toUpperCase(), clean: cleanFlag });
+  }
+  if (!clean.length) return { upserted: 0 };
+  withWriteTx(() => {
+    const stmt = db.prepare(`
+      INSERT INTO instruments (sym, exch, name, token, sym_u, name_u, clean)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(exch, sym) DO UPDATE SET
+        name = CASE WHEN excluded.name != '' THEN excluded.name ELSE instruments.name END,
+        token = excluded.token,
+        sym_u = excluded.sym_u,
+        name_u = excluded.name_u,
+        clean = excluded.clean
+    `);
+    for (const r of clean) {
+      stmt.run(r.sym, r.exch, r.name, r.token, r.sym_u, r.name_u, r.clean);
+    }
+  });
+  instCache = { token: '', base: null, withUs: null, tokenMaps: new Map() };
+  return { upserted: clean.length };
+}
+
+/**
  * List distinct Indian (NSE/BSE) holdings + ready watchlist symbols for Kite Connect daily candle prefetch.
  */
 export function listIndianPortfolioTargets(userSub = '', maxSymbols = 200) {
   if (userSub != null && typeof userSub !== 'string') return [];
   const rawCap = optNum(maxSymbols);
-  const cap = rawCap != null && rawCap >= 1 ? Math.min(500, Math.floor(rawCap)) : 200;
+  const cap = rawCap != null && rawCap >= 1 ? Math.min(600, Math.floor(rawCap)) : 200;
   const cleanSub = typeof userSub === 'string' ? userSub.trim() : '';
   const hRows = cleanSub
     ? db.prepare('SELECT sym, exch, market FROM holdings WHERE sub = ? ORDER BY sym ASC').all(cleanSub)

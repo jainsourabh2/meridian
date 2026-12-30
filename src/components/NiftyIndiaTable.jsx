@@ -5,6 +5,7 @@ import InfoTip from './InfoTip';
 import CompanyHoverCard from './CompanyHoverCard';
 import { FundamentalIndicatorCells, IndicatorHeaders, TechnicalIndicatorCells } from './IndicatorCells';
 import { deriveFundamentals, getVisibleIndicators } from '../utils/indicatorCatalog';
+import { formatStoredFund } from '../utils/indicatorFundamentals';
 import { fmtPct, fmtPrice, signalClass } from '../utils/format';
 import { useProgressiveSlice } from '../hooks/useProgressiveSlice';
 
@@ -200,9 +201,9 @@ const NiftyIndiaTable = memo(function NiftyIndiaTable({
                       </span>
                     ) : '-'}
                   </td>
-                  <td className="r num">{f.pe || '-'}</td>
-                  <td className="r num">{f.roe || '-'}</td>
-                  <td className={`r num ${t.rsi != null && t.rsi < 35 ? 'pos' : t.rsi != null && t.rsi >= 70 ? 'neg' : ''}`}>
+                  <td className="r num">{formatStoredFund('pe', st)}</td>
+                  <td className="r num">{formatStoredFund('roe', st)}</td>
+                  <td className={`r num ${t.rsi != null && t.rsi < 35 ? 'neg' : t.rsi != null && t.rsi >= 60 ? 'pos' : ''}`}>
                     {t.rsi != null ? Math.round(t.rsi) : '-'}
                   </td>
                   <td style={{ fontSize: '0.72rem' }}>

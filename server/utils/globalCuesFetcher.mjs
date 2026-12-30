@@ -7,7 +7,14 @@ import {
 } from '../../src/utils/globalCuesModel.js';
 import { optNum } from '../../src/utils/safePrimitives.js';
 import { getPinnedHttpsText } from './http.mjs';
+import { fetchKiteIndexQuotesWithSparkline, isKiteSessionActive } from './kiteConnect.mjs';
 import { resolveYahooHostTargets } from './yahooHosts.mjs';
+
+const KITE_INDIA_CUE_MAPPINGS = [
+  { alias: '^NSEI', kiteKey: 'NSE:NIFTY 50' },
+  { alias: '^NSEBANK', kiteKey: 'NSE:NIFTY BANK' },
+  { alias: '^INDIAVIX', kiteKey: 'NSE:INDIA VIX' },
+];
 
 const MAX_CHART_BYTES = 512 * 1024;
 const CONCURRENCY = 6;
@@ -180,28 +187,46 @@ export async function refreshGlobalMarketCues({ triggerSource = 'manual', force 
   }
 
   inflightRefresh = (async () => {
-    const hostTargets = await resolveYahooHostTargets();
-    if (!hostTargets.length) {
+    const quotesMap = Object.create(null);
+
+    // Pull Indian reference benchmarks (^NSEI, ^NSEBANK, ^INDIAVIX) directly from Zerodha Kite Connect when signed in
+    if (isKiteSessionActive()) {
+      try {
+        const kRes = await fetchKiteIndexQuotesWithSparkline(KITE_INDIA_CUE_MAPPINGS);
+        if (kRes?.ok && kRes.quotes) {
+          for (const [k, v] of Object.entries(kRes.quotes)) {
+            if (v) quotesMap[k] = v;
+          }
+        }
+      } catch (err) {
+        console.error('[global-cues:kite]', err?.message || err);
+      }
+    }
+
+    const yahooSymbols = GLOBAL_CUE_SYMBOLS.filter((sym) => !quotesMap[sym]);
+    const hostTargets = yahooSymbols.length ? await resolveYahooHostTargets() : [];
+    if (!hostTargets.length && !Object.keys(quotesMap).length) {
       const errMsg = 'Could not resolve global market data host safely.';
       lastAutoFailAt = Date.now();
       lastAutoFailError = errMsg;
       return { ok: false, error: errMsg };
     }
 
-    const quotesMap = Object.create(null);
-    let idx = 0;
-    const worker = async () => {
-      while (idx < GLOBAL_CUE_SYMBOLS.length) {
-        const myIdx = idx;
-        idx += 1;
-        const sym = GLOBAL_CUE_SYMBOLS[myIdx];
-        const q = await fetchSingleYahooQuote(sym, hostTargets);
-        if (q) quotesMap[sym] = q;
-      }
-    };
+    if (hostTargets.length && yahooSymbols.length) {
+      let idx = 0;
+      const worker = async () => {
+        while (idx < yahooSymbols.length) {
+          const myIdx = idx;
+          idx += 1;
+          const sym = yahooSymbols[myIdx];
+          const q = await fetchSingleYahooQuote(sym, hostTargets);
+          if (q) quotesMap[sym] = q;
+        }
+      };
 
-    const workers = Array.from({ length: Math.min(CONCURRENCY, GLOBAL_CUE_SYMBOLS.length) }, () => worker());
-    await Promise.all(workers);
+      const workers = Array.from({ length: Math.min(CONCURRENCY, yahooSymbols.length) }, () => worker());
+      await Promise.all(workers);
+    }
 
     const quotes = { ...quotesMap };
     const fetchedCount = Object.keys(quotes).length;

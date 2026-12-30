@@ -38,7 +38,7 @@ async function copyTextSafe(txt) {
   }
 }
 
-export function useCompareShare({ selected, chartMap, range, usCurrency, fxRate, shareOpen, privacyMode = false, onToast }) {
+export function useCompareShare({ selected, chartMap, range, usCurrency, fxRate, shareOpen, privacyMode = false, hiddenIndicators = [], onToast }) {
   const [shareMode, setShareMode] = useState('image');
   const [tableFmt, setTableFmt] = useState('aligned');
   const [includePosition, setIncludePosition] = useState(false);
@@ -97,9 +97,9 @@ export function useCompareShare({ selected, chartMap, range, usCurrency, fxRate,
 
   const exportSections = useMemo(
     () => (shareOpen && selected.length && exportMod
-      ? exportMod.buildExportSections(selected, usCurrency, fxRate, { includePosition: effectiveIncludePosition, includeSummary })
+      ? exportMod.buildExportSections(selected, usCurrency, fxRate, { includePosition: effectiveIncludePosition, includeSummary, hiddenIndicators })
       : []),
-    [shareOpen, selected, exportMod, usCurrency, fxRate, effectiveIncludePosition, includeSummary]
+    [shareOpen, selected, exportMod, usCurrency, fxRate, effectiveIncludePosition, includeSummary, hiddenIndicators]
   );
 
   const exportRowCount = useMemo(
@@ -138,6 +138,7 @@ export function useCompareShare({ selected, chartMap, range, usCurrency, fxRate,
         fxRate,
         includePosition: effectiveIncludePosition,
         includeSummary,
+        hiddenIndicators,
       }).then((res) => {
         if (!active) return;
         if (res?.blob) {
@@ -155,7 +156,7 @@ export function useCompareShare({ selected, chartMap, range, usCurrency, fxRate,
       clearTimeout(timer);
       if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
-  }, [shareOpen, shareMode, selected, exportMod, exportLoadError, chartMap, range, usCurrency, fxRate, effectiveIncludePosition, includeSummary]);
+  }, [shareOpen, shareMode, selected, exportMod, exportLoadError, chartMap, range, usCurrency, fxRate, effectiveIncludePosition, includeSummary, hiddenIndicators]);
 
   const ensureExportMod = async () => {
     if (exportMod) return exportMod;
@@ -177,6 +178,7 @@ export function useCompareShare({ selected, chartMap, range, usCurrency, fxRate,
       fxRate,
       includePosition: effectiveIncludePosition,
       includeSummary,
+      hiddenIndicators,
     });
   };
 
@@ -256,7 +258,7 @@ export function useCompareShare({ selected, chartMap, range, usCurrency, fxRate,
         if (!mountedRef.current) return;
         const secs = exportSections.length
           ? exportSections
-          : mod.buildExportSections(selected, usCurrency, fxRate, { includePosition: effectiveIncludePosition, includeSummary });
+          : mod.buildExportSections(selected, usCurrency, fxRate, { includePosition: effectiveIncludePosition, includeSummary, hiddenIndicators });
         textToCopy = tableFmt === 'markdown'
           ? mod.buildMarkdownTable(selected, secs, range, effectiveIncludePosition)
           : mod.buildAlignedTable(selected, secs, range, effectiveIncludePosition);
@@ -285,7 +287,7 @@ export function useCompareShare({ selected, chartMap, range, usCurrency, fxRate,
       if (!mountedRef.current) return;
       const secs = exportSections.length
         ? exportSections
-        : mod.buildExportSections(selected, usCurrency, fxRate, { includePosition: effectiveIncludePosition, includeSummary });
+        : mod.buildExportSections(selected, usCurrency, fxRate, { includePosition: effectiveIncludePosition, includeSummary, hiddenIndicators });
       const csv = mod.buildCsv(selected, secs);
       triggerDownload(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), `meridian-${fileSlug}.csv`);
       notify('Comparison CSV downloaded');
@@ -348,7 +350,7 @@ export function useCompareShare({ selected, chartMap, range, usCurrency, fxRate,
       if (!fullTable && selected.length) {
         const secs = exportSections.length
           ? exportSections
-          : mod.buildExportSections(selected, usCurrency, fxRate, { includePosition: effectiveIncludePosition, includeSummary });
+          : mod.buildExportSections(selected, usCurrency, fxRate, { includePosition: effectiveIncludePosition, includeSummary, hiddenIndicators });
         fullTable = tableFmt === 'markdown'
           ? mod.buildMarkdownTable(selected, secs, range, effectiveIncludePosition)
           : mod.buildAlignedTable(selected, secs, range, effectiveIncludePosition);

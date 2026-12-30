@@ -338,6 +338,7 @@ export function computeIntradayIndicators(candles) {
   let curDayLo = Infinity;
   let curDayClose = null;
   let curDayOpen = null;
+  let curFirstOpen = null;
   let curSlotVols = [];
   let pDayHi = null;
   let pDayLo = null;
@@ -400,8 +401,9 @@ export function computeIntradayIndicators(candles) {
       curDayLo = b.l;
       curDayClose = b.c;
       curSlotVols = [];
-      // Only treat the first bar's open as official session open if it belongs to the opening bell window
-      curDayOpen = typeof b.istTime === 'string' && b.istTime <= '09:20' ? b.o : null;
+      // Only treat the first bar as official dayOpen when it actually starts at opening bell (09:15-09:20)
+      curDayOpen = typeof b.istTime === 'string' && b.istTime >= '09:15' && b.istTime <= '09:20' ? b.o : null;
+      curFirstOpen = b.o > 0 ? b.o : null;
     } else {
       if (b.h > curDayHi) curDayHi = b.h;
       if (b.l < curDayLo) curDayLo = b.l;
@@ -433,8 +435,9 @@ export function computeIntradayIndicators(candles) {
     cprWidthPct[i] = curCprWidthPct;
     dailyEma5[i] = curDailyEma5;
     adr5Pct[i] = curAdr5Pct;
-    if (curAdr5Pct != null && curAdr5Pct > 0 && curDayOpen != null && curDayOpen > 0 && Number.isFinite(curDayHi) && Number.isFinite(curDayLo)) {
-      adrUsed[i] = (((curDayHi - curDayLo) / curDayOpen) * 100) / curAdr5Pct;
+    const adrBase = pDayCl != null && pDayCl > 0 ? pDayCl : (curDayOpen != null && curDayOpen > 0 ? curDayOpen : curFirstOpen);
+    if (curAdr5Pct != null && curAdr5Pct > 0 && adrBase != null && adrBase > 0 && Number.isFinite(curDayHi) && Number.isFinite(curDayLo)) {
+      adrUsed[i] = (((curDayHi - curDayLo) / adrBase) * 100) / curAdr5Pct;
     }
 
     // Strictly causal 15-minute higher-timeframe trend (EMA8 vs EMA21 updated on completed 15m blocks: :10, :25, :40, :55)

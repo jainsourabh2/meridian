@@ -45,9 +45,27 @@ const IntradayTradeBookKpis = memo(function IntradayTradeBookKpis({
           {netSummary.netProfitFactor != null ? ` · ${netSummary.netProfitFactor.toFixed(2)}` : ''}
         </strong>
       </div>
-      <div className="intraday-tb-kpi">
+      <div
+        className={`intraday-tb-kpi ${netSummary.pricedCount > 0 ? 'intraday-tb-kpi-gross' : ''}`}
+        tabIndex={netSummary.pricedCount > 0 ? 0 : undefined}
+        aria-describedby={chargeTip?.kind === 'gross-summary' && hasActiveChargeTip ? chargeTipId : undefined}
+        onMouseEnter={(e) => {
+          if (netSummary.pricedCount > 0) onShowChargeTip(e.currentTarget, { kind: 'gross-summary' });
+        }}
+        onMouseLeave={onHideChargeTip}
+        onFocus={(e) => {
+          if (netSummary.pricedCount > 0) onShowChargeTip(e.currentTarget, { kind: 'gross-summary' });
+        }}
+        onBlur={onHideChargeTip}
+        onClick={(e) => {
+          if ((e.pointerType || e.nativeEvent?.pointerType) === 'touch' && netSummary.pricedCount > 0) {
+            if (chargeTip?.kind === 'gross-summary') onHideChargeTip();
+            else onShowChargeTip(e.currentTarget, { kind: 'gross-summary' });
+          }
+        }}
+      >
         <span>Gross Session P&amp;L</span>
-        <strong className={`num ${netSummary.pricedCount === 0 ? 'muted' : netSummary.totalGrossPnlInr >= 0 ? 'pos' : 'neg'}`}>
+        <strong className={`num ${netSummary.pricedCount > 0 ? 'intraday-gross-val ' : ''}${netSummary.pricedCount === 0 ? 'muted' : netSummary.totalGrossPnlInr >= 0 ? 'pos' : 'neg'}`}>
           {netSummary.pricedCount > 0 ? fmtInrExact(netSummary.totalGrossPnlInr, true) : '—'}
           {(netSummary.totalGrossPnlPct ?? displayStats.netPnlPct) != null ? ` (${fmtSignedPct(netSummary.totalGrossPnlPct ?? displayStats.netPnlPct)})` : ''}
         </strong>

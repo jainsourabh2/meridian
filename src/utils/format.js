@@ -199,6 +199,8 @@ export function dayMoveInfo(item, showUsd = false, fxRate = 86) {
   if (ltp == null || ltp <= 0) return null;
   const closeNum = optNum(item.close);
   const hasClose = closeNum != null && closeNum > 0;
+  const ltpUsd = optNum(item.ltpUsd);
+  const closeUsd = optNum(item.closeUsd);
   let diffInr = null;
   const dayPctNum = optNum(item.dayPct);
   let pct = dayPctNum != null ? dayPctNum : null;
@@ -212,10 +214,12 @@ export function dayMoveInfo(item, showUsd = false, fxRate = 86) {
     return null;
   }
   const safeFx = safePositiveFx(fxRate, 86);
-  const diffDisp = showUsd ? diffInr / safeFx : diffInr;
+  const hasNativeUsd = Boolean(showUsd && ltpUsd != null && ltpUsd > 0 && closeUsd != null && closeUsd > 0);
+  const diffDisp = hasNativeUsd ? (ltpUsd - closeUsd) : (showUsd ? diffInr / safeFx : diffInr);
+  if (hasNativeUsd && pct === null) pct = ((ltpUsd - closeUsd) / closeUsd) * 100;
   const amtText = showUsd ? fmtUsd(diffDisp, true) : fmtPriceChg(diffDisp);
   const pctText = pct !== null ? fmtPct(pct, true, 2) : '';
-  const cls = diffInr > 0 ? 'pos' : diffInr < 0 ? 'neg' : 'muted';
+  const cls = diffDisp > 0 ? 'pos' : diffDisp < 0 ? 'neg' : 'muted';
   return {
     diffInr,
     diffDisp,
@@ -442,8 +446,8 @@ export function parseMetricNum(val) {
   const trimmed = val.trim();
   if (
     !trimmed ||
-    /^(?:n\/a|na|nil|none|-|—|–)$/i.test(trimmed) ||
-    /\b(?:tba|pending|nil|none|nan|inf|infinity|loss)\b|n\/a/i.test(trimmed) ||
+    /^(?:n\/a|na|nil|none|-|—|–|loss)$/i.test(trimmed) ||
+    /\b(?:tba|pending|nil|none|nan|inf|infinity)\b|n\/a/i.test(trimmed) ||
     /^\d{4}[-/]\d{2}[-/]\d{2}(?:[T\s]|$)/.test(trimmed)
   ) {
     return null;
@@ -473,11 +477,11 @@ export function parseMetricNum(val) {
   } else if (norm.startsWith('+')) {
     norm = norm.slice(1).trimStart();
   }
-  const m = norm.match(/^(\d+\.?\d*|\.\d+)\s*(?:[%xX]\s*)?(\))?/);
+  const m = norm.match(/^(\d+\.?\d*|\.\d+)(?:([eE][+-]?\d+))?\s*(?:[%xX]\s*)?(\))?/);
   if (!m) return null;
-  let n = Number(m[1]);
+  let n = Number(m[1] + (m[2] || ''));
   if (!Number.isFinite(n)) return null;
-  if (neg || (parenOpen && m[2] === ')')) n = -Math.abs(n);
+  if (neg || (parenOpen && m[3] === ')')) n = -Math.abs(n);
   return n === 0 ? 0 : n;
 }
 

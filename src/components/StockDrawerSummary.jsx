@@ -170,8 +170,15 @@ export default function StockDrawerSummary({
 
       {stock.signal && stock.scoreBreakdown && (
         <section className="drawer-section">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-            <h3 style={{ margin: 0 }}>Model recommendation score</h3>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 8, flexWrap: 'wrap' }}>
+            <h3 style={{ margin: 0 }}>
+              Model recommendation score
+              {stock.scoringProfileLabel && (
+                <span className="pill-tag" style={{ marginLeft: 8, fontSize: '0.68rem', fontWeight: 500 }}>
+                  {stock.scoringProfileLabel}
+                </span>
+              )}
+            </h3>
             <span className="num" style={{ fontSize: 'var(--text-sm)', fontWeight: 600 }}>
               {stock.score}/100 (F: {stock.fundScore}/{stock.fundMax ?? 60} · T: {stock.techScore}/{stock.techMax ?? 40})
             </span>
@@ -181,9 +188,21 @@ export default function StockDrawerSummary({
             <div className="score-bar-t" style={{ width: `${clamp(finiteOr(stock.techScore, 0), 0, 100)}%` }} />
           </div>
           <p style={{ fontSize: 'var(--text-sm)', marginBottom: 8 }}>
-            {stock.signalReason} Rule-based analytical model, not SEBI-registered investment advice.
+            {stock.scoringProfileLabel
+              ? `Re-weighted with ${stock.scoringProfileLabel} profile (${stock.fundMax ?? 60}% fundamental / ${stock.techMax ?? 40}% technical${stock.scoreDelta ? `, ${stock.scoreDelta > 0 ? '+' : ''}${stock.scoreDelta} vs balanced` : ''}).`
+              : stock.signalReason}{' '}
+            Rule-based analytical model, not SEBI-registered investment advice.
           </p>
-          {stock.tier === 'D' || /^etf$/i.test(String(stock.fundamentals?.pe || '').trim()) ? (
+          {stock.scoringProfileBreakdown ? (
+            <div className="kv-grid-3">
+              {Object.entries(stock.scoringProfileBreakdown).map(([k, p]) => (
+                <div key={k} className="kv-item">
+                  <div className="kv-label">{p.label}</div>
+                  <div className="kv-val num">{p.score} / {p.max}</div>
+                </div>
+              ))}
+            </div>
+          ) : stock.tier === 'D' || /^etf$/i.test(String(stock.fundamentals?.pe || '').trim()) ? (
             <div className="kv-grid">
               <div className="kv-item">
                 <div className="kv-label">ETF fundamental baseline</div>

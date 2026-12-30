@@ -12,6 +12,7 @@ import {
   deriveFundamentals,
   getVisibleIndicators,
 } from '../utils/indicatorCatalog';
+import { formatStoredFund } from '../utils/indicatorFundamentals';
 import { fmtPct, fmtPrice, fmtUsd, isUsHolding, signalClass } from '../utils/format';
 import { optNum } from '../utils/safePrimitives';
 
@@ -319,8 +320,8 @@ export default function StockDrawerAnalysis({
                           </span>
                         ) : '-'}
                       </td>
-                      <td className="r num">{p.fundamentals?.pe ?? '-'}</td>
-                      <td className="r num">{p.fundamentals?.roe ?? '-'}</td>
+                      <td className="r num">{formatStoredFund('pe', p)}</td>
+                      <td className="r num">{formatStoredFund('roe', p)}</td>
                       <td className="r num">{pRsiN != null ? Math.round(pRsiN) : '-'}</td>
                       <td className="r num">
                         {pRet1YN != null ? (

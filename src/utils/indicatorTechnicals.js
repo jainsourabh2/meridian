@@ -209,7 +209,7 @@ export const TECHNICAL_INDICATORS = [
       return bw != null ? `${bw}%${t.bbSqueeze ? ' SQ' : ''}` : '';
     },
     tone: (st) => (getTech(st).bbSqueeze ? 'warn-text' : ''),
-    numVal: (st) => parseMetricNum(getTech(st).bbBw),
+    numVal: (st) => finiteNum(getTech(st).bbPctB),
   },
   {
     id: 'keltner',

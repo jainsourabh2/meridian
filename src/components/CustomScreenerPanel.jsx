@@ -3,6 +3,7 @@ import { Bell, Check, Filter, Loader2, Play, Plus, Save, Trash2 } from 'lucide-r
 import CompanyHoverCard from './CompanyHoverCard';
 import { apiDelete, apiGet, apiPost } from '../utils/api';
 import { fmtPct, fmtPrice, fmtUsd, isUsHolding, resolveUsdPrice, signalClass } from '../utils/format';
+import { formatStoredFund } from '../utils/indicatorFundamentals';
 import { safePositiveFx } from '../utils/planningMath';
 import { optNum } from '../utils/safePrimitives';
 import {
@@ -359,9 +360,16 @@ export default function CustomScreenerPanel({
                         <td className="muted" style={{ fontSize: 'var(--text-xs)' }}>{st.sector}</td>
                         <td className="r num">{fmtPx(st)}</td>
                         <td className={`r num ${optNum(st.dayPct) == null ? 'muted' : optNum(st.dayPct) >= 0 ? 'pos' : 'neg'}`}>{fmtPct(st.dayPct, true)}</td>
-                        <td className="r num">{st.fundamentals?.pe ?? '-'}</td>
-                        <td className="r num">{st.fundamentals?.roe ?? '-'}</td>
-                        <td className="r num">{st.tech?.rsi ?? '-'}</td>
+                        <td className="r num">{formatStoredFund('pe', st)}</td>
+                        <td className="r num">{formatStoredFund('roe', st)}</td>
+                        {(() => {
+                          const rsiVal = optNum(st.tech?.rsi);
+                          return (
+                            <td className={`r num ${rsiVal != null && rsiVal < 35 ? 'neg' : rsiVal != null && rsiVal >= 60 ? 'pos' : ''}`}>
+                              {rsiVal != null ? Math.round(rsiVal) : '-'}
+                            </td>
+                          );
+                        })()}
                         <td className={`r num ${optNum(st.tech?.ret1Y) == null ? 'muted' : optNum(st.tech?.ret1Y) >= 0 ? 'pos' : 'neg'}`}>{st.tech?.ret1Y != null ? fmtPct(st.tech.ret1Y, true, 1) : '-'}</td>
                         <td className="r num"><strong>{st.score ?? '-'}</strong></td>
                         <td><span className={`sig-pill ${signalClass(st.signal)}`}>{st.signal || 'Hold'}</span></td>

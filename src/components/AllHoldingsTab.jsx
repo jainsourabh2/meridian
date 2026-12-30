@@ -5,6 +5,7 @@ import BrokerIcons from './BrokerIcons';
 import CompanyHoverCard from './CompanyHoverCard';
 import SavedScreensBar from './SavedScreensBar';
 import { dayMoveInfo, fmtInr, fmtLakh, fmtPct, fmtPrice, fmtQty, fmtUsd, isUsHolding as isUs, resolveUsPositionUsd, signalClass } from '../utils/format';
+import { formatStoredFund } from '../utils/indicatorFundamentals';
 import { finiteOr, matchesSavedScreen } from '../utils/planningMath';
 import { optNum, safePositiveFx } from '../utils/safePrimitives';
 import { useProgressiveSlice } from '../hooks/useProgressiveSlice';
@@ -505,8 +506,8 @@ function AllHoldingsTab({ portfolio, marketFilter = 'ALL', usCurrency = 'USD', f
                         <span style={{ fontSize: 'var(--text-xs)' }}>({fmtPct(showUsd ? usPos.pnlPctUsd : h.pnlPct)})</span>
                       </td>
                       <td className="r num">
-                        <div>{h.fundamentals?.pe ?? '-'}</div>
-                        <div className="muted" style={{ fontSize: 'var(--text-xs)' }}>{h.fundamentals?.roe ?? '-'}</div>
+                        <div>{formatStoredFund('pe', h)}</div>
+                        <div className="muted" style={{ fontSize: 'var(--text-xs)' }}>{formatStoredFund('roe', h)}</div>
                       </td>
                       <td>
                         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2 }}>

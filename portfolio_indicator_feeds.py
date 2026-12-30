@@ -56,7 +56,7 @@ def load_kite_daily_file(path_str):
                 "volume": float(max(0.0, v)),
             }
         clean = [by_date[dt] for dt in sorted(by_date.keys())]
-        if len(clean) >= 25:
+        if len(clean) >= 5:
             out[sym_u] = clean
     return out
 
@@ -71,7 +71,7 @@ def get_kite_bars(kite_daily, sym):
         bars = kite_daily.get(sym_u[:-3])
     elif not bars:
         bars = kite_daily.get(f"{sym_u}-BE")
-    return bars if (isinstance(bars, list) and len(bars) >= 25) else []
+    return bars if (isinstance(bars, list) and len(bars) >= 5) else []
 
 
 def collect_user_symbols(conn, sub, market="ALL", max_symbols=0):

@@ -5,8 +5,9 @@ import NiftyIndiaControls from './NiftyIndiaControls';
 import NiftyIndiaTable from './NiftyIndiaTable';
 import { applyScoringProfileToStocks, cmpNullableMetric, resolveScoringProfile } from '../utils/scoringProfiles';
 import { getVisibleIndicators } from '../utils/indicatorCatalog';
+import { comparableFundNum } from '../utils/indicatorFundamentals';
 import { apiGet, apiPost } from '../utils/api';
-import { fmtDateTime, parseMetricNum } from '../utils/format';
+import { fmtDateTime } from '../utils/format';
 import { optNum } from '../utils/safePrimitives';
 import { useSyncedSubTab } from '../hooks/useSyncedSubTab';
 import { useMountedRef } from '../hooks/useMountedRef';
@@ -249,15 +250,15 @@ export default function NiftyIndicesTab({
         if (sortBy === 'rsi_asc') return cmpNullLast(a.tech?.rsi, b.tech?.rsi, 'asc');
         if (sortBy === 'rsi_desc') return cmpNullLast(a.tech?.rsi, b.tech?.rsi, 'desc');
         if (sortBy === 'pe_asc') {
-          const pa = parseMetricNum(a.fundamentals?.pe);
-          const pb = parseMetricNum(b.fundamentals?.pe);
+          const pa = comparableFundNum(a.fundamentals, 'pe');
+          const pb = comparableFundNum(b.fundamentals, 'pe');
           const va = pa != null && pa > 0 ? pa : Infinity;
           const vb = pb != null && pb > 0 ? pb : Infinity;
           if (va === vb) return (a.sym || '').localeCompare(b.sym || '');
           return va - vb;
         }
         if (sortBy === 'roe_desc') {
-          return cmpNullLast(parseMetricNum(a.fundamentals?.roe), parseMetricNum(b.fundamentals?.roe), 'desc');
+          return cmpNullLast(comparableFundNum(a.fundamentals, 'roe'), comparableFundNum(b.fundamentals, 'roe'), 'desc');
         }
         if (sortBy === 'sym_asc') return (a.sym || '').localeCompare(b.sym || '');
         return 0;

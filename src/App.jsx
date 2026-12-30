@@ -268,6 +268,7 @@ function WorkspaceApp() {
     portfolio: livePortfolio,
     losers: liveLosers,
     watchlist: liveWatchlist,
+    scoringProfile: userSettings?.scoringProfile,
     onNotFound: showToast,
     authenticated: auth.authenticated,
     sessionEpochRef,
