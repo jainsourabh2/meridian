@@ -46,6 +46,22 @@ const IntradayTradeBookKpis = memo(function IntradayTradeBookKpis({
         </strong>
       </div>
       <div
+        className="intraday-tb-kpi"
+        title={netSummary.pricedCount > 0
+          ? `Total capital invested across ${netSummary.pricedCount} priced trade(s) (Σ Qty × Entry Price). Est. 5× MIS margin: ${fmtInrExact(netSummary.totalCapital / 5)}.`
+          : 'Total capital invested across priced trades (Σ Qty × Entry Price)'}
+      >
+        <span>Total Amount Invested</span>
+        <strong className="num">
+          {netSummary.pricedCount > 0 ? fmtInrExact(netSummary.totalCapital) : '—'}
+          {netSummary.pricedCount > 0 && (
+            <span className="muted-xs" style={{ marginLeft: 5 }}>
+              · ~{fmtInrExact(netSummary.totalCapital / 5)} 5× MIS
+            </span>
+          )}
+        </strong>
+      </div>
+      <div
         className={`intraday-tb-kpi ${netSummary.pricedCount > 0 ? 'intraday-tb-kpi-gross' : ''}`}
         tabIndex={netSummary.pricedCount > 0 ? 0 : undefined}
         aria-describedby={chargeTip?.kind === 'gross-summary' && hasActiveChargeTip ? chargeTipId : undefined}
@@ -96,6 +112,22 @@ const IntradayTradeBookKpis = memo(function IntradayTradeBookKpis({
         <strong className={`num ${netSummary.pricedCount === 0 ? 'muted' : netSummary.totalNetPnlInr >= 0 ? 'pos' : 'neg'}`}>
           {netSummary.pricedCount > 0 ? fmtInrExact(netSummary.totalNetPnlInr, true) : '—'}
           {(netSummary.totalNetPnlPct ?? netSummary.netPnlPctSum) != null ? ` (${fmtSignedPct(netSummary.totalNetPnlPct ?? netSummary.netPnlPctSum)})` : ''}
+        </strong>
+      </div>
+      <div
+        className={`intraday-tb-kpi ${netSummary.totalNetPnlPct != null ? (netSummary.totalNetPnlPct >= 0 ? 'intraday-tb-kpi-net-pos' : 'intraday-tb-kpi-net-neg') : ''}`}
+        title={netSummary.pricedCount > 0 && netSummary.totalCapital > 0
+          ? `Net ROI = Final Net P&L (${fmtInrExact(netSummary.totalNetPnlInr, true)}) ÷ Total Invested (${fmtInrExact(netSummary.totalCapital)}) = ${fmtSignedPct(netSummary.totalNetPnlPct)} · Gross ROI: ${fmtSignedPct(netSummary.totalGrossPnlPct)}`
+          : 'Return on total capital invested (Final Net P&L ÷ Total Invested)'}
+      >
+        <span>Net ROI (on Invested)</span>
+        <strong className={`num ${netSummary.totalNetPnlPct == null ? 'muted' : netSummary.totalNetPnlPct >= 0 ? 'pos' : 'neg'}`}>
+          {netSummary.totalNetPnlPct != null ? fmtSignedPct(netSummary.totalNetPnlPct) : '—'}
+          {netSummary.totalGrossPnlPct != null && (
+            <span className="muted-xs" style={{ marginLeft: 5 }}>
+              (Gross {fmtSignedPct(netSummary.totalGrossPnlPct)})
+            </span>
+          )}
         </strong>
       </div>
       <div className="intraday-tb-kpi" title="Average net rupees per trade (equal-weighted average net % per trade shown in parentheses)">

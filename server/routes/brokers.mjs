@@ -28,9 +28,23 @@ import {
   exchangeKiteRequestToken,
   fetchKiteHoldingsAndCash,
   getKiteStatus,
+  isKiteSessionActive,
   saveKiteCredentials,
 } from '../utils/kiteConnect.mjs';
 import { attachKiteSseClient, getKiteTickerStatus, stopKiteTicker } from '../utils/kiteTicker.mjs';
+import {
+  activateIndmoneyToken,
+  clearIndmoneySession,
+  fetchIndmoneyHoldingsAndFunds,
+  getIndmoneyStatus,
+  isIndmoneySessionActive,
+} from '../utils/indmoneyApi.mjs';
+import {
+  attachIndmoneySseClient,
+  getIndmoneyTickerStatus,
+  stopIndmoneyTicker,
+} from '../utils/indmoneyTicker.mjs';
+import { getUsMarketStatus, isNsePreMarketOrOpen } from '../../src/utils/marketClock.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -358,7 +372,20 @@ export async function handleBrokerRoutes(req, res, url, { session, sub }) {
         }
         const isAdmin = isAdminSession(session);
         const origin = resolveOrigin(req);
-        res.end(JSON.stringify({ ok: true, isAdmin, kite: getKiteStatus({ origin, isAdmin }), ticker: getKiteTickerStatus({ isAdmin }) }));
+        const kite = getKiteStatus({ origin, isAdmin });
+        const indActive = isIndmoneySessionActive();
+        const inOpen = isNsePreMarketOrOpen();
+        const usSt = getUsMarketStatus()?.state || 'closed';
+        const usOpen = usSt === 'open' || usSt === 'preopen' || usSt === 'afterhours';
+        const liveStreamActive = Boolean(kite.sessionActive || indActive);
+        const useInd = indActive && (!kite.sessionActive || (usOpen && !inOpen));
+        const liveProvider = useInd ? 'indmoney' : (kite.sessionActive ? 'kite' : 'none');
+        const ticker = useInd ? getIndmoneyTickerStatus({ isAdmin }) : getKiteTickerStatus({ isAdmin });
+        const liveMarkets = {
+          in: Boolean(kite.sessionActive || indActive),
+          us: Boolean(indActive),
+        };
+        res.end(JSON.stringify({ ok: true, isAdmin, kite, ticker, liveStreamActive, liveProvider, liveMarkets }));
         return true;
       }
 
@@ -369,7 +396,14 @@ export async function handleBrokerRoutes(req, res, url, { session, sub }) {
           return true;
         }
         const isAdmin = isAdminSession(session);
-        attachKiteSseClient(req, res, sub, {
+        const kiteActive = isKiteSessionActive();
+        const indActive = isIndmoneySessionActive();
+        const inOpen = isNsePreMarketOrOpen();
+        const usSt = getUsMarketStatus()?.state || 'closed';
+        const usOpen = usSt === 'open' || usSt === 'preopen' || usSt === 'afterhours';
+        const useInd = indActive && (!kiteActive || (usOpen && !inOpen));
+        const attachFn = useInd ? attachIndmoneySseClient : attachKiteSseClient;
+        attachFn(req, res, sub, {
           isAdmin,
           validateSession: () => isSessionStillValid(session, { expectedAdmin: isAdmin }),
         });
@@ -547,6 +581,158 @@ export async function handleBrokerRoutes(req, res, url, { session, sub }) {
           console.error('[kite:sync-holdings]', err?.message || err);
           res.statusCode = 500;
           res.end(JSON.stringify({ ok: false, error: 'Failed to import holdings from Kite Connect.' }));
+        } finally {
+          unlinkTempFiles(holdingsTmp, metaTmp);
+        }
+        return true;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/indmoney/status') {
+        const isAdmin = isAdminSession(session);
+        res.end(JSON.stringify({
+          ok: true,
+          isAdmin,
+          indmoney: getIndmoneyStatus({ isAdmin }),
+          ticker: getIndmoneyTickerStatus({ isAdmin }),
+        }));
+        return true;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/indmoney/stream') {
+        if (!checkRateLimit(`indmss:${sub}`, 20)) {
+          res.statusCode = 429;
+          res.end(JSON.stringify({ ok: false, error: 'Too many live stream connection attempts. Please wait a minute.' }));
+          return true;
+        }
+        const isAdmin = isAdminSession(session);
+        attachIndmoneySseClient(req, res, sub, {
+          isAdmin,
+          validateSession: () => isSessionStillValid(session, { expectedAdmin: isAdmin }),
+        });
+        return true;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/indmoney/session') {
+        if (!isAdminSession(session)) {
+          res.statusCode = 403;
+          res.end(JSON.stringify({ ok: false, error: 'INDmoney API token activation requires admin access.' }));
+          return true;
+        }
+        if (!checkRateLimit(`indmsess:${sub}`, 10)) {
+          res.statusCode = 429;
+          res.end(JSON.stringify({ ok: false, error: 'Too many INDmoney session requests. Please wait a minute.' }));
+          return true;
+        }
+        const body = await readBody(req, 8 * 1024).catch(() => null);
+        if (!isPlainObject(body)) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, error: 'Invalid JSON body' }));
+          return true;
+        }
+        const act = await activateIndmoneyToken(body.accessToken || body.token || '');
+        if (!act.ok) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, error: act.error || 'Could not activate INDmoney API token.' }));
+          return true;
+        }
+        res.end(JSON.stringify({ ok: true, indmoney: act.indmoney }));
+        return true;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/indmoney/disconnect') {
+        if (!isAdminSession(session)) {
+          res.statusCode = 403;
+          res.end(JSON.stringify({ ok: false, error: 'Disconnecting INDmoney API requires admin access.' }));
+          return true;
+        }
+        stopIndmoneyTicker('INDmoney API disconnected.');
+        const out = clearIndmoneySession();
+        res.end(JSON.stringify({ ok: true, indmoney: out.indmoney, ticker: getIndmoneyTickerStatus({ isAdmin: true }) }));
+        return true;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/indmoney/sync-holdings') {
+        if (!isAdminSession(session)) {
+          res.statusCode = 403;
+          res.end(JSON.stringify({ ok: false, error: 'Syncing INDmoney API holdings requires admin access.' }));
+          return true;
+        }
+        if (!checkRateLimit(`indmsync:${sub}`, 6)) {
+          res.statusCode = 429;
+          res.end(JSON.stringify({ ok: false, error: 'Too many INDmoney sync requests. Please wait a minute.' }));
+          return true;
+        }
+        const fetched = await fetchIndmoneyHoldingsAndFunds();
+        if (!fetched.ok) {
+          res.statusCode = 502;
+          res.end(JSON.stringify({
+            ok: false,
+            error: fetched.error || 'Could not fetch holdings from INDmoney API.',
+            indmoney: getIndmoneyStatus({ isAdmin: true }),
+          }));
+          return true;
+        }
+        if (!fetched.holdings.length) {
+          res.end(JSON.stringify({
+            ok: true,
+            source: 'indmoney_api',
+            importedCount: 0,
+            cash: fetched.cash,
+            note: 'No Indian equity holdings found in INDstocks Demat (existing US holdings preserved).',
+            indmoney: getIndmoneyStatus({ isAdmin: true }),
+          }));
+          return true;
+        }
+        const existingUs = (store.getHoldingLightRows(sub) || [])
+          .filter((h) => h.market === 'US' && Array.isArray(h.brokers) && h.brokers.includes('indmoney'))
+          .map((h) => ({
+            tradingsymbol: String(h.sym || '').replace(/\.US$/i, ''),
+            exchange: h.exch || 'US',
+            market: 'US',
+            currency: 'USD',
+            name: h.name || h.sym,
+            quantity: h.qty,
+            average_price: h.avgUsd || 0,
+            last_price: h.ltpUsd || 0,
+            close_price: h.ltpUsd || 0,
+          }));
+        const combined = [...fetched.holdings, ...existingUs];
+        const holdingsTmp = makeTempJsonPath('meridian-indmoney-api-holdings');
+        const metaTmp = makeTempJsonPath('meridian-indmoney-api-meta');
+        try {
+          fs.writeFileSync(holdingsTmp, JSON.stringify(combined), { encoding: 'utf8', mode: 0o600 });
+          fs.writeFileSync(metaTmp, JSON.stringify({ user_id: fetched.userId || '', user_name: fetched.userName || '' }), { encoding: 'utf8', mode: 0o600 });
+          const { stdout } = await execFileAsync('python3', [
+            path.join(ROOT, 'sync_user_portfolio.py'),
+            `--user-sub=${sub}`,
+            '--broker=indmoney',
+            '--label=INDmoney',
+            '--method=api',
+            '--status=ready',
+            `--holdings-file=${holdingsTmp}`,
+            `--meta-file=${metaTmp}`,
+            `--cash=${fetched.cash}`,
+          ], { timeout: 30_000, env: buildSafeChildEnv() });
+          const tail = parsePythonJsonTail(stdout, store.safeJsonReviver);
+          const parsed = tail.ok ? tail.data : null;
+          if (!parsed || parsed.ok !== true) {
+            throw new Error(parsed?.error || 'Could not parse INDmoney holdings import output');
+          }
+          patternsCache.delete(sub);
+          invalidateUserCaches(sub);
+          const updatedProfile = store.readUserProfile(sub);
+          res.end(JSON.stringify({
+            ...parsed,
+            ok: true,
+            source: 'indmoney_api',
+            cash: fetched.cash,
+            user: publicUser(updatedProfile),
+            indmoney: getIndmoneyStatus({ isAdmin: true }),
+          }));
+        } catch (err) {
+          console.error('[indmoney:sync-holdings]', err?.message || err);
+          res.statusCode = 500;
+          res.end(JSON.stringify({ ok: false, error: 'Failed to import holdings from INDmoney API.' }));
         } finally {
           unlinkTempFiles(holdingsTmp, metaTmp);
         }

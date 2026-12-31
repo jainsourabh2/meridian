@@ -4,6 +4,7 @@ import { optNum } from '../src/utils/safePrimitives.js';
 export {
   getIndicatorHealthMeta,
   getIndicatorSyncMeta,
+  getIndmoneyApiMeta,
   getIpoVideoScanMeta,
   getKiteConnectMeta,
   getLatestGlobalMarketSnapshot,
@@ -18,6 +19,7 @@ export {
   listGlobalMarketSnapshots,
   saveGlobalMarketSnapshot,
   saveIndicatorSyncMeta,
+  saveIndmoneyApiMeta,
   saveIpoVideoScanMeta,
   saveKiteConnectMeta,
   saveMorningEventsRefreshMeta,

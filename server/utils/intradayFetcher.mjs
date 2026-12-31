@@ -833,7 +833,7 @@ export function syncUserIntradayTradeBook(
         ind,
         cachedEv,
         localBreadthMap,
-        { nowDate }
+        { nowDate, confirmedBarsOnly: true }
       );
       for (const ent of dayEntries) entries.push(ent);
     }

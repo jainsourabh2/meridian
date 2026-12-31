@@ -43,7 +43,7 @@ function getCompressedStatic(filePath, stat, enc) {
   return entry;
 }
 
-const SKIP_API_COMPRESS_PREFIXES = ['/api/auth/', '/api/share', '/api/wealth/shares', '/api/backup/', '/api/admin/export-csv', '/api/brokers/sample-csv', '/api/kite/stream'];
+const SKIP_API_COMPRESS_PREFIXES = ['/api/auth/', '/api/share', '/api/wealth/shares', '/api/backup/', '/api/admin/export-csv', '/api/brokers/sample-csv', '/api/kite/stream', '/api/indmoney/stream'];
 const apiCompressedCache = new Map();
 const MAX_API_COMPRESSED_CACHE = 64;
 

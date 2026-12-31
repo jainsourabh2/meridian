@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { safeHttpsUrl } from '../utils/format';
 import KiteConnectPanel from './KiteConnectPanel';
+import IndmoneyConnectPanel from './IndmoneyConnectPanel';
 
 export const BROKER_CATALOG = [
   { id: 'zerodha', label: 'Zerodha Kite', short: 'ZK', color: '#C8370B', logo: '/logos/zerodha.png', methods: ['mcp', 'csv'], mcpOfficial: true, mcpUrl: 'https://mcp.kite.trade/mcp', modeLabel: 'Live MCP or CSV', exportHint: 'Sync live via official Kite MCP, or in Kite Console open Portfolio → Holdings → Download CSV.' },
@@ -318,6 +319,10 @@ export default function BrokerDetailPanel({
 
       {selected.id === 'zerodha' && (
         <KiteConnectPanel onDataSynced={onDataSynced} onToast={onToast} />
+      )}
+
+      {selected.id === 'indmoney' && (
+        <IndmoneyConnectPanel onDataSynced={onDataSynced} onToast={onToast} />
       )}
 
       {isConnected && (

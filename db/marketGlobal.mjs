@@ -6,6 +6,7 @@ const FX_META_KEY = 'fx_usd_inr_json';
 const INDICATOR_SYNC_META_KEY = 'indicator_eod_sync_json';
 const INDICATOR_HEALTH_META_KEY = 'indicator_health_json';
 const KITE_CONNECT_META_KEY = 'kite_connect_config_json';
+const INDMONEY_API_META_KEY = 'indmoney_api_config_json';
 const IPO_VIDEO_SCAN_META_KEY = 'ipo_video_scan_json';
 const MORNING_EVENTS_META_KEY = 'morning_events_refresh_json';
 const OPTION_CHAIN_META_KEYS = new Set([
@@ -410,6 +411,75 @@ export function hasScheduledMorningEventsRefreshForDay(day) {
   if (!safeDay) return false;
   const cur = getMorningEventsRefreshMeta();
   return cur.lastScheduledDay === safeDay;
+}
+
+export function getIndmoneyApiMeta() {
+  const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(INDMONEY_API_META_KEY);
+  const parsed = parseJsonSafe(row?.value, null);
+  const base = {
+    accessTokenEnc: '',
+    expiresAt: null,
+    clientId: '',
+    userId: '',
+    userName: '',
+    email: '',
+    ucc: '',
+    connectedAt: null,
+    lastSyncedAt: null,
+  };
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return base;
+  return {
+    ...base,
+    accessTokenEnc: typeof parsed.accessTokenEnc === 'string' ? parsed.accessTokenEnc.slice(0, 4096) : '',
+    expiresAt: typeof parsed.expiresAt === 'string' && parsed.expiresAt ? parsed.expiresAt.slice(0, 40) : null,
+    clientId: typeof parsed.clientId === 'string' ? parsed.clientId.slice(0, 64) : '',
+    userId: typeof parsed.userId === 'string' ? parsed.userId.slice(0, 64) : '',
+    userName: typeof parsed.userName === 'string' ? parsed.userName.slice(0, 120) : '',
+    email: typeof parsed.email === 'string' ? parsed.email.slice(0, 160) : '',
+    ucc: typeof parsed.ucc === 'string' ? parsed.ucc.slice(0, 64) : '',
+    connectedAt: typeof parsed.connectedAt === 'string' && parsed.connectedAt ? parsed.connectedAt.slice(0, 40) : null,
+    lastSyncedAt: typeof parsed.lastSyncedAt === 'string' && parsed.lastSyncedAt ? parsed.lastSyncedAt.slice(0, 40) : null,
+  };
+}
+
+export function saveIndmoneyApiMeta(patch = {}) {
+  return withWriteTx(() => {
+    const cur = getIndmoneyApiMeta();
+    const next = {
+      ...cur,
+      accessTokenEnc: patch.accessTokenEnc !== undefined
+        ? (typeof patch.accessTokenEnc === 'string' ? patch.accessTokenEnc.slice(0, 4096) : '')
+        : cur.accessTokenEnc,
+      expiresAt: patch.expiresAt !== undefined
+        ? (typeof patch.expiresAt === 'string' && patch.expiresAt ? patch.expiresAt.slice(0, 40) : null)
+        : cur.expiresAt,
+      clientId: patch.clientId !== undefined
+        ? (typeof patch.clientId === 'string' ? patch.clientId.slice(0, 64) : '')
+        : cur.clientId,
+      userId: patch.userId !== undefined
+        ? (typeof patch.userId === 'string' ? patch.userId.slice(0, 64) : '')
+        : cur.userId,
+      userName: patch.userName !== undefined
+        ? (typeof patch.userName === 'string' ? patch.userName.slice(0, 120) : '')
+        : cur.userName,
+      email: patch.email !== undefined
+        ? (typeof patch.email === 'string' ? patch.email.slice(0, 160) : '')
+        : cur.email,
+      ucc: patch.ucc !== undefined
+        ? (typeof patch.ucc === 'string' ? patch.ucc.slice(0, 64) : '')
+        : cur.ucc,
+      connectedAt: patch.connectedAt !== undefined
+        ? (typeof patch.connectedAt === 'string' && patch.connectedAt ? patch.connectedAt.slice(0, 40) : null)
+        : cur.connectedAt,
+      lastSyncedAt: patch.lastSyncedAt !== undefined
+        ? (typeof patch.lastSyncedAt === 'string' && patch.lastSyncedAt ? patch.lastSyncedAt.slice(0, 40) : null)
+        : cur.lastSyncedAt,
+    };
+    db.prepare(
+      'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+    ).run(INDMONEY_API_META_KEY, JSON.stringify(next));
+    return next;
+  });
 }
 
 const OPTION_CHAIN_STRIP_OPTS = { maxDepth: 8, maxArr: 2500, maxKeys: 1200 };

@@ -33,6 +33,7 @@ import { handlePublicShareRoute, handleWealthRoutes } from './server/routes/weal
 import { handleLabsRoutes } from './server/routes/labs.mjs';
 import { startScheduler, stopScheduler } from './server/utils/scheduler.mjs';
 import { stopKiteTicker } from './server/utils/kiteTicker.mjs';
+import { stopIndmoneyTicker } from './server/utils/indmoneyTicker.mjs';
 import { warmIntradayEvaluationCache } from './server/utils/intradayFetcher.mjs';
 import { scanNiftyPatternsAndBreakouts } from './server/utils/niftyAnalytics.mjs';
 
@@ -88,6 +89,11 @@ const KNOWN_API_PATHS = new Set([
   '/api/indices/us/refresh',
   '/api/indices/us/stock',
   '/api/indices/xray',
+  '/api/indmoney/disconnect',
+  '/api/indmoney/session',
+  '/api/indmoney/status',
+  '/api/indmoney/stream',
+  '/api/indmoney/sync-holdings',
   '/api/instruments/search',
   '/api/ipos',
   '/api/ipos/refresh',
@@ -280,6 +286,7 @@ function gracefulShutdown(sig) {
   shuttingDown = true;
   try { stopScheduler(); } catch {}
   try { stopKiteTicker(`Server shutting down (${sig}).`); } catch {}
+  try { stopIndmoneyTicker(`Server shutting down (${sig}).`); } catch {}
   try { store.flushApiHits(); } catch {}
   server.close(() => {
     process.exit(0);

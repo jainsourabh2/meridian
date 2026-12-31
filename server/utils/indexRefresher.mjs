@@ -14,6 +14,7 @@ import {
   fetchKiteOhlcQuotes,
   isKiteSessionActive,
 } from './kiteConnect.mjs';
+import { fetchIndmoneyOhlcQuotes, isIndmoneySessionActive } from './indmoneyApi.mjs';
 
 const execFileAsync = promisify(execFile);
 const KITE_NIFTY_BENCHMARKS = ['NSE:NIFTY 50', 'NSE:NIFTY 100', 'NSE:NIFTY 500'];
@@ -73,6 +74,24 @@ export function createIndexRefresher({ scriptName, logTag, rateKey, globalPriceR
             }
           } catch (err) {
             console.error(`[${logTag}:kite]`, err?.message || err);
+          }
+        } else if (marketCode === 'IN' && isIndmoneySessionActive()) {
+          try {
+            const idxRows = store.getIndexStocks('NIFTY500') || [];
+            const instruments = idxRows
+              .map((r) => String(r?.sym || '').trim().toUpperCase())
+              .filter((s) => /^[A-Z0-9][A-Z0-9._&-]{0,23}$/.test(s))
+              .map((s) => `NSE:${s}`);
+            if (instruments.length) {
+              const iq = await fetchIndmoneyOhlcQuotes(instruments);
+              if (iq?.ok && iq.data && Object.keys(iq.data).length > 0) {
+                kiteTmp = makeTempJsonPath('meridian-indmoney-nifty');
+                fs.writeFileSync(kiteTmp, JSON.stringify({ data: iq.data }), { encoding: 'utf8', mode: 0o600 });
+                pyArgs.push(`--kite-ohlc-file=${kiteTmp}`);
+              }
+            }
+          } catch (err) {
+            console.error(`[${logTag}:indmoney]`, err?.message || err);
           }
         }
         const { stdout } = await execFileAsync(

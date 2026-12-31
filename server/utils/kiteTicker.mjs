@@ -2,6 +2,7 @@ import * as store from '../../db.mjs';
 import { isUsExchange, isUsHolding } from '../config.mjs';
 import {
   clearKiteSession,
+  ensureKiteEquityInstrumentsFresh,
   getKiteSessionDay,
   getKiteWsAuth,
   isKiteSessionActive,
@@ -343,6 +344,11 @@ function resolveUserAllowedScope(sub, niftySyms, niftyTokens, nseTokens, bseToke
 function buildSubscriptionUniverse() {
   const nseTokens = typeof store.getInstrumentTokenMap === 'function' ? store.getInstrumentTokenMap('NSE') : new Map();
   const bseTokens = typeof store.getInstrumentTokenMap === 'function' ? store.getInstrumentTokenMap('BSE') : new Map();
+  if (nseTokens.size === 0 && typeof ensureKiteEquityInstrumentsFresh === 'function') {
+    ensureKiteEquityInstrumentsFresh({ force: true })
+      .then((res) => { if (res?.ok) refreshKiteTickerSubscriptions(); })
+      .catch(() => {});
+  }
   const nextMap = new Map();
   const { niftySyms, niftyTokens } = getNiftyScope(nseTokens, bseTokens, nextMap);
   latestNiftyTokens = niftyTokens;
@@ -920,6 +926,11 @@ export function attachKiteSseClient(req, res, sub, opts = {}) {
   // Perform initial DB/scope lookups BEFORE flushing SSE headers so transient DB errors can return HTTP 500 cleanly
   const nseTokens = typeof store.getInstrumentTokenMap === 'function' ? store.getInstrumentTokenMap('NSE') : new Map();
   const bseTokens = typeof store.getInstrumentTokenMap === 'function' ? store.getInstrumentTokenMap('BSE') : new Map();
+  if (nseTokens.size === 0 && typeof ensureKiteEquityInstrumentsFresh === 'function') {
+    ensureKiteEquityInstrumentsFresh({ force: true })
+      .then((res) => { if (res?.ok) refreshKiteTickerSubscriptions(); })
+      .catch(() => {});
+  }
   const { niftySyms, niftyTokens } = getNiftyScope(nseTokens, bseTokens);
   latestNiftyTokens = niftyTokens;
   latestNiftySyms = niftySyms;

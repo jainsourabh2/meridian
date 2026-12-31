@@ -931,7 +931,15 @@ export function buildTradeBookEntriesForDay(
 ) {
   if (!symbol || !targetIstDate || !Array.isArray(candles) || !candles.length) return [];
   const evalRes = precomputedEval || evaluateIntradayStrategy(candles, strategyId, precomputedIndicators, marketBreadthByTs, opts);
-  const daySigs = evalRes.signals.filter((s) => s.istDate === targetIstDate);
+  let daySigs = evalRes.signals.filter((s) => s.istDate === targetIstDate);
+  if (opts?.confirmedBarsOnly) {
+    const refNow = opts.nowDate instanceof Date && !Number.isNaN(opts.nowDate.getTime())
+      ? opts.nowDate
+      : new Date();
+    const nowSec = Math.floor(refNow.getTime() / 1000);
+    // Only log signals whose 5-minute candle has fully closed (prevents mid-bar forming repaints)
+    daySigs = daySigs.filter((s) => Number.isFinite(s.ts) && (s.ts + INTRADAY_BAR_SEC) <= nowSec);
+  }
   if (!daySigs.length) return [];
 
   const dayBars = candles.filter((b) => b && b.istDate === targetIstDate);

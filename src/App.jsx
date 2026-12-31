@@ -204,7 +204,7 @@ function WorkspaceApp() {
     streamStatus: liveStreamStatus,
     liveTicks,
     refreshKiteStatus,
-  } = useKiteStream({ authenticated: workbenchAuthenticated, marketStatus, sessionEpochRef, onToast: showToast });
+  } = useKiteStream({ authenticated: workbenchAuthenticated, marketStatus, usMarketStatus, sessionEpochRef, onToast: showToast });
 
   const {
     livePortfolio,

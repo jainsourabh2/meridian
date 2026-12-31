@@ -155,35 +155,44 @@ function MarketAndKpiBar({
                   <option value={10}>Every 10m</option>
                   <option value={15}>Every 15m</option>
                 </select>
-                {kiteSessionActive && onToggleLiveStream && (
-                  <button
-                    type="button"
-                    className={`btn ws-live-btn ${liveStreamEnabled ? 'active' : ''}`}
-                    onClick={onToggleLiveStream}
-                    aria-pressed={liveStreamEnabled}
-                    style={!liveStreamEnabled && liveStreamStatus?.state === 'error' ? { borderColor: 'var(--loss)', color: 'var(--loss)' } : undefined}
-                    title={
-                      liveStreamEnabled
-                        ? `Zerodha Kite WebSocket ${liveStreamStatus?.state === 'connected' ? `connected (${liveStreamStatus.subscribedCount || 0} NSE/BSE instruments)` : 'connecting...'} — click to stop`
-                        : liveStreamStatus?.state === 'error'
-                        ? `${liveStreamStatus.error || 'Live stream disconnected'} — click to reconnect`
-                        : 'Auto-connects at 09:00 IST when NSE pre-market begins — click to connect now'
-                    }
-                  >
-                    {liveStreamEnabled ? (
-                      <span className={`ws-live-dot ${liveStreamStatus?.state === 'connected' ? 'on' : 'connecting'}`} aria-hidden="true" />
-                    ) : (
-                      <Radio size={12} aria-hidden="true" />
-                    )}
-                    <span>
-                      {liveStreamEnabled
-                        ? (liveStreamStatus?.state === 'connected' ? 'WS: Live' : 'WS: ...')
-                        : liveStreamStatus?.state === 'error'
-                        ? 'WS: Err'
-                        : 'WS: Off'}
-                    </span>
-                  </button>
-                )}
+                {kiteSessionActive && onToggleLiveStream && (() => {
+                  const activeMkts = Array.isArray(liveStreamStatus?.activeMarkets) && liveStreamStatus.activeMarkets.length
+                    ? liveStreamStatus.activeMarkets
+                    : (usMarketStatus?.state === 'open' || usMarketStatus?.state === 'preopen'
+                        ? (marketStatus?.state === 'open' || marketStatus?.state === 'preopen' ? ['IN', 'US'] : ['US'])
+                        : ['IN']);
+                  const mktTag = activeMkts.join('+');
+                  const providerLabel = liveStreamStatus?.provider === 'indmoney' ? 'INDmoney' : 'Live';
+                  return (
+                    <button
+                      type="button"
+                      className={`btn ws-live-btn ${liveStreamEnabled ? 'active' : ''}`}
+                      onClick={onToggleLiveStream}
+                      aria-pressed={liveStreamEnabled}
+                      style={!liveStreamEnabled && liveStreamStatus?.state === 'error' ? { borderColor: 'var(--loss)', color: 'var(--loss)' } : undefined}
+                      title={
+                        liveStreamEnabled
+                          ? `${providerLabel} WebSocket ${liveStreamStatus?.state === 'connected' ? `connected (${mktTag} · ${liveStreamStatus.subscribedCount || 0} instruments)` : 'connecting...'} — click to stop`
+                          : liveStreamStatus?.state === 'error'
+                          ? `${liveStreamStatus.error || 'Live stream disconnected'} — click to reconnect`
+                          : `Auto-connects when India (09:00 IST) or US market is open — click to stream ${mktTag} live now`
+                      }
+                    >
+                      {liveStreamEnabled ? (
+                        <span className={`ws-live-dot ${liveStreamStatus?.state === 'connected' ? 'on' : 'connecting'}`} aria-hidden="true" />
+                      ) : (
+                        <Radio size={12} aria-hidden="true" />
+                      )}
+                      <span>
+                        {liveStreamEnabled
+                          ? (liveStreamStatus?.state === 'connected' ? `WS: Live (${mktTag})` : 'WS: ...')
+                          : liveStreamStatus?.state === 'error'
+                          ? 'WS: Err'
+                          : 'WS: Off'}
+                      </span>
+                    </button>
+                  );
+                })()}
               </div>
               {marketCounts.usCount > 0 && (
                 <>

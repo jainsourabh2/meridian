@@ -274,10 +274,47 @@ export function applyLiveTicksToPortfolio(portfolio, liveTicks) {
 
   let changed = false;
   const nextHoldings = portfolio.holdings.map((h) => {
-    if (!h || isUsHolding(h)) return h;
-    const sym = String(h.sym || '').trim().toUpperCase().replace(/\.(?:IN|NS|BO)$/i, '');
-    const tick = Object.hasOwn(liveTicks, sym) ? liveTicks[sym] : null;
+    if (!h) return h;
+    const isUs = isUsHolding(h);
+    const bare = String(h.sym || '').trim().toUpperCase().replace(isUs ? /\.US$/i : /\.(?:IN|NS|BO)$/i, '');
+    const tickKey = isUs ? `US:${bare}` : bare;
+    const tick = Object.hasOwn(liveTicks, tickKey) ? liveTicks[tickKey] : null;
     if (!tick || isTickStaleAgainstBase(tick, baseUpdatedAtMs)) return h;
+    if (isUs) {
+      const ltpUsd = optNum(tick?.ltpUsd);
+      const tickFx = posNum(tick?.fxRate, posNum(portfolio?.fxRate, posNum(h.ltpUsd > 0 ? h.ltp / h.ltpUsd : null, 86)));
+      const ltp = ltpUsd != null && ltpUsd > 0
+        ? (Number((ltpUsd * tickFx).toFixed(2)) || 0)
+        : optNum(tick?.ltp);
+      if (ltp == null || ltp <= 0) return h;
+      const close = resolveTickClose(tick, h.close, ltp);
+      const nextLtpUsd = ltpUsd != null && ltpUsd > 0 ? Number(ltpUsd.toFixed(4)) : posNum(h.ltpUsd, null);
+      if (ltp === h.ltp && nextLtpUsd === h.ltpUsd && close === h.close) return h;
+      changed = true;
+      const qty = optNum(h.qty) ?? 0;
+      const inv = optNum(h.inv) ?? 0;
+      const cur = Number((ltp * qty).toFixed(2)) || 0;
+      const pnl = Number((cur - inv).toFixed(2)) || 0;
+      const pnlPct = inv > 0 ? (Number(((pnl / inv) * 100).toFixed(2)) || 0) : 0;
+      const dayChg = close > 0 ? (Number(((ltp - close) * qty).toFixed(2)) || 0) : (optNum(h.dayChg) ?? 0);
+      const dayPct = close > 0 ? (Number((((ltp - close) / close) * 100).toFixed(2)) || 0) : (optNum(h.dayPct) ?? 0);
+      const baseLtp = posNum(h._baseLtp, posNum(h.ltp, null));
+      const techPatch = applyLiveTechAndScore(h, ltp, { allow52wStretch: true });
+      return {
+        ...h,
+        ...(baseLtp != null ? { _baseLtp: baseLtp } : {}),
+        ...(nextLtpUsd != null ? { ltpUsd: nextLtpUsd } : {}),
+        ltp,
+        close,
+        cur,
+        pnl,
+        pnlPct,
+        dayChg,
+        dayPct,
+        isLoser: pnl < 0,
+        ...(techPatch || {}),
+      };
+    }
     const ltp = optNum(tick?.ltp);
     if (ltp == null || ltp <= 0) return h;
     const close = resolveTickClose(tick, h.close, ltp);
@@ -321,12 +358,14 @@ export function applyLiveTicksToWatchlist(watchlist, liveTicks, { pricesUpdatedA
 
   let changed = false;
   const items = watchlist.items.map((w) => {
-    if (!w || w.status !== 'ready' || isUsHolding(w)) return w;
-    const sym = String(w.sym || '').trim().toUpperCase().replace(/\.(?:IN|NS|BO)$/i, '');
-    const tick = Object.hasOwn(liveTicks, sym) ? liveTicks[sym] : null;
+    if (!w || w.status !== 'ready') return w;
+    const isUs = isUsHolding(w);
+    const bare = String(w.sym || '').trim().toUpperCase().replace(isUs ? /\.US$/i : /\.(?:IN|NS|BO)$/i, '');
+    const tickKey = isUs ? `US:${bare}` : bare;
+    const tick = Object.hasOwn(liveTicks, tickKey) ? liveTicks[tickKey] : null;
     const itemQuoteMs = Math.max(Date.parse(w.fetchedAt || '') || 0, globalQuoteMs);
     if (!tick || isTickStaleAgainstBase(tick, itemQuoteMs)) return w;
-    const ltp = optNum(tick?.ltp);
+    const ltp = isUs ? (optNum(tick?.ltpUsd) ?? optNum(tick?.ltp)) : optNum(tick?.ltp);
     if (ltp == null || ltp <= 0) return w;
     const close = resolveTickClose(tick, w.close, ltp);
     if (ltp === w.ltp && close === w.close) return w;

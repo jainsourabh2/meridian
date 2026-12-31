@@ -256,7 +256,7 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
   const handleExportCsv = () => {
     const headers = [
       'Symbol', 'Trade Date', 'Time (IST)', 'Strategy', 'Signal', 'Reversal',
-      'Qty', 'Entry Price', 'Stop-Loss', 'Target', 'Exit / Live', 'Exit Time (IST)',
+      'Qty', 'Entry Price', 'Invested (INR)', 'Stop-Loss', 'Target', 'Exit / Live', 'Exit Time (IST)',
       'Gross P&L %', 'Gross P&L (INR)', 'Brokerage (INR)', 'STT (INR)', 'NSE Txn+IPFT (INR)',
       'SEBI (INR)', 'GST (INR)', 'Stamp Duty (INR)', 'Total Brokerage & Tax (INR)',
       'Final Net P&L (INR)', 'Final Net P&L %', 'Settlement', 'Settlement Detail', 'Target Met', 'Reason',
@@ -273,6 +273,7 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
         r.isReversal ? 'Yes' : 'No',
         cost?.qty ?? '',
         r.price,
+        cost?.entryValue ?? '',
         r.stopLoss ?? '',
         r.target ?? '',
         r.exitPrice ?? '',
@@ -543,7 +544,11 @@ const IntradayTradeBook = memo(function IntradayTradeBook({
                     </td>
                     <td className="num">
                       <div>{fmtInrExact(row.price)}</div>
-                      {cost && <div className="muted-xs">{cost.qty} sh</div>}
+                      {cost && (
+                        <div className="muted-xs">
+                          {cost.qty} sh · {fmtInrExact(cost.entryValue)}
+                        </div>
+                      )}
                     </td>
                     <td className={`num neg ${isStopHit ? 'intraday-stop-cell-hit' : ''}`}>
                       {row.stopLoss != null ? fmtInrExact(row.stopLoss) : '—'}
