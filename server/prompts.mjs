@@ -45,9 +45,9 @@ function buildWatchlistPrompt(symbols, userSub, { allocateTemp = isBridgeConfigu
   if (inSyms.length) {
     fetchSteps.push(
       `- For Indian stocks (${inSyms.map((s) => `${s.exch}:${s.sym}`).join(', ')}):`,
-      `  a) Use the "kite" MCP server tool "market" with mode="search", search_mode="get_by_id", id="<EXCH>:<SYM>", include_live_quote=true to get instrument_token, name, last_price, and ohlc.close.`,
-      `  b) Use "kite" MCP "market" with mode="historical", instrument_token=<token>, interval="day", from_date="${yearAgo}", to_date="${today}". Write the OHLCV JSON to "${candlesTmp}" (mode 0600, or pass the MCP tool's saved output file path to --candles-file).`,
-      `  c) Use search_web for current Screener.in / latest FY26-FY27 fundamentals (P/E, P/B, ROE, ROCE, Debt-to-Equity, Dividend Yield, OPM, Promoter Holding, Revenue Growth, PAT Growth, Market Cap, summary, bull, bear) and write JSON to "${fundTmp}" (mode 0600).`,
+      `  a) Priority 1 (Zerodha Kite MCP): call "kite" MCP "market" (mode="search", search_mode="get_by_id", id="<EXCH>:<SYM>", include_live_quote=true) for instrument_token, name, last_price, and ohlc.close, then "market" (mode="historical", instrument_token=<token>, interval="day", from_date="${yearAgo}", to_date="${today}") for 1Y daily OHLCV -> write to "${candlesTmp}" (mode 0600) and pass --tech-source kite.`,
+      `  b) Priority 2 (INDmoney MCP fallback if Kite is unavailable or misses a symbol): call "indmoney" MCP \`lookup_ind_keys\` -> \`get_indian_stocks_details\` (live quote & market cap) and \`get_indian_stocks_ohlc\` (interval="1day", lookback="1y") -> write to "${candlesTmp}" (mode 0600) and pass --tech-source indmoney.`,
+      `  c) Fundamentals (not exposed by Kite/INDmoney APIs beyond market cap): use search_web for current Screener.in / latest FY26-FY27 fundamentals (P/E, P/B, ROE, ROCE, Debt-to-Equity, Dividend Yield, OPM, Promoter Holding, Revenue Growth, PAT Growth, Market Cap, summary, bull, bear) and write JSON to "${fundTmp}" (mode 0600).`,
     );
   }
   if (usSyms.length) {
@@ -201,7 +201,7 @@ function buildFullRepullPrompt({ brokerMetas, userSub, userEmail, clearCache, cl
   if (clearCache && brokerMetas.length > 0) {
     lines.push(`=== Step ${step}: Re-enrich fundamentals, 1-year OHLCV technicals & charts ===`);
     lines.push(`Because the enrichment cache was cleared, query holdings in "${ROOT}/data/meridian.db" for sub="${safeSub}" that have default/pending tech or fundamentals:`);
-    lines.push(`- For Indian stocks: fetch 1-year daily OHLCV (${yearAgo} to ${today}) via "kite" MCP market(mode="historical"), save candles under "${ROOT}/data/tmp" (mode 0600), and re-run sync_user_portfolio.py or update holdings/user_charts/enrichment_cache using db.py helpers.`);
+    lines.push(`- For Indian stocks: fetch 1-year daily OHLCV (${yearAgo} to ${today}) via "kite" MCP market(mode="historical") first, falling back to "indmoney" MCP lookup_ind_keys + get_indian_stocks_ohlc(interval="1day", lookback="1y") if Kite misses a symbol; save candles under "${ROOT}/data/tmp" (mode 0600), and re-run sync_user_portfolio.py or update holdings/user_charts/enrichment_cache using db.py helpers.`);
     lines.push(`- For US stocks: fetch 1-year daily OHLCV one symbol per call via "indmoney" MCP get_us_stocks_ohlc, and fetch fundamentals via get_us_stocks_details / search_web.`);
     lines.push('');
     step += 1;
