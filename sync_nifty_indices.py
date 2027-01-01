@@ -415,7 +415,7 @@ def _extract_kite_benchmarks(kite_quotes):
     return out
 
 
-def full_sync(conn, calendar_days=375, kite_quotes=None, kite_daily_candles=None):
+def full_sync(conn, calendar_days=375, kite_quotes=None, kite_daily_candles=None, broker_tech_sources=None):
     """Run full sync of Nifty 50 / 100 / 500 constituents, fundamentals, 1Y OHLCV technicals, and benchmarks."""
     stocks_meta = fetch_constituents()
     if not stocks_meta:
@@ -429,9 +429,11 @@ def full_sync(conn, calendar_days=375, kite_quotes=None, kite_daily_candles=None
     tt_map = fetch_tickertape_snapshot()
 
     kite_daily = kite_daily_candles if isinstance(kite_daily_candles, dict) else {}
+    broker_src_in = broker_tech_sources if isinstance(broker_tech_sources, dict) else {}
     candles_by_sym = {s: [] for s in stocks_meta}
     latest_by_sym = {}
     kite_tech_syms = set()
+    resolved_broker_sources = {}
     last_kite_day = None
     for s in stocks_meta:
         kb = kite_daily.get(s) or kite_daily.get(f"{s}-BE") or []
@@ -439,6 +441,8 @@ def full_sync(conn, calendar_days=375, kite_quotes=None, kite_daily_candles=None
             candles_by_sym[s] = kb
             latest_by_sym[s] = kb[-1]
             kite_tech_syms.add(s)
+            src = str(broker_src_in.get(s) or broker_src_in.get(f"{s}-BE") or "kite").strip().lower()
+            resolved_broker_sources[s] = src if src in ("kite", "indmoney") else "kite"
             d_last = str(kb[-1].get("date") or "")[:10]
             if d_last and (not last_kite_day or d_last > last_kite_day):
                 last_kite_day = d_last
@@ -468,6 +472,7 @@ def full_sync(conn, calendar_days=375, kite_quotes=None, kite_daily_candles=None
                     candles_by_sym[s] = best
                     latest_by_sym[s] = best[-1]
                     kite_tech_syms.discard(s)
+                    resolved_broker_sources.pop(s, None)
         finally:
             try:
                 ysess.close()
@@ -493,6 +498,7 @@ def full_sync(conn, calendar_days=375, kite_quotes=None, kite_daily_candles=None
         sc_map=sc_map,
         kite_quotes=kite_quotes,
         kite_tech_syms=kite_tech_syms,
+        broker_tech_sources=resolved_broker_sources,
     )
 
 
@@ -535,13 +541,16 @@ def main():
             kite_quotes = None
 
     kite_daily_candles = None
+    broker_tech_sources = None
     if args.kite_daily_file:
         try:
             import portfolio_indicator_feeds as pif
             kite_daily_candles = pif.load_kite_daily_file(args.kite_daily_file)
+            broker_tech_sources = pif.load_broker_daily_sources(args.kite_daily_file)
         except Exception as exc:
             print(f"[sync_nifty_indices:kite_daily] {exc}", file=sys.stderr)
             kite_daily_candles = None
+            broker_tech_sources = None
 
     conn = db.get_conn(args.db or None)
     try:
@@ -551,6 +560,7 @@ def main():
                 calendar_days=max(30, min(730, args.days)),
                 kite_quotes=kite_quotes,
                 kite_daily_candles=kite_daily_candles,
+                broker_tech_sources=broker_tech_sources,
             )
         else:
             res = refresh_prices_fast(conn, kite_quotes=kite_quotes, fetch_remote=not args.no_remote)

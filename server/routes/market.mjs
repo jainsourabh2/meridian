@@ -17,7 +17,7 @@ import { getIndicatorSyncStatus, runIndicatorIntegrityAudit, runIndicatorSync } 
 import { getIpoVideoScanStatus, scanIpoVideos } from '../utils/ipoVideoScanner.mjs';
 import { getMorningEventsRefreshStatus, triggerMorningEventsRefresh } from '../utils/morningEventsRefresher.mjs';
 import { fetchKiteOhlcQuotes, isKiteSessionActive } from '../utils/kiteConnect.mjs';
-import { fetchIndmoneyOhlcQuotes, isIndmoneySessionActive } from '../utils/indmoneyApi.mjs';
+import { fetchIndmoneyOhlcQuotes, fetchIndmoneyUsFullQuotes, isIndmoneySessionActive } from '../utils/indmoneyApi.mjs';
 import { invalidateUserCaches } from '../utils/userCacheCleanup.mjs';
 import {
   UNTRUSTED_DATA_GUARD,
@@ -422,63 +422,106 @@ export async function handleMarketRoutes(req, res, url, ctx) {
         // so concurrent requests cannot race during index syncs or MCP conversation startup.
         inflightDirectPriceRefresh.add(sub);
         try {
-          // Direct Zerodha Kite Connect REST path when daily session is active (instant ~500ms NSE/BSE OHLC without spawning MCP).
-          // Wait for any in-flight Nifty index refresh FIRST so TickerTape can never finish later and overwrite Kite prices.
+          // Direct broker REST path:
+          // - India: Zerodha Kite Connect primary -> INDmoney API fills any missing symbols (or all when Kite is inactive)
+          // - US: INDmoney Global API primary (instant ~400ms live USD quotes without spawning MCP)
+          // Wait for in-flight index refreshes FIRST so index scrapers can never finish later and overwrite broker quotes.
           let kiteDirectUpdated = 0;
           let kiteDirectAt = null;
-          let directInSource = 'Zerodha Kite Connect';
+          let directSources = [];
           let remainingInList = inList;
+          let remainingUsList = usList;
           let settledNiftyRes = null;
-          const useKiteDirect = inList.length > 0 && isKiteSessionActive();
-          const useIndmoneyDirect = !useKiteDirect && inList.length > 0 && isIndmoneySessionActive();
-          if (useKiteDirect || useIndmoneyDirect) {
-            directInSource = useKiteDirect ? 'Zerodha Kite Connect' : 'INDmoney Live API';
-            const [niftyFirst, directQuotes] = await Promise.all([
+          let settledUsRes = null;
+          const kiteOn = isKiteSessionActive();
+          const indOn = isIndmoneySessionActive();
+          const wantInDirect = inList.length > 0 && (kiteOn || indOn);
+          const wantUsDirect = usList.length > 0 && indOn;
+          if (wantInDirect || wantUsDirect) {
+            const [niftyFirst, usFirst, kiteInResp, indUsResp] = await Promise.all([
               niftyRefreshPromise || Promise.resolve(null),
-              (useKiteDirect ? fetchKiteOhlcQuotes(inList) : fetchIndmoneyOhlcQuotes(inList)).catch(() => ({ ok: false })),
+              wantUsDirect ? (usIndexRefreshPromise || Promise.resolve(null)) : Promise.resolve(null),
+              (inList.length > 0 && kiteOn) ? fetchKiteOhlcQuotes(inList).catch(() => ({ ok: false, data: {} })) : Promise.resolve({ ok: false, data: {} }),
+              wantUsDirect ? fetchIndmoneyUsFullQuotes(usList).catch(() => ({ ok: false, data: {} })) : Promise.resolve({ ok: false, data: {} }),
             ]);
             settledNiftyRes = niftyFirst;
-            if (directQuotes.ok && directQuotes.data && Object.keys(directQuotes.data).length > 0) {
-              const directTmp = makeTempJsonPath(useKiteDirect ? 'meridian-kite-direct' : 'meridian-indmoney-direct');
+            if (wantUsDirect) settledUsRes = usFirst;
+
+            const mergedInQuotes = {};
+            if (kiteInResp?.ok && isPlainObject(kiteInResp.data)) {
+              Object.assign(mergedInQuotes, kiteInResp.data);
+              if (Object.keys(kiteInResp.data).length > 0) directSources.push('Zerodha Kite Connect');
+            }
+            const missingIn = inList.filter((k) => !Object.hasOwn(mergedInQuotes, k));
+            if (missingIn.length > 0 && indOn) {
+              const indInResp = await fetchIndmoneyOhlcQuotes(missingIn).catch(() => ({ ok: false, data: {} }));
+              if (indInResp?.ok && isPlainObject(indInResp.data) && Object.keys(indInResp.data).length > 0) {
+                Object.assign(mergedInQuotes, indInResp.data);
+                if (!directSources.includes('INDmoney API')) directSources.push('INDmoney API');
+              }
+            }
+
+            const usQuoteData = (indUsResp?.ok && isPlainObject(indUsResp.data)) ? indUsResp.data : {};
+            if (Object.keys(usQuoteData).length > 0 && !directSources.includes('INDmoney API')) {
+              directSources.push('INDmoney API');
+            }
+
+            const hasInQuotes = Object.keys(mergedInQuotes).length > 0;
+            const hasUsQuotes = Object.keys(usQuoteData).length > 0;
+            if (hasInQuotes || hasUsQuotes) {
+              const directInTmp = hasInQuotes ? makeTempJsonPath('meridian-broker-in') : '';
+              const directUsTmp = hasUsQuotes ? makeTempJsonPath('meridian-indmoney-us') : '';
               try {
-                fs.writeFileSync(directTmp, JSON.stringify({ data: directQuotes.data }), { encoding: 'utf8', mode: 0o600 });
-                const pyArgs = [
-                  path.join(ROOT, 'update_live_prices.py'),
-                  `--user-sub=${sub}`,
-                  `--kite-ohlc-file=${directTmp}`,
-                  '--skip-nifty',
-                ];
+                const pyArgs = [path.join(ROOT, 'update_live_prices.py'), `--user-sub=${sub}`, '--skip-nifty'];
+                if (directInTmp) {
+                  fs.writeFileSync(directInTmp, JSON.stringify({ data: mergedInQuotes }), { encoding: 'utf8', mode: 0o600 });
+                  pyArgs.push(`--kite-ohlc-file=${directInTmp}`);
+                }
+                if (directUsTmp) {
+                  fs.writeFileSync(directUsTmp, JSON.stringify(usQuoteData), { encoding: 'utf8', mode: 0o600 });
+                  pyArgs.push(`--ind-us-file=${directUsTmp}`);
+                }
                 const { stdout } = await execFileAsync('python3', pyArgs, { timeout: 25_000, env: buildSafeChildEnv() });
                 const tail = parsePythonJsonTail(stdout, store.safeJsonReviver);
                 const parsed = tail.ok ? tail.data : null;
                 if (parsed?.ok === true) {
                   kiteDirectUpdated = Number(parsed.updatedCount || 0);
                   kiteDirectAt = parsed.pricesUpdatedAt || parsed.updatedAt || new Date().toISOString();
-                  remainingInList = [];
+                  if (hasInQuotes) {
+                    const coveredInSyms = new Set(Object.keys(mergedInQuotes).map((k) => k.split(':').pop()));
+                    remainingInList = inList.filter((k) => !coveredInSyms.has(k.split(':').pop()));
+                  }
+                  if (hasUsQuotes) {
+                    remainingUsList = usList.filter((sym) => !Object.hasOwn(usQuoteData, sym));
+                  }
                   invalidateUserCaches(sub);
                 }
               } catch (err) {
-                console.error(useKiteDirect ? '[prices:kite-direct]' : '[prices:indmoney-direct]', err?.message || err);
+                console.error('[prices:broker-direct]', err?.message || err);
               } finally {
-                unlinkTempFiles(directTmp);
+                unlinkTempFiles(directInTmp, directUsTmp);
               }
             }
           }
 
-          // If direct broker API handled all requested India quotes and no US MCP quotes are required, return immediately
-          if (!remainingInList.length && !usList.length && kiteDirectAt) {
+          // If direct broker APIs (Kite + INDmoney) handled all requested quotes, return immediately without spawning MCP
+          if (!remainingInList.length && !remainingUsList.length && kiteDirectAt) {
             const [niftyRes, usRes] = await Promise.all([
               settledNiftyRes !== null ? Promise.resolve(settledNiftyRes) : (niftyRefreshPromise || Promise.resolve(null)),
-              usIndexRefreshPromise || Promise.resolve(null),
+              settledUsRes !== null ? Promise.resolve(settledUsRes) : (usIndexRefreshPromise || Promise.resolve(null)),
             ]);
+            const updatedIn = inList.length > 0 || Boolean(niftyRes?.updatedCount);
+            const updatedUs = usList.length > 0 || Boolean(usRes?.updatedCount);
+            const nextMarkets = [...(updatedIn ? ['IN'] : []), ...(updatedUs ? ['US'] : [])];
+            const directSourceLabel = directSources.join(' + ') || 'Zerodha Kite Connect';
             const nextStatus = {
               ...(curSt || {}),
               state: 'ready',
-              source: directInSource,
+              source: directSourceLabel,
               updatedAt: kiteDirectAt,
-              inUpdatedAt: kiteDirectAt,
-              usUpdatedAt: usRes?.updatedAt || curSt?.usUpdatedAt || null,
-              markets: usRes?.updatedCount ? ['IN', 'US'] : ['IN'],
+              inUpdatedAt: updatedIn ? kiteDirectAt : (curSt?.inUpdatedAt || null),
+              usUpdatedAt: updatedUs ? kiteDirectAt : (usRes?.updatedAt || curSt?.usUpdatedAt || null),
+              markets: nextMarkets.length ? nextMarkets : ['IN'],
               updatedCount: kiteDirectUpdated,
               niftyUpdatedCount: niftyRes?.updatedCount || 0,
               usIndexUpdatedCount: usRes?.updatedCount || 0,
@@ -488,7 +531,7 @@ export async function handleMarketRoutes(req, res, url, ctx) {
             res.end(
               JSON.stringify({
                 ok: true,
-                source: 'kite_connect',
+                source: directSources.includes('Zerodha Kite Connect') ? 'kite_connect' : 'indmoney_api',
                 updatedCount: kiteDirectUpdated,
                 niftyUpdatedCount: niftyRes?.updatedCount || 0,
                 usIndexUpdatedCount: usRes?.updatedCount || 0,
@@ -501,18 +544,18 @@ export async function handleMarketRoutes(req, res, url, ctx) {
           }
 
           const kiteTmp = remainingInList.length ? makeTempJsonPath('meridian-kite-ohlc') : '';
-          const indTmp = usList.length ? makeTempJsonPath('meridian-ind-us') : '';
+          const indTmp = remainingUsList.length ? makeTempJsonPath('meridian-ind-us') : '';
           const cleanupArgs = [kiteTmp, indTmp].filter(Boolean).map((p) => `"${p}"`).join(' ');
           const steps = [];
           if (remainingInList.length) {
             steps.push(`1. Call "kite" MCP tool "market" with mode="ohlc" and instruments=${JSON.stringify(remainingInList)} (up to 500 allowed in one call). If output is saved to a file, use that path; if returned inline, save it to "${kiteTmp}" (already created mode 0600). If Kite MCP returns unauthenticated, note it and still proceed to save any US quotes below.`);
           } else {
-            steps.push('1. Skip Indian holdings (already refreshed directly via Kite Connect or not requested).');
+            steps.push('1. Skip Indian holdings (already refreshed directly via Kite Connect / INDmoney API or not requested).');
           }
-          if (usList.length) {
-            steps.push(`2. Call "indmoney" MCP tool "get_us_stocks_details" with symbols=${JSON.stringify(usList)} (max 10 per call). If output is saved to a file, use that path; if returned inline, save it to "${indTmp}" (already created mode 0600). If INDMoney MCP returns unauthenticated, note it and still proceed to save any Indian quotes.`);
+          if (remainingUsList.length) {
+            steps.push(`2. Call "indmoney" MCP tool "get_us_stocks_details" with symbols=${JSON.stringify(remainingUsList)} (max 10 per call). If output is saved to a file, use that path; if returned inline, save it to "${indTmp}" (already created mode 0600). If INDMoney MCP returns unauthenticated, note it and still proceed to save any Indian quotes.`);
           } else {
-            steps.push('2. Skip US holdings (none requested).');
+            steps.push('2. Skip US holdings (already refreshed directly via INDmoney Global API or none requested).');
           }
           const safeSub = sanitizeSub(sub) || 'user';
           steps.push(

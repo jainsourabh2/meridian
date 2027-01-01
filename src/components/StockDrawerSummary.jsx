@@ -13,6 +13,7 @@ const SOURCE_LABELS = {
   etf: 'ETF Floor',
   bhavcopy: 'NSE Bhavcopy',
   kite: 'Kite Connect 1D',
+  indmoney: 'INDmoney 1D',
 };
 
 const FLAG_PILLS = {

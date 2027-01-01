@@ -42,6 +42,11 @@ import {
   parseKite5mCandles,
   scheduleKiteHistoricalSlot,
 } from './kiteConnect.mjs';
+import {
+  fetchIndmoney5mCandlesBatch,
+  fetchIndmoneyOhlcQuotes,
+  isIndmoneySessionActive,
+} from './indmoneyApi.mjs';
 import { computeIntradayDayMetrics } from './kiteParsers.mjs';
 import { flushIntradayWsBarsIfDirty, onIntradayWsFlush, reconcileIntradayWsFromRest } from './intradayWsEngine.mjs';
 import { getKiteTickerStatus, isKiteIntradayWsStreaming } from './kiteTicker.mjs';
@@ -630,9 +635,10 @@ export async function pullNifty50IntradayCandles({ triggerSource = 'manual', for
       const universe = getNifty50Universe();
       const results = [];
       let kiteCount = 0;
+      let indmoneyCount = 0;
 
-      // Primary feed when Zerodha Kite Connect daily session is active: official NSE 5-minute historical candles (globally paced <= 3 req/s)
-      const remaining = [];
+      // Priority 1: Zerodha Kite Connect official NSE 5-minute historical candles (paced <= 3 req/s)
+      let remaining = [];
       if (isKiteSessionActive()) {
         const tokenMap = typeof store.getInstrumentTokenMap === 'function' ? store.getInstrumentTokenMap('NSE') : new Map();
         const kiteQueue = [];
@@ -707,6 +713,47 @@ export async function pullNifty50IntradayCandles({ triggerSource = 'manual', for
         remaining.push(...universe);
       }
 
+      // Priority 2: INDmoney / INDstocks official NSE 5-minute historical candles for any symbols Kite missed (or all when Kite is inactive)
+      if (remaining.length && isIndmoneySessionActive()) {
+        try {
+          const indRes = await fetchIndmoney5mCandlesBatch(remaining, { lookbackDays: INTRADAY_KITE_LOOKBACK_DAYS });
+          const nextRemaining = [];
+          const indRows = [];
+          for (const item of remaining) {
+            const rawCandles = indRes?.candlesBySym?.[item.sym];
+            const parsed = Array.isArray(rawCandles) && rawCandles.length
+              ? parseKite5mCandles(item.sym, rawCandles, item)
+              : null;
+            if (parsed) {
+              indRows.push(parsed);
+              indmoneyCount += 1;
+            } else {
+              nextRemaining.push(item);
+            }
+          }
+          if (indRows.length > 0 && isNseIntradayLiveNow()) {
+            try {
+              const qResp = await fetchIndmoneyOhlcQuotes(indRows.map((r) => `NSE:${r.sym}`));
+              if (qResp?.ok && qResp.data && typeof qResp.data === 'object') {
+                const foldNowMs = Date.now();
+                for (let i = 0; i < indRows.length; i += 1) {
+                  const q = qResp.data[`NSE:${indRows[i].sym}`];
+                  const livePx = optNum(q?.last_price);
+                  if (livePx != null && livePx > 0) {
+                    indRows[i] = foldLiveQuoteInto5mResult(indRows[i], livePx, foldNowMs);
+                  }
+                }
+              }
+            } catch {}
+          }
+          results.push(...indRows);
+          remaining = nextRemaining;
+        } catch (err) {
+          console.error('[intraday:indmoney]', err?.message || err);
+        }
+      }
+
+      // Priority 3: Yahoo Finance fallback only for symbols unavailable from both Kite Connect and INDmoney API
       if (remaining.length) {
         const hostTargets = await resolveYahooHostTargets();
         if (!hostTargets.length && !results.length) {
@@ -752,8 +799,12 @@ export async function pullNifty50IntradayCandles({ triggerSource = 'manual', for
         lastAutoFailError = `Partial candle pull (${results.length}/${universe.length} stocks); retrying next cycle.`;
       }
 
-      const feedSource = kiteCount > 0
-        ? (kiteCount === results.length ? 'Zerodha Kite Connect (NSE 5m)' : 'Zerodha Kite Connect + Yahoo Fallback (NSE 5m)')
+      const sourceParts = [];
+      if (kiteCount > 0) sourceParts.push('Zerodha Kite Connect');
+      if (indmoneyCount > 0) sourceParts.push('INDmoney API');
+      if (kiteCount + indmoneyCount < results.length) sourceParts.push('Yahoo Fallback');
+      const feedSource = sourceParts.length
+        ? `${sourceParts.join(' + ')} (NSE 5m)`
         : 'Yahoo Finance (NSE 5m)';
       const pulledAt = new Date().toISOString();
       const saved = store.upsertIntradayCandlesBatch(results, {

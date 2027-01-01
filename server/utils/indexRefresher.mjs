@@ -14,7 +14,12 @@ import {
   fetchKiteOhlcQuotes,
   isKiteSessionActive,
 } from './kiteConnect.mjs';
-import { fetchIndmoneyOhlcQuotes, isIndmoneySessionActive } from './indmoneyApi.mjs';
+import {
+  fetchIndmoneyDailyCandlesBatch,
+  fetchIndmoneyOhlcQuotes,
+  fetchIndmoneyUsFullQuotes,
+  isIndmoneySessionActive,
+} from './indmoneyApi.mjs';
 
 const execFileAsync = promisify(execFile);
 const KITE_NIFTY_BENCHMARKS = ['NSE:NIFTY 50', 'NSE:NIFTY 100', 'NSE:NIFTY 500'];
@@ -34,14 +39,18 @@ export function createIndexRefresher({ scriptName, logTag, rateKey, globalPriceR
     const p = (async () => {
       let kiteTmp = null;
       let kiteDailyTmp = null;
+      let indUsTmp = null;
       const pyArgs = [path.join(ROOT, scriptName), '--mode', safeMode];
       try {
-        // For India Nifty 500 refreshes (both fast prices and full EOD), pull authoritative live NSE OHLC
-        // (including Nifty 50 / 100 / 500 benchmarks) and split-adjusted 1Y daily OHLCV directly from
-        // Zerodha Kite Connect when the daily session is active, falling back to Bhavcopy/TickerTape/Yahoo only when needed.
-        if (marketCode === 'IN' && isKiteSessionActive()) {
+        // For India Nifty 500 refreshes (both fast prices and full EOD):
+        // Priority 1: Zerodha Kite Connect official OHLC quotes + 1Y daily OHLCV
+        // Priority 2: INDmoney / INDstocks API fills any symbols Kite missed (or all when Kite is inactive)
+        // Priority 3: Bhavcopy / TickerTape / Yahoo fallback only when neither broker returned data
+        if (marketCode === 'IN' && (isKiteSessionActive() || isIndmoneySessionActive())) {
           try {
-            if (safeMode === 'full') {
+            const kiteOn = isKiteSessionActive();
+            const indOn = isIndmoneySessionActive();
+            if (safeMode === 'full' && kiteOn) {
               await ensureKiteEquityInstrumentsFresh().catch(() => null);
             }
             const idxRows = store.getIndexStocks('NIFTY500') || [];
@@ -53,45 +62,85 @@ export function createIndexRefresher({ scriptName, logTag, rateKey, globalPriceR
               ...equitySyms.map((s) => `NSE:${s}`),
             ];
             if (instruments.length) {
-              const kq = await fetchKiteOhlcQuotes(instruments);
-              if (kq?.ok && kq.data && Object.keys(kq.data).length > 0) {
-                kiteTmp = makeTempJsonPath('meridian-kite-nifty');
-                fs.writeFileSync(kiteTmp, JSON.stringify({ data: kq.data }), { encoding: 'utf8', mode: 0o600 });
+              const mergedQuotes = {};
+              if (kiteOn) {
+                const kq = await fetchKiteOhlcQuotes(instruments).catch(() => ({ ok: false, data: {} }));
+                if (kq?.ok && isPlainObject(kq.data)) Object.assign(mergedQuotes, kq.data);
+              }
+              if (indOn) {
+                const missingInsts = instruments.filter((k) => !Object.hasOwn(mergedQuotes, k));
+                if (missingInsts.length) {
+                  const iq = await fetchIndmoneyOhlcQuotes(missingInsts).catch(() => ({ ok: false, data: {} }));
+                  if (iq?.ok && isPlainObject(iq.data)) Object.assign(mergedQuotes, iq.data);
+                }
+              }
+              if (Object.keys(mergedQuotes).length > 0) {
+                kiteTmp = makeTempJsonPath(kiteOn ? 'meridian-kite-nifty' : 'meridian-indmoney-nifty');
+                fs.writeFileSync(kiteTmp, JSON.stringify({ data: mergedQuotes }), { encoding: 'utf8', mode: 0o600 });
                 pyArgs.push(`--kite-ohlc-file=${kiteTmp}`);
               }
             }
             if (safeMode === 'full' && equitySyms.length) {
-              const batch = await fetchKiteDailyCandlesBatch(equitySyms, {
-                lookbackDays: 380,
-                maxSymbols: 550,
-                minBars: 5,
-              });
-              if (batch?.fetched > 0) {
-                kiteDailyTmp = makeTempJsonPath('meridian-kite-nifty-daily');
-                fs.writeFileSync(kiteDailyTmp, JSON.stringify(batch.candlesBySym), { encoding: 'utf8', mode: 0o600 });
+              const mergedDaily = Object.create(null);
+              const mergedDailySources = Object.create(null);
+              if (kiteOn) {
+                const batch = await fetchKiteDailyCandlesBatch(equitySyms, {
+                  lookbackDays: 380,
+                  maxSymbols: 550,
+                  minBars: 5,
+                }).catch(() => ({ fetched: 0, candlesBySym: {} }));
+                if (batch?.fetched > 0) {
+                  for (const [sym, bars] of Object.entries(batch.candlesBySym)) {
+                    mergedDaily[sym] = bars;
+                    mergedDailySources[sym] = 'kite';
+                  }
+                }
+              }
+              if (indOn) {
+                const missingDailySyms = equitySyms.filter((s) => !Object.hasOwn(mergedDaily, s));
+                if (missingDailySyms.length) {
+                  const indBatch = await fetchIndmoneyDailyCandlesBatch(missingDailySyms, {
+                    lookbackDays: 380,
+                    maxSymbols: 550,
+                    minBars: 5,
+                  }).catch(() => ({ fetched: 0, candlesBySym: {} }));
+                  if (indBatch?.fetched > 0) {
+                    for (const [sym, bars] of Object.entries(indBatch.candlesBySym)) {
+                      if (!Object.hasOwn(mergedDaily, sym)) {
+                        mergedDaily[sym] = bars;
+                        mergedDailySources[sym] = 'indmoney';
+                      }
+                    }
+                  }
+                }
+              }
+              if (Object.keys(mergedDaily).length > 0) {
+                kiteDailyTmp = makeTempJsonPath('meridian-broker-nifty-daily');
+                fs.writeFileSync(kiteDailyTmp, JSON.stringify({ ...mergedDaily, __sources__: mergedDailySources }), { encoding: 'utf8', mode: 0o600 });
                 pyArgs.push(`--kite-daily-file=${kiteDailyTmp}`);
               }
             }
           } catch (err) {
-            console.error(`[${logTag}:kite]`, err?.message || err);
+            console.error(`[${logTag}:broker]`, err?.message || err);
           }
-        } else if (marketCode === 'IN' && isIndmoneySessionActive()) {
+        } else if (marketCode === 'US' && isIndmoneySessionActive()) {
+          // Priority 1 for US live quotes (LTP, prev_close, volume, market_cap): INDmoney Global API
+          // before falling back to Nasdaq / Yahoo Finance.
           try {
-            const idxRows = store.getIndexStocks('NIFTY500') || [];
-            const instruments = idxRows
+            const usRows = store.getUsIndexStocks('ALL') || [];
+            const usSyms = usRows
               .map((r) => String(r?.sym || '').trim().toUpperCase())
-              .filter((s) => /^[A-Z0-9][A-Z0-9._&-]{0,23}$/.test(s))
-              .map((s) => `NSE:${s}`);
-            if (instruments.length) {
-              const iq = await fetchIndmoneyOhlcQuotes(instruments);
-              if (iq?.ok && iq.data && Object.keys(iq.data).length > 0) {
-                kiteTmp = makeTempJsonPath('meridian-indmoney-nifty');
-                fs.writeFileSync(kiteTmp, JSON.stringify({ data: iq.data }), { encoding: 'utf8', mode: 0o600 });
-                pyArgs.push(`--kite-ohlc-file=${kiteTmp}`);
+              .filter((s) => /^[A-Z0-9][A-Z0-9.-]{0,14}$/.test(s));
+            if (usSyms.length) {
+              const iq = await fetchIndmoneyUsFullQuotes(usSyms);
+              if (iq?.ok && isPlainObject(iq.data) && Object.keys(iq.data).length > 0) {
+                indUsTmp = makeTempJsonPath('meridian-indmoney-us-idx');
+                fs.writeFileSync(indUsTmp, JSON.stringify(iq.data), { encoding: 'utf8', mode: 0o600 });
+                pyArgs.push(`--ind-us-file=${indUsTmp}`);
               }
             }
           } catch (err) {
-            console.error(`[${logTag}:indmoney]`, err?.message || err);
+            console.error(`[${logTag}:indmoney-us]`, err?.message || err);
           }
         }
         const { stdout } = await execFileAsync(
@@ -111,7 +160,7 @@ export function createIndexRefresher({ scriptName, logTag, rateKey, globalPriceR
         console.error(`[${logTag}:${safeMode}]`, err?.message || err);
         return { ok: false, mode: safeMode, error: `Could not refresh ${label} index data right now.` };
       } finally {
-        unlinkTempFiles(kiteTmp, kiteDailyTmp);
+        unlinkTempFiles(kiteTmp, kiteDailyTmp, indUsTmp);
         if (activePromise === p) {
           activePromise = null;
           activeRefreshMode = null;

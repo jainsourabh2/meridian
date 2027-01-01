@@ -34,8 +34,27 @@ fetch_screener_top_ratios = scf.fetch_screener_fundamentals
 _fetch_best_in_yahoo_candles = pif.fetch_best_in_yahoo_candles
 _fetch_screener_batch = pif.fetch_screener_batch
 _load_kite_daily_file = pif.load_kite_daily_file
+_load_broker_daily_sources = pif.load_broker_daily_sources
 _get_kite_bars = pif.get_kite_bars
 _collect_user_symbols = pif.collect_user_symbols
+
+_BROKER_TECH_SOURCES = ("kite", "indmoney")
+
+
+def _is_broker_tech_source(src):
+    return str(src or "").strip().lower() in _BROKER_TECH_SOURCES
+
+
+def _resolve_broker_source(broker_sources, sym):
+    if not isinstance(broker_sources, dict) or not sym:
+        return "kite"
+    sym_u = str(sym).strip().upper()
+    src = broker_sources.get(sym_u)
+    if not src and sym_u.endswith("-BE"):
+        src = broker_sources.get(sym_u[:-3])
+    elif not src:
+        src = broker_sources.get(f"{sym_u}-BE")
+    return src if src in _BROKER_TECH_SOURCES else "kite"
 
 
 def _is_admin_sub(conn, sub):
@@ -53,7 +72,8 @@ def _apply_quarantine_and_stamp(
     prev_typed = (prev_f.get("_typed") or {}) if isinstance(prev_f, dict) else {}
     fund_quarantined = any(fl in ("QUARANTINED_NA_WIPEOUT", "QUARANTINED_SCALE_JUMP") for fl in q_flags)
     eff_f_src = (prev_typed.get("fundSource") or "") if fund_quarantined else fund_source
-    prev_t_src_q = prev_typed.get("techSource") or ("kite" if (market != "US" and isinstance(prev_t, dict) and prev_t.get("techSource") == "kite") else "")
+    prev_t_raw_src = str(prev_t.get("techSource") or "").strip().lower() if (market != "US" and isinstance(prev_t, dict)) else ""
+    prev_t_src_q = prev_typed.get("techSource") or (prev_t_raw_src if _is_broker_tech_source(prev_t_raw_src) else "")
     eff_t_src = prev_t_src_q if "QUARANTINED_SHORT_SERIES" in q_flags else tech_source
     merged_flags = list(q_flags)
     for fl in (extra_flags or []):
@@ -79,17 +99,22 @@ def _kite_date_ok(cand_dt, existing_dt, existing_bars, existing_is_kite):
     return bool(c_dt and c_dt >= ex_dt)
 
 
-def _kite_not_same_date_downgrade(cand_bars, cand_dt, existing_t):
-    """Block same-date (or undated-when-dated) Kite-to-Kite bar-count downgrades (e.g. 250 -> 200)."""
-    if not isinstance(existing_t, dict) or existing_t.get("techSource") != "kite":
+def _kite_not_same_date_downgrade(cand_bars, cand_dt, existing_t, cand_src="kite"):
+    """Block same-date (or undated-when-dated) broker bar-count downgrades (e.g. 250 -> 200) and same-date Kite -> INDmoney downgrades."""
+    if not isinstance(existing_t, dict):
+        return True
+    ex_src = str(existing_t.get("techSource") or "").strip().lower()
+    if not _is_broker_tech_source(ex_src):
         return True
     ex_bars = int(existing_t.get("bars") or 0)
+    ex_dt = str(existing_t.get("lastDate") or "").strip()[:10]
+    c_dt = str(cand_dt or "").strip()[:10]
+    if ex_src == "kite" and str(cand_src or "").strip().lower() == "indmoney" and ex_bars >= 200:
+        return bool(c_dt and (not ex_dt or c_dt > ex_dt))
     if ex_bars < 200 or cand_bars >= ex_bars:
         return True
     if cand_bars < 200:
         return False
-    ex_dt = str(existing_t.get("lastDate") or "").strip()[:10]
-    c_dt = str(cand_dt or "").strip()[:10]
     return bool(c_dt and (not ex_dt or c_dt > ex_dt))
 
 
@@ -118,20 +143,22 @@ def _propagate_to_index_tables(conn, in_updates, us_updates, now):
         for k in ("pe", "pb", "roe", "roce", "de", "divYield", "opm", "npm", "promoter", "revGrowth", "patGrowth", "mcap"):
             if info["fundamentals"].get(k) is not None:
                 merged_f[k] = info["fundamentals"][k]
-        # Prefer official Kite Connect 1D bars (>=200 bars or >= existing) or richer/longer candle tech without downgrading Kite -> bhavcopy
+        # Prefer official Kite/INDmoney 1D bars (>=200 bars or >= existing) without downgrading broker -> bhavcopy
         existing_t = db._safe_json(row["tech_json"], {})
         cand_t = info.get("tech")
         use_t = existing_t if isinstance(existing_t, dict) else {}
         existing_bars = (use_t.get("bars") or 0) if isinstance(use_t, dict) else 0
-        existing_is_kite = use_t.get("techSource") == "kite" and existing_bars >= 200
+        existing_t_src = str(use_t.get("techSource") or "").strip().lower() if isinstance(use_t, dict) else ""
+        existing_is_kite = _is_broker_tech_source(existing_t_src) and existing_bars >= 200
         cand_bars = (cand_t.get("bars") or 0) if isinstance(cand_t, dict) else 0
-        is_kite_cand = isinstance(cand_t, dict) and cand_t.get("techSource") == "kite" and cand_bars >= 5
+        cand_t_src = str(cand_t.get("techSource") or "").strip().lower() if isinstance(cand_t, dict) else ""
+        is_kite_cand = isinstance(cand_t, dict) and _is_broker_tech_source(cand_t_src) and cand_bars >= 5
         adopted_cand_tech = False
         existing_dt = str(use_t.get("lastDate") or "").strip()[:10] if isinstance(use_t, dict) else ""
         cand_dt = str(cand_t.get("lastDate") or "").strip()[:10] if isinstance(cand_t, dict) else ""
-        date_ok = _kite_date_ok(cand_dt, existing_dt, existing_bars, use_t.get("techSource") == "kite")
+        date_ok = _kite_date_ok(cand_dt, existing_dt, existing_bars, _is_broker_tech_source(existing_t_src))
         newer_full = cand_bars >= 200 and bool(cand_dt and (not existing_dt or cand_dt > existing_dt))
-        kite_same_date_ok = (not is_kite_cand) or _kite_not_same_date_downgrade(cand_bars, cand_dt, use_t)
+        kite_same_date_ok = (not is_kite_cand) or _kite_not_same_date_downgrade(cand_bars, cand_dt, use_t, cand_src=cand_t_src)
         kite_expired_idx = ci.is_kite_expired_for_fallback(existing_dt, cand_dt, cand_bars)
         if (
             isinstance(cand_t, dict)
@@ -143,12 +170,13 @@ def _propagate_to_index_tables(conn, in_updates, us_updates, now):
             idx_ltp = _sf(row["ltp"]) or 0.0
             use_t = sync_tech_with_live_ltp(cand_t, idx_ltp, allow_52w_stretch=False) if idx_ltp > 0 else dict(cand_t)
             if is_kite_cand:
-                use_t["techSource"] = "kite"
+                use_t["techSource"] = cand_t_src
             adopted_cand_tech = True
         tier = merged_f.get("tier") or info.get("tier") or "B"
         existing_in_typed = existing_f.get("_typed") if isinstance(existing_f.get("_typed"), dict) else {}
         f_src = info.get("fund_source") or existing_in_typed.get("fundSource") or ""
-        t_src = "kite" if use_t.get("techSource") == "kite" else (
+        use_t_src_eff = str(use_t.get("techSource") or "").strip().lower() if isinstance(use_t, dict) else ""
+        t_src = use_t_src_eff if _is_broker_tech_source(use_t_src_eff) else (
             "bhavcopy" if adopted_cand_tech else (str(existing_in_typed.get("techSource") or "") if "techSource" in existing_in_typed else "bhavcopy")
         )
         in_carry_flags = [
@@ -322,17 +350,20 @@ def _sync_kite_official_to_index(conn, kite_official_sync, now):
             continue
         k_existing_dt = str(existing_t.get("lastDate") or "") if isinstance(existing_t, dict) else ""
         k_cand_dt = str(cand_t.get("lastDate") or "") if isinstance(cand_t, dict) else ""
-        existing_is_kite_idx = isinstance(existing_t, dict) and existing_t.get("techSource") == "kite"
+        k_cand_src = str(cand_t.get("techSource") or k_info.get("tech_source") or "kite").strip().lower()
+        if not _is_broker_tech_source(k_cand_src):
+            k_cand_src = "kite"
+        existing_is_kite_idx = isinstance(existing_t, dict) and _is_broker_tech_source(existing_t.get("techSource"))
         if not _kite_date_ok(k_cand_dt, k_existing_dt, existing_bars, existing_is_kite_idx):
             continue
-        if not _kite_not_same_date_downgrade(cand_bars, k_cand_dt, existing_t):
+        if not _kite_not_same_date_downgrade(cand_bars, k_cand_dt, existing_t, cand_src=k_cand_src):
             continue
         idx_f = db._safe_json(idx_row["fundamentals_json"], {})
         if not isinstance(idx_f, dict):
             idx_f = {}
         idx_ltp = _sf(idx_row["ltp"]) or 0.0
         use_t = sync_tech_with_live_ltp(cand_t, idx_ltp, allow_52w_stretch=False) if idx_ltp > 0 else dict(cand_t)
-        use_t["techSource"] = "kite"
+        use_t["techSource"] = k_cand_src
         k_tier = idx_f.get("tier") or k_info.get("tier") or "B"
         prev_typed_idx = (idx_f.get("_typed") or {}) if isinstance(idx_f.get("_typed"), dict) else {}
         prev_f_src = prev_typed_idx.get("fundSource") or ""
@@ -341,7 +372,7 @@ def _sync_kite_official_to_index(conn, kite_official_sync, now):
             if fl == "NASDAQ_FALLBACK" or (str(fl).startswith("QUARANTINED_") and fl != "QUARANTINED_SHORT_SERIES")
         ]
         clean_f, use_t, k_q_flags = _apply_quarantine_and_stamp(
-            idx_f, existing_t, idx_f, use_t, tier=k_tier, fund_source=prev_f_src, tech_source="kite", extra_flags=prev_fund_q, market="IN"
+            idx_f, existing_t, idx_f, use_t, tier=k_tier, fund_source=prev_f_src, tech_source=k_cand_src, extra_flags=prev_fund_q, market="IN"
         )
         kf_sc, kt_sc, ktot_sc, ksig, kfund_sub, kreason = metrics.score_stock(
             {"sym": idx_sym, "market": "IN", "tier": k_tier, "sector": idx_row["sector"] or k_info.get("sector"), "name": clean_f.get("name") or idx_sym},
@@ -373,7 +404,7 @@ def _sync_kite_official_to_index(conn, kite_official_sync, now):
             "tier": k_tier, "ltp": idx_ltp, "close": _sf(idx_row["close"]) or idx_ltp,
             "day_chg": _sf(idx_row["day_chg"]) or 0.0, "day_pct": _sf(idx_row["day_pct"]) or 0.0,
             "fund_source": "etf" if is_etf_k else (str(k_typed.get("fundSource") or "") if "fundSource" in k_typed else prev_f_src),
-            "tech_source": str(k_typed.get("techSource") or "") if "techSource" in k_typed else "kite",
+            "tech_source": str(k_typed.get("techSource") or "") if "techSource" in k_typed else k_cand_src,
             "fund_score": kf_sc, "tech_score": kt_sc, "score": ktot_sc,
             "signal": ksig, "signal_reason": kreason, "score_breakdown": kscore_bd,
             "fundamentals": clean_f, "tech": use_t, "extra_flags": prev_fund_q + k_q_flags, "prices_updated_at": now,
@@ -430,8 +461,12 @@ def _build_canonical_records_for_holdings(conn, fresh_holdings, scoped_keys, kit
             c_tech = h.get("tech")
             prev_f_src = h_typed.get("fundSource") or ""
             f_src_h = "etf" if is_etf_h else (prev_f_src if fund_q_h else ("screener" if sc_map.get(sym_h) else (prev_f_src or "tickertape")))
-            is_in_kite_h = sym_h in kite_used_syms or (isinstance(c_tech, dict) and c_tech.get("techSource") == "kite")
-            t_src_h = "kite" if is_in_kite_h else (str(h_typed.get("techSource") or "") if "techSource" in h_typed else "bhavcopy")
+            c_tech_src = str(c_tech.get("techSource") or "").strip().lower() if isinstance(c_tech, dict) else ""
+            used_broker_src = (
+                kite_used_syms.get(sym_h) if isinstance(kite_used_syms, dict)
+                else ("kite" if sym_h in kite_used_syms else "")
+            ) or (c_tech_src if _is_broker_tech_source(c_tech_src) else "")
+            t_src_h = used_broker_src if _is_broker_tech_source(used_broker_src) else (str(h_typed.get("techSource") or "") if "techSource" in h_typed else "bhavcopy")
         canon_recs.append({
             "market": mkt_h, "sym": bare_h, "exch": h.get("exch") or ("NASDAQ" if mkt_h == "US" else "NSE"),
             "name": h.get("name") or bare_h, "sector": h.get("sector") or "Other", "tier": tier_h,
@@ -522,8 +557,9 @@ def refresh_user_holdings(
     in_index_sync = {}
     us_index_sync = {}
     kite_daily = feeds.get("kite_daily_candles") or {}
-    kite_used_syms = set()
-    holding_kite_used_syms = set()
+    broker_daily_sources = feeds.get("kite_daily_sources") or {}
+    kite_used_syms = {}
+    holding_kite_used_syms = {}
     kite_official_sync = {}
     is_admin = _is_admin_sub(conn, sub)
     tech_updated = 0
@@ -592,22 +628,25 @@ def refresh_user_holdings(
                 if tt_row or yf_map.get((mkt, sym)) or sc_map.get(sym):
                     fund_updated += 1
 
-            # Technicals: prioritize official Kite Connect split-adjusted 1Y daily OHLCV when available
+            # Technicals: prioritize official Kite Connect / INDmoney 1Y daily OHLCV when available
             kite_bars = _get_kite_bars(kite_daily, sym) if mkt == "IN" else []
+            broker_src = _resolve_broker_source(broker_daily_sources, sym)
             raw_candles = candles_map.get((mkt, sym)) or []
             prev_bars_h = (prev_t.get("bars") or 0) if isinstance(prev_t, dict) else 0
             loc_bars_h = ((local_idx.get("tech") or {}).get("bars") or 0) if isinstance(local_idx, dict) else 0
             kite_cand_dt = str(kite_bars[-1].get("date") or "").strip()[:10] if kite_bars else ""
             prev_t_dt = str(prev_t.get("lastDate") or "").strip()[:10] if isinstance(prev_t, dict) else ""
+            prev_t_src_h = str(prev_t.get("techSource") or "").strip().lower() if isinstance(prev_t, dict) else ""
             loc_t_obj = (local_idx.get("tech") or {}) if isinstance(local_idx, dict) else {}
             loc_t_dt = str(loc_t_obj.get("lastDate") or "")
+            loc_t_src_h = str(loc_t_obj.get("techSource") or "").strip().lower()
             kite_date_fresh = (
-                _kite_date_ok(kite_cand_dt, prev_t_dt, prev_bars_h, isinstance(prev_t, dict) and prev_t.get("techSource") == "kite")
-                and _kite_date_ok(kite_cand_dt, loc_t_dt, loc_bars_h, loc_t_obj.get("techSource") == "kite")
+                _kite_date_ok(kite_cand_dt, prev_t_dt, prev_bars_h, _is_broker_tech_source(prev_t_src_h))
+                and _kite_date_ok(kite_cand_dt, loc_t_dt, loc_bars_h, _is_broker_tech_source(loc_t_src_h))
             )
             kite_no_downgrade = (
-                _kite_not_same_date_downgrade(len(kite_bars), kite_cand_dt, prev_t)
-                and _kite_not_same_date_downgrade(len(kite_bars), kite_cand_dt, loc_t_obj)
+                _kite_not_same_date_downgrade(len(kite_bars), kite_cand_dt, prev_t, cand_src=broker_src)
+                and _kite_not_same_date_downgrade(len(kite_bars), kite_cand_dt, loc_t_obj, cand_src=broker_src)
             )
             kite_bars_ok = bool(kite_bars) and kite_date_fresh and kite_no_downgrade and (len(kite_bars) >= 200 or len(kite_bars) >= max(prev_bars_h, loc_bars_h, len(raw_candles)))
             cache_tech = None
@@ -625,7 +664,7 @@ def refresh_user_holdings(
                 candles = ymd.adjust_unadjusted_splits(kite_bars, kite_strict=True) if ymd.has_unadjusted_split_jump(kite_bars, kite_strict=True) else kite_bars
                 auth_close = _sf(candles[-1].get("close")) or 0.0
                 kite_auth_tech, kite_series = compute_tech_from_candles(candles, auth_close, tier)
-                kite_auth_tech["techSource"] = "kite"
+                kite_auth_tech["techSource"] = broker_src
                 in_band = bool(ltp > 0 and auth_close > 0 and (0.5 * auth_close) <= ltp <= (1.5 * auth_close))
                 if local_idx is not None and isinstance(local_idx.get("ltp"), (int, float)) and local_idx["ltp"] > 0:
                     idx_ltp_ref = float(local_idx["ltp"])
@@ -633,7 +672,7 @@ def refresh_user_holdings(
                     cand_tech = sync_tech_with_live_ltp(kite_auth_tech, use_px, allow_52w_stretch=(in_band and use_px != idx_ltp_ref))
                 else:
                     cand_tech = sync_tech_with_live_ltp(kite_auth_tech, ltp, allow_52w_stretch=in_band) if ltp > 0 else dict(kite_auth_tech)
-                cand_tech["techSource"] = "kite"
+                cand_tech["techSource"] = broker_src
                 cache_tech = kite_auth_tech
                 series = kite_series
                 kite_used_this = True
@@ -657,14 +696,15 @@ def refresh_user_holdings(
                 idx_tech = local_idx["tech"]
                 loc_bars_cur = int(idx_tech.get("bars") or 0)
                 loc_dt_cur = str(idx_tech.get("lastDate") or "")
+                loc_src_cur = str(idx_tech.get("techSource") or "").strip().lower()
                 loc_kite_expired = ci.is_kite_expired_for_fallback(prev_t_dt, loc_dt_cur, loc_bars_cur)
-                if isinstance(prev_t, dict) and prev_t.get("techSource") == "kite" and prev_bars_h >= 200 and (
-                    (idx_tech.get("techSource") != "kite" and not loc_kite_expired)
+                if isinstance(prev_t, dict) and _is_broker_tech_source(prev_t_src_h) and prev_bars_h >= 200 and (
+                    (not _is_broker_tech_source(loc_src_cur) and not loc_kite_expired)
                     or not _kite_date_ok(loc_dt_cur, prev_t_dt, prev_bars_h, True)
-                    or not _kite_not_same_date_downgrade(loc_bars_cur, loc_dt_cur, prev_t)
+                    or not _kite_not_same_date_downgrade(loc_bars_cur, loc_dt_cur, prev_t, cand_src=loc_src_cur)
                 ):
                     cand_tech = sync_tech_with_live_ltp(prev_t, ltp, allow_52w_stretch=False) if ltp > 0 else dict(prev_t)
-                    cand_tech["techSource"] = "kite"
+                    cand_tech["techSource"] = prev_t_src_h
                 else:
                     idx_ref = local_idx.get("ltp") or _sf(idx_tech.get("pivot")) or 0.0
                     if prefer_local_index or ltp <= 0 or (idx_ref > 0 and abs(ltp - idx_ref) / idx_ref <= 0.03):
@@ -678,7 +718,7 @@ def refresh_user_holdings(
                     tech_adopted = True
                     tech_updated += 1
             elif raw_candles:
-                raw_prev_is_kite = mkt == "IN" and isinstance(prev_t, dict) and prev_t.get("techSource") == "kite"
+                raw_prev_is_kite = mkt == "IN" and isinstance(prev_t, dict) and _is_broker_tech_source(prev_t_src_h)
                 raw_dt = str(raw_candles[-1].get("date") or "").strip()[:10]
                 raw_bars = len(raw_candles)
                 raw_newer_full = raw_bars >= 200 and bool(raw_dt and (not prev_t_dt or raw_dt > prev_t_dt))
@@ -694,10 +734,10 @@ def refresh_user_holdings(
                 if (raw_prev_is_kite and prev_bars_h >= 200 and not raw_kite_expired) or raw_rejected:
                     if raw_rejected and not (raw_prev_is_kite and prev_bars_h >= 200) and prev_bars_h >= 150 and raw_bars < 50:
                         raw_short_quarantined = True
-                    # Preserve official Kite Connect split-adjusted 1D technicals (>=200 bars) unless Kite is >14 days stale
+                    # Preserve official Kite/INDmoney split-adjusted 1D technicals (>=200 bars) unless >14 days stale
                     cand_tech = sync_tech_with_live_ltp(prev_t, ltp, allow_52w_stretch=False) if ltp > 0 else dict(prev_t)
                     if raw_prev_is_kite:
-                        cand_tech["techSource"] = "kite"
+                        cand_tech["techSource"] = prev_t_src_h
                 else:
                     candles = ymd.adjust_unadjusted_splits(raw_candles) if (mkt == "IN" and ymd.has_unadjusted_split_jump(raw_candles)) else raw_candles
                     if mkt == "US":
@@ -738,15 +778,17 @@ def refresh_user_holdings(
                 f_src = loc_f_src if loc_f_src in ("yahoo", "nasdaq") else (prev_f_src if prev_f_src in ("yahoo", "nasdaq") else "yahoo")
             else:
                 f_src = "screener" if sc_map.get(sym) else (loc_f_src or prev_f_src or "tickertape")
-            t_src = "yahoo" if mkt == "US" else ("kite" if (kite_used_this or (mkt == "IN" and cand_tech.get("techSource") == "kite")) else "bhavcopy")
+            cand_t_src_eff = str(cand_tech.get("techSource") or "").strip().lower() if isinstance(cand_tech, dict) else ""
+            t_src = "yahoo" if mkt == "US" else (
+                broker_src if kite_used_this else (cand_t_src_eff if (mkt == "IN" and _is_broker_tech_source(cand_t_src_eff)) else "bhavcopy")
+            )
             if not tech_adopted:
-                prev_is_kite_h = mkt == "IN" and isinstance(prev_t, dict) and prev_t.get("techSource") == "kite"
-                if prev_is_kite_h:
-                    t_src = "kite"
+                if mkt == "IN" and _is_broker_tech_source(prev_t_src_h):
+                    t_src = prev_t_src_h
                 else:
                     prev_typed_h = prev_f.get("_typed") if (isinstance(prev_f, dict) and isinstance(prev_f.get("_typed"), dict)) else {}
                     t_src = str(prev_typed_h.get("techSource") or "")
-            elif adopted_local_tech and not (mkt == "IN" and cand_tech.get("techSource") == "kite") and "techSource" in loc_typed:
+            elif adopted_local_tech and not (mkt == "IN" and _is_broker_tech_source(cand_t_src_eff)) and "techSource" in loc_typed:
                 t_src = str(loc_typed.get("techSource") or "")
             clean_f, safe_t, h_q_flags = _apply_quarantine_and_stamp(
                 prev_f, prev_t, next_fund, cand_tech, tier=tier, fund_source=f_src, tech_source=t_src, extra_flags=loc_extra_flags, market=mkt
@@ -757,10 +799,10 @@ def refresh_user_holdings(
                 if series:
                     charts_to_save[sym] = (mkt, series)
                 if kite_used_this:
-                    kite_used_syms.add(sym)
-                    holding_kite_used_syms.add(sym)
+                    kite_used_syms[sym] = broker_src
+                    holding_kite_used_syms[sym] = broker_src
                     if is_admin and not is_etf_clean:
-                        kite_official_sync[sym] = {"tech": cache_tech, "series": series, "tier": tier, "sector": sector}
+                        kite_official_sync[sym] = {"tech": cache_tech, "series": series, "tier": tier, "sector": sector, "tech_source": broker_src}
             else:
                 series = None
                 cache_tech = None
@@ -846,20 +888,23 @@ def refresh_user_holdings(
                 next_wf = _merge_in_fundamentals(sym, name, sector, tier, prev_wf, tt_row, yf_map.get((mkt, sym)), sc_map.get(sym))
 
             kite_wl_bars = _get_kite_bars(kite_daily, sym) if mkt == "IN" else []
+            broker_wl_src = _resolve_broker_source(broker_daily_sources, sym)
             raw_c = candles_map.get((mkt, sym)) or []
             prev_wb = (prev_wt.get("bars") or 0) if isinstance(prev_wt, dict) else 0
             loc_wb = ((local_wl_idx.get("tech") or {}).get("bars") or 0) if isinstance(local_wl_idx, dict) else 0
             kite_wl_dt = str(kite_wl_bars[-1].get("date") or "").strip()[:10] if kite_wl_bars else ""
             prev_wt_dt = str(prev_wt.get("lastDate") or "").strip()[:10] if isinstance(prev_wt, dict) else ""
+            prev_wt_src = str(prev_wt.get("techSource") or "").strip().lower() if isinstance(prev_wt, dict) else ""
             loc_wt_obj = (local_wl_idx.get("tech") or {}) if isinstance(local_wl_idx, dict) else {}
             loc_wt_dt = str(loc_wt_obj.get("lastDate") or "")
+            loc_wt_src = str(loc_wt_obj.get("techSource") or "").strip().lower()
             kite_wl_fresh = (
-                _kite_date_ok(kite_wl_dt, prev_wt_dt, prev_wb, isinstance(prev_wt, dict) and prev_wt.get("techSource") == "kite")
-                and _kite_date_ok(kite_wl_dt, loc_wt_dt, loc_wb, loc_wt_obj.get("techSource") == "kite")
+                _kite_date_ok(kite_wl_dt, prev_wt_dt, prev_wb, _is_broker_tech_source(prev_wt_src))
+                and _kite_date_ok(kite_wl_dt, loc_wt_dt, loc_wb, _is_broker_tech_source(loc_wt_src))
             )
             kite_wl_no_downgrade = (
-                _kite_not_same_date_downgrade(len(kite_wl_bars), kite_wl_dt, prev_wt)
-                and _kite_not_same_date_downgrade(len(kite_wl_bars), kite_wl_dt, loc_wt_obj)
+                _kite_not_same_date_downgrade(len(kite_wl_bars), kite_wl_dt, prev_wt, cand_src=broker_wl_src)
+                and _kite_not_same_date_downgrade(len(kite_wl_bars), kite_wl_dt, loc_wt_obj, cand_src=broker_wl_src)
             )
             kite_wl_ok = bool(kite_wl_bars) and kite_wl_fresh and kite_wl_no_downgrade and (len(kite_wl_bars) >= 200 or len(kite_wl_bars) >= max(prev_wb, loc_wb, len(raw_c)))
             cand_wt = prev_wt if isinstance(prev_wt, dict) else {}
@@ -874,10 +919,10 @@ def refresh_user_holdings(
                 c_use = ymd.adjust_unadjusted_splits(kite_wl_bars, kite_strict=True) if ymd.has_unadjusted_split_jump(kite_wl_bars, kite_strict=True) else kite_wl_bars
                 auth_c = _sf(c_use[-1].get("close")) or 0.0
                 wl_auth_tech, wl_ser = compute_tech_from_candles(c_use, auth_c, tier)
-                wl_auth_tech["techSource"] = "kite"
+                wl_auth_tech["techSource"] = broker_wl_src
                 in_band = bool(ltp > 0 and auth_c > 0 and (0.5 * auth_c) <= ltp <= (1.5 * auth_c))
                 cand_wt = sync_tech_with_live_ltp(wl_auth_tech, ltp, allow_52w_stretch=in_band) if ltp > 0 else dict(wl_auth_tech)
-                cand_wt["techSource"] = "kite"
+                cand_wt["techSource"] = broker_wl_src
                 kite_wl_used = True
                 wl_tech_adopted = True
             elif local_wl_us_idx is not None and isinstance(local_wl_us_idx.get("tech"), dict):
@@ -893,14 +938,15 @@ def refresh_user_holdings(
                 idx_tech = local_wl_idx["tech"]
                 loc_wb_cur = int(idx_tech.get("bars") or 0)
                 loc_wdt_cur = str(idx_tech.get("lastDate") or "")
+                loc_wsrc_cur = str(idx_tech.get("techSource") or "").strip().lower()
                 loc_w_kite_expired = ci.is_kite_expired_for_fallback(prev_wt_dt, loc_wdt_cur, loc_wb_cur)
-                if isinstance(prev_wt, dict) and prev_wt.get("techSource") == "kite" and prev_wb >= 200 and (
-                    (idx_tech.get("techSource") != "kite" and not loc_w_kite_expired)
+                if isinstance(prev_wt, dict) and _is_broker_tech_source(prev_wt_src) and prev_wb >= 200 and (
+                    (not _is_broker_tech_source(loc_wsrc_cur) and not loc_w_kite_expired)
                     or not _kite_date_ok(loc_wdt_cur, prev_wt_dt, prev_wb, True)
-                    or not _kite_not_same_date_downgrade(loc_wb_cur, loc_wdt_cur, prev_wt)
+                    or not _kite_not_same_date_downgrade(loc_wb_cur, loc_wdt_cur, prev_wt, cand_src=loc_wsrc_cur)
                 ):
                     cand_wt = sync_tech_with_live_ltp(prev_wt, ltp, allow_52w_stretch=False) if ltp > 0 else dict(prev_wt)
-                    cand_wt["techSource"] = "kite"
+                    cand_wt["techSource"] = prev_wt_src
                     wl_ser = None
                 else:
                     idx_ref = local_wl_idx.get("ltp") or _sf(idx_tech.get("pivot")) or 0.0
@@ -910,7 +956,7 @@ def refresh_user_holdings(
                     wl_adopted_local_tech = True
                     wl_tech_adopted = True
             elif raw_c:
-                raw_w_prev_is_kite = mkt == "IN" and isinstance(prev_wt, dict) and prev_wt.get("techSource") == "kite"
+                raw_w_prev_is_kite = mkt == "IN" and isinstance(prev_wt, dict) and _is_broker_tech_source(prev_wt_src)
                 raw_w_dt = str(raw_c[-1].get("date") or "").strip()[:10]
                 raw_w_bars = len(raw_c)
                 raw_w_newer_full = raw_w_bars >= 200 and bool(raw_w_dt and (not prev_wt_dt or raw_w_dt > prev_wt_dt))
@@ -928,7 +974,7 @@ def refresh_user_holdings(
                         raw_w_short_quarantined = True
                     cand_wt = sync_tech_with_live_ltp(prev_wt, ltp, allow_52w_stretch=False) if ltp > 0 else dict(prev_wt)
                     if raw_w_prev_is_kite:
-                        cand_wt["techSource"] = "kite"
+                        cand_wt["techSource"] = prev_wt_src
                     wl_ser = None
                 else:
                     c_use = ymd.adjust_unadjusted_splits(raw_c) if (mkt == "IN" and ymd.has_unadjusted_split_jump(raw_c)) else raw_c
@@ -961,22 +1007,24 @@ def refresh_user_holdings(
                 wf_src = loc_wl_f_src if loc_wl_f_src in ("yahoo", "nasdaq") else (prev_wf_src if prev_wf_src in ("yahoo", "nasdaq") else "yahoo")
             else:
                 wf_src = "screener" if sc_map.get(sym) else (loc_wl_f_src or prev_wf_src or "tickertape")
-            wt_src = "yahoo" if mkt == "US" else ("kite" if (kite_wl_used or (mkt == "IN" and cand_wt.get("techSource") == "kite")) else "bhavcopy")
+            cand_wt_src_eff = str(cand_wt.get("techSource") or "").strip().lower() if isinstance(cand_wt, dict) else ""
+            wt_src = "yahoo" if mkt == "US" else (
+                broker_wl_src if kite_wl_used else (cand_wt_src_eff if (mkt == "IN" and _is_broker_tech_source(cand_wt_src_eff)) else "bhavcopy")
+            )
             if not wl_tech_adopted:
-                prev_is_kite_w = mkt == "IN" and isinstance(prev_wt, dict) and prev_wt.get("techSource") == "kite"
-                if prev_is_kite_w:
-                    wt_src = "kite"
+                if mkt == "IN" and _is_broker_tech_source(prev_wt_src):
+                    wt_src = prev_wt_src
                 else:
                     prev_typed_w = prev_wf.get("_typed") if (isinstance(prev_wf, dict) and isinstance(prev_wf.get("_typed"), dict)) else {}
                     wt_src = str(prev_typed_w.get("techSource") or "")
-            elif wl_adopted_local_tech and not (mkt == "IN" and cand_wt.get("techSource") == "kite") and "techSource" in loc_wl_typed:
+            elif wl_adopted_local_tech and not (mkt == "IN" and _is_broker_tech_source(cand_wt_src_eff)) and "techSource" in loc_wl_typed:
                 wt_src = str(loc_wl_typed.get("techSource") or "")
             clean_wf, safe_wt, w_q_flags = _apply_quarantine_and_stamp(
                 prev_wf, prev_wt, next_wf, cand_wt, tier=tier, fund_source=wf_src, tech_source=wt_src, extra_flags=loc_wl_flags, market=mkt
             )
             if "QUARANTINED_SHORT_SERIES" not in w_q_flags:
                 if kite_wl_used:
-                    kite_used_syms.add(sym)
+                    kite_used_syms[sym] = broker_wl_src
                 bare_wl = sym[:-3] if (mkt == "US" and sym.endswith(".US")) else sym
                 if wl_ser and (mkt, bare_wl) not in held_mkt_syms:
                     if mkt == "US" and not sym.endswith(".US") and (bare_wl in held_in_syms or bare_wl in wl_in_syms):
@@ -1057,6 +1105,10 @@ def refresh_user_holdings(
         "ok": True, "market": mkt_scope, "holdingsTotal": len(fresh_holdings),
         "techUpdated": tech_updated, "fundUpdated": fund_updated,
         "screenerTiebreaks": len(sc_map), "kiteDailyUsed": len(kite_used_syms),
+        "brokerTechSources": {
+            "kite": sum(1 for v in kite_used_syms.values() if v == "kite"),
+            "indmoney": sum(1 for v in kite_used_syms.values() if v == "indmoney"),
+        },
         "watchlistUpdated": watchlist_updated, "indexStocksSynced": in_idx_synced + us_idx_synced,
         "chartsSaved": len(charts_to_save), "fxUsed": fresh_fx,
     }
@@ -1095,8 +1147,11 @@ def main():
 
         shared_feeds = {}
         kite_daily_map = _load_kite_daily_file(args.kite_daily_file)
+        broker_daily_sources = _load_broker_daily_sources(args.kite_daily_file)
         if kite_daily_map:
             shared_feeds["kite_daily_candles"] = kite_daily_map
+        if broker_daily_sources:
+            shared_feeds["kite_daily_sources"] = broker_daily_sources
         try:
             do_in = args.market in ("ALL", "IN")
             if do_in and subs and not single_non_admin:

@@ -36,7 +36,7 @@ def load_kite_daily_file(path_str):
     out = {}
     for sym, bars in raw.items():
         sym_u = str(sym or "").strip().upper()
-        if not sym_u or not isinstance(bars, list):
+        if not sym_u or sym_u == "__SOURCES__" or not isinstance(bars, list):
             continue
         by_date = {}
         for b in bars:
@@ -58,6 +58,26 @@ def load_kite_daily_file(path_str):
         clean = [by_date[dt] for dt in sorted(by_date.keys())]
         if len(clean) >= 5:
             out[sym_u] = clean
+    return out
+
+
+def load_broker_daily_sources(path_str):
+    """Read optional per-symbol broker source map ('kite' | 'indmoney') from --kite-daily-file."""
+    if not path_str:
+        return {}
+    try:
+        raw = isc.load_json(path_str, {}, max_bytes=32 * 1024 * 1024)
+    except (OSError, ValueError):
+        return {}
+    src_map = raw.get("__sources__") if isinstance(raw, dict) else None
+    if not isinstance(src_map, dict):
+        return {}
+    out = {}
+    for sym, src in src_map.items():
+        sym_u = str(sym or "").strip().upper()
+        src_l = str(src or "").strip().lower()
+        if sym_u and src_l in ("kite", "indmoney"):
+            out[sym_u] = src_l
     return out
 
 

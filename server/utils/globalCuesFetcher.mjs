@@ -8,6 +8,7 @@ import {
 import { optNum } from '../../src/utils/safePrimitives.js';
 import { getPinnedHttpsText } from './http.mjs';
 import { fetchKiteIndexQuotesWithSparkline, isKiteSessionActive } from './kiteConnect.mjs';
+import { fetchIndmoneyGlobalCuesIndianBenchmarks, isIndmoneySessionActive } from './indmoneyApi.mjs';
 import { resolveYahooHostTargets } from './yahooHosts.mjs';
 
 const KITE_INDIA_CUE_MAPPINGS = [
@@ -189,7 +190,8 @@ export async function refreshGlobalMarketCues({ triggerSource = 'manual', force 
   inflightRefresh = (async () => {
     const quotesMap = Object.create(null);
 
-    // Pull Indian reference benchmarks (^NSEI, ^NSEBANK, ^INDIAVIX) directly from Zerodha Kite Connect when signed in
+    // Pull Indian reference benchmarks (^NSEI, ^NSEBANK, ^INDIAVIX) from Kite Connect first,
+    // then fill any missing benchmarks via INDmoney API before falling back to Yahoo Finance.
     if (isKiteSessionActive()) {
       try {
         const kRes = await fetchKiteIndexQuotesWithSparkline(KITE_INDIA_CUE_MAPPINGS);
@@ -200,6 +202,18 @@ export async function refreshGlobalMarketCues({ triggerSource = 'manual', force 
         }
       } catch (err) {
         console.error('[global-cues:kite]', err?.message || err);
+      }
+    }
+    if (isIndmoneySessionActive() && (!quotesMap['^NSEI'] || !quotesMap['^INDIAVIX'])) {
+      try {
+        const iRes = await fetchIndmoneyGlobalCuesIndianBenchmarks();
+        if (iRes?.ok && iRes.quotes) {
+          for (const [k, v] of Object.entries(iRes.quotes)) {
+            if (v && !quotesMap[k]) quotesMap[k] = v;
+          }
+        }
+      } catch (err) {
+        console.error('[global-cues:indmoney]', err?.message || err);
       }
     }
 

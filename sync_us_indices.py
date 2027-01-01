@@ -398,9 +398,45 @@ def _fill_missing_yahoo_benchmarks(benchmarks, yahoo_sess=None, yahoo_crumb="", 
                 pass
 
 
-def full_sync(conn, detail_limit=700):
+def _load_ind_us_quotes_file(path_str):
+    """Load official INDmoney Global US full quotes JSON file into {sym: {ltp_usd, close_usd, ...}}."""
+    if not path_str:
+        return {}
+    try:
+        raw = isc.load_json(path_str, {}, max_bytes=16 * 1024 * 1024)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    data = raw.get("data", raw) if isinstance(raw.get("data"), dict) else raw
+    out = {}
+    for sym, val in data.items():
+        if not isinstance(val, dict):
+            continue
+        sym_u = str(val.get("symbol") or sym or "").strip().upper()
+        if sym_u.endswith(".US"):
+            sym_u = sym_u[:-3]
+        ltp = _num(val.get("ltp_usd") or val.get("live_price") or val.get("last_price"))
+        if not sym_u or ltp is None or ltp <= 0:
+            continue
+        close_u = _num(val.get("close_usd") or val.get("prev_close"))
+        chg = round(ltp - close_u, 4) if (close_u is not None and close_u > 0) else (_num(val.get("chg_usd")) or 0.0)
+        pct = round((chg / close_u) * 100.0, 2) if (close_u is not None and close_u > 0) else (_num(val.get("pct")) or 0.0)
+        out[sym_u] = {
+            "ltp_usd": ltp,
+            "close_usd": close_u if (close_u is not None and close_u > 0) else ltp,
+            "chg": chg,
+            "pct": pct,
+            "volume": _num(val.get("volume")),
+            "mcap": _num(val.get("mcap_usd") or val.get("market_cap")),
+        }
+    return out
+
+
+def full_sync(conn, detail_limit=700, ind_us_quotes=None):
     nasdaq_breaker = _NasdaqCircuitBreaker(threshold=2)
     stocks_meta = fetch_us_constituents(timeout=8, conn=conn, nasdaq_breaker=nasdaq_breaker)
+    ind_us_quotes = ind_us_quotes if isinstance(ind_us_quotes, dict) else {}
     yahoo_sess, yahoo_crumb = ymd.create_yahoo_crumb_session(timeout=10)
     worker_sessions = []
     try:
@@ -423,6 +459,20 @@ def full_sync(conn, detail_limit=700):
                 sc["mcap"] = vq["mcap"]
             if vq.get("volume"):
                 sc["volume"] = vq["volume"]
+
+        # Priority 1 overlay: official INDmoney Global API US quotes (LTP, change, volume, market cap) take precedence
+        for sym, iq in ind_us_quotes.items():
+            if sym not in stocks_meta:
+                continue
+            sc = screener.setdefault(sym, {"name": stocks_meta[sym]["name"], "sector": stocks_meta[sym]["sector"], "industry": stocks_meta[sym]["industry"]})
+            if iq.get("ltp_usd"):
+                sc["ltp"] = iq["ltp_usd"]
+                sc["chg"] = iq.get("chg", 0.0)
+                sc["pct"] = iq.get("pct", 0.0)
+            if iq.get("mcap"):
+                sc["mcap"] = iq["mcap"]
+            if iq.get("volume"):
+                sc["volume"] = iq["volume"]
 
         try:
             benchmarks = fetch_us_benchmarks(timeout=6, nasdaq_breaker=nasdaq_breaker)
@@ -524,15 +574,17 @@ def main():
     ap.add_argument("--mode", choices=["full", "prices"], default="prices")
     ap.add_argument("--detail-limit", type=int, default=700)
     ap.add_argument("--db", default="")
+    ap.add_argument("--ind-us-file", default="")
     ap.add_argument("--no-remote", action="store_true")
     args = ap.parse_args()
 
+    ind_us_quotes = _load_ind_us_quotes_file(args.ind_us_file) if args.ind_us_file else {}
     conn = db.get_conn(args.db or None)
     try:
         if args.mode == "full":
-            res = full_sync(conn, detail_limit=max(101, min(700, args.detail_limit)))
+            res = full_sync(conn, detail_limit=max(101, min(700, args.detail_limit)), ind_us_quotes=ind_us_quotes)
         else:
-            res = refresh_us_prices_fast(conn, fetch_remote=not args.no_remote)
+            res = refresh_us_prices_fast(conn, us_quotes=ind_us_quotes, fetch_remote=not args.no_remote)
         print(db.safe_json_dumps(res))
     finally:
         conn.close()

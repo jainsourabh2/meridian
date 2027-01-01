@@ -32,6 +32,7 @@ IMPOSSIBLE_BOUNDS = {
 SCALE_JUMP_KEYS = ("pe", "pb", "roe", "roce", "opm", "divYield")
 GOV_CAPPED_SYMS = frozenset({"MISHTANN", "TTML", "ASIANTILES", "MOREPENLAB-BE", "GOLDBEES"})
 KITE_STALE_FALLBACK_DAYS = 14
+BROKER_TECH_SOURCES = frozenset({"kite", "indmoney"})
 
 
 def is_kite_expired_for_fallback(prev_dt, cand_dt, cand_bars):
@@ -366,8 +367,8 @@ def should_write_enrichment_cache(ex_obj, new_entry, is_in_market=True):
     new_bars = int(_safe_num(new_t.get("bars"), 0))
     if (ex_bars >= 150 and new_bars < 50) or (ex_bars >= 35 and new_bars == 0):
         return False
-    ex_is_kite = bool(is_in_market) and ex_t.get("techSource") == "kite"
-    new_is_kite = bool(is_in_market) and new_t.get("techSource") == "kite"
+    ex_is_kite = bool(is_in_market) and ex_t.get("techSource") in BROKER_TECH_SOURCES
+    new_is_kite = bool(is_in_market) and new_t.get("techSource") in BROKER_TECH_SOURCES
     ex_ser = ex_obj.get("series") if isinstance(ex_obj, dict) else None
     ex_dt = str(ex_t.get("lastDate") or "").strip()[:10] or (
         ex_ser[-1][0].strip()[:10]
@@ -414,7 +415,12 @@ def _resolve_canonical_tech_update(mkt, rec, prev, prev_t, safe_t, q_flags):
     rec_t_src = str(rec.get("tech_source") or "")
     kite_protected = False
     partial_kite_blocked = False
-    cand_is_kite = rec_t_src == "kite" or (isinstance(safe_t, dict) and safe_t.get("techSource") == "kite")
+    cand_broker_src = (
+        rec_t_src if rec_t_src in BROKER_TECH_SOURCES
+        else (safe_t.get("techSource") if (isinstance(safe_t, dict) and safe_t.get("techSource") in BROKER_TECH_SOURCES) else "")
+    )
+    cand_is_kite = bool(cand_broker_src)
+    prev_is_broker = prev_t_src in BROKER_TECH_SOURCES
 
     if mkt == "IN" and isinstance(prev_t, dict):
         prev_bars_k = int(_safe_num(prev_t.get("bars"), 0))
@@ -425,38 +431,42 @@ def _resolve_canonical_tech_update(mkt, rec, prev, prev_t, safe_t, q_flags):
             cand_dt_k = prev_dt_k
         kite_stale = bool(prev_dt_k and (not cand_dt_k or cand_dt_k < prev_dt_k))
         if prev_bars_k >= 200:
-            if prev_t_src == "kite":
+            if prev_is_broker:
                 kite_expired_fallback = (not cand_is_kite) and is_kite_expired_for_fallback(prev_dt_k, cand_dt_k, cand_bars_k)
                 kite_downgrade = bool(
-                    cand_bars_k < prev_bars_k
-                    and (cand_bars_k < 200 or not (cand_dt_k and (not prev_dt_k or cand_dt_k > prev_dt_k)))
+                    (cand_bars_k < prev_bars_k and (cand_bars_k < 200 or not (cand_dt_k and (not prev_dt_k or cand_dt_k > prev_dt_k))))
+                    or (prev_t_src == "kite" and cand_broker_src == "indmoney" and not kite_expired_fallback)
                 )
                 if (not cand_is_kite and not kite_expired_fallback) or kite_stale or kite_downgrade:
                     safe_t = dict(prev_t)
-                    safe_t["techSource"] = "kite"
-                    tech_src = "kite"
+                    safe_t["techSource"] = prev_t_src
+                    tech_src = prev_t_src
                     kite_protected = True
             elif cand_is_kite and ((cand_bars_k < prev_bars_k and cand_bars_k < 200) or kite_stale):
                 safe_t = dict(prev_t)
                 tech_src = prev_t_src
                 partial_kite_blocked = True
         elif cand_is_kite and prev_bars_k > 0 and (
-            (cand_bars_k < prev_bars_k and cand_bars_k < 200) or (prev_t_src == "kite" and kite_stale)
+            (cand_bars_k < prev_bars_k and cand_bars_k < 200) or (prev_is_broker and kite_stale)
         ):
             safe_t = dict(prev_t)
             tech_src = prev_t_src
-            if prev_t_src == "kite":
-                safe_t["techSource"] = "kite"
+            if prev_is_broker:
+                safe_t["techSource"] = prev_t_src
                 kite_protected = True
             else:
                 partial_kite_blocked = True
 
     if not (kite_protected or partial_kite_blocked):
         if "QUARANTINED_SHORT_SERIES" in q_flags:
-            tech_src = "kite" if (mkt == "IN" and isinstance(safe_t, dict) and safe_t.get("techSource") == "kite") else prev_t_src
-        elif mkt == "IN" and isinstance(safe_t, dict) and safe_t.get("techSource") == "kite":
-            tech_src = "kite"
-        elif mkt == "IN" and not rec_t_src and prev_t_src == "kite" and isinstance(rec.get("tech"), dict) and rec.get("tech"):
+            tech_src = (
+                safe_t.get("techSource")
+                if (mkt == "IN" and isinstance(safe_t, dict) and safe_t.get("techSource") in BROKER_TECH_SOURCES)
+                else prev_t_src
+            )
+        elif mkt == "IN" and isinstance(safe_t, dict) and safe_t.get("techSource") in BROKER_TECH_SOURCES:
+            tech_src = safe_t.get("techSource")
+        elif mkt == "IN" and not rec_t_src and prev_is_broker and isinstance(rec.get("tech"), dict) and rec.get("tech"):
             tech_src = "bhavcopy"
         else:
             tech_src = rec_t_src or prev_t_src
@@ -474,8 +484,8 @@ def _resolve_canonical_tech_update(mkt, rec, prev, prev_t, safe_t, q_flags):
                 new_prev_close=new_cls,
                 allow_52w_stretch=False,
             )
-            if kite_protected:
-                safe_t["techSource"] = "kite"
+            if kite_protected and prev_is_broker:
+                safe_t["techSource"] = prev_t_src
 
     return safe_t, tech_src, kite_protected, partial_kite_blocked
 

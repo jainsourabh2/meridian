@@ -42,6 +42,7 @@ def persist_nifty_full_sync(
     sc_map=None,
     kite_quotes=None,
     kite_tech_syms=None,
+    broker_tech_sources=None,
 ):
     """Score, serialize, and persist Nifty 50/100/500 stocks, 1Y charts, and benchmarks."""
     now = isp.utc_now_iso()
@@ -49,6 +50,7 @@ def persist_nifty_full_sync(
     sc_map = sc_map if isinstance(sc_map, dict) else {}
     kite_quotes = kite_quotes if isinstance(kite_quotes, dict) else {}
     kite_tech_syms = set(kite_tech_syms) if kite_tech_syms else set()
+    broker_tech_sources = broker_tech_sources if isinstance(broker_tech_sources, dict) else {}
     cache_rows = {}
     for r in conn.execute("SELECT cache_key, data_json, updated_at FROM enrichment_cache WHERE cache_key LIKE 'IN:%'").fetchall():
         sym = r["cache_key"][3:]
@@ -153,7 +155,8 @@ def persist_nifty_full_sync(
             sym, tier, meta["sector"], candles, ltp, fund
         )
         if sym in kite_tech_syms and isinstance(tech, dict) and (tech.get("bars") or 0) > 0:
-            tech["techSource"] = "kite"
+            b_src = str(broker_tech_sources.get(sym) or "kite").strip().lower()
+            tech["techSource"] = b_src if b_src in ci.BROKER_TECH_SOURCES else "kite"
         scored_items.append((sym, meta, ltp, prev_close, day_chg, day_pct, op, hi, lo, vol, mcap_cr, tier, fund, tech, series, f_score, t_score, total_score, signal, reason, score_bd))
 
     fallback_day = last_bhav_day or db.ist_now().strftime("%Y-%m-%d")
@@ -207,17 +210,20 @@ def persist_nifty_full_sync(
                 f_src = prev_f_src
             else:
                 f_src = "screener" if (sym in sc_map and sc_map[sym]) else "tickertape"
-            # Preserve official Kite Connect split-adjusted 1D technicals (>=200 bars) unless Kite is >14 days stale
+            # Preserve official Kite/INDmoney split-adjusted 1D technicals (>=200 bars) unless >14 days stale
             prev_t_dt = str((prev_t.get("lastDate") if isinstance(prev_t, dict) else "") or "").strip()[:10]
             cand_t_dt = str((tech.get("lastDate") if isinstance(tech, dict) else "") or "").strip()[:10]
             cand_t_bars = int((tech.get("bars") if isinstance(tech, dict) else 0) or 0)
+            cand_t_src = str((tech.get("techSource") if isinstance(tech, dict) else "") or "").strip().lower()
+            cand_is_broker = cand_t_src in ci.BROKER_TECH_SOURCES
+            prev_is_broker = prev_t_src in ci.BROKER_TECH_SOURCES
             kite_expired_fallback = ci.is_kite_expired_for_fallback(prev_t_dt, cand_t_dt, cand_t_bars)
+            same_day_kite_over_ind = prev_t_src == "kite" and cand_t_src == "indmoney" and (not cand_t_dt or cand_t_dt <= prev_t_dt)
             preserved_kite = (
-                prev_t_src == "kite"
+                prev_is_broker
                 and isinstance(prev_t, dict)
                 and (prev_t.get("bars") or 0) >= 200
-                and (tech.get("techSource") if isinstance(tech, dict) else None) != "kite"
-                and not kite_expired_fallback
+                and ((not cand_is_broker and not kite_expired_fallback) or same_day_kite_over_ind)
             )
             if preserved_kite or ("QUARANTINED_SHORT_SERIES" in q_flags and isinstance(prev_t, dict)):
                 k_old_cls = prev_close_canon or prev_ltp
@@ -237,12 +243,14 @@ def persist_nifty_full_sync(
                     else dict(prev_t)
                 )
                 if preserved_kite:
-                    safe_t["techSource"] = "kite"
-                    t_src = "kite"
+                    safe_t["techSource"] = prev_t_src
+                    t_src = prev_t_src
                 else:
-                    t_src = "kite" if (isinstance(safe_t, dict) and safe_t.get("techSource") == "kite") else prev_t_src
+                    safe_t_src_q = str(safe_t.get("techSource") or "").strip().lower() if isinstance(safe_t, dict) else ""
+                    t_src = safe_t_src_q if safe_t_src_q in ci.BROKER_TECH_SOURCES else prev_t_src
             else:
-                t_src = "kite" if (isinstance(safe_t, dict) and safe_t.get("techSource") == "kite") else "bhavcopy"
+                safe_t_src_eff = str(safe_t.get("techSource") or "").strip().lower() if isinstance(safe_t, dict) else ""
+                t_src = safe_t_src_eff if safe_t_src_eff in ci.BROKER_TECH_SOURCES else "bhavcopy"
             clean_f, typed, _ = ci.extract_typed_metrics(safe_f, safe_t, tier=tier, fund_source=f_src, tech_source=t_src, extra_flags=q_flags, market="IN")
             clean_f["_typed"] = typed
             fund_mutated = any(
@@ -307,6 +315,7 @@ def persist_nifty_full_sync(
         "nifty500": counts["NIFTY500"],
         "chartsSaved": len(chart_rows),
         "kiteTechCount": sum(1 for r in canon_records if r.get("tech_source") == "kite"),
+        "indmoneyTechCount": sum(1 for r in canon_records if r.get("tech_source") == "indmoney"),
         "lastBhavDay": last_bhav_day,
         "updatedAt": now,
     }

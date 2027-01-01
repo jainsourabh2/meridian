@@ -262,7 +262,7 @@ def main():
     ap.add_argument("--prev-close", type=float, default=None)
     ap.add_argument("--candles-file", default="")
     ap.add_argument("--fund-json", default="", help="JSON string or @path with pe,pb,roe,roce,de,divYield,opm,promoter,revGrowth,patGrowth,mcap,summary,bull,bear")
-    ap.add_argument("--tech-source", default="", choices=["", "kite", "bhavcopy", "yahoo", "watchlist"], help="Authoritative source of historical OHLCV candles")
+    ap.add_argument("--tech-source", default="", choices=["", "kite", "indmoney", "bhavcopy", "yahoo", "watchlist"], help="Authoritative source of historical OHLCV candles")
     ap.add_argument("--fund-source", default="", choices=["", "screener", "tickertape", "yahoo", "nasdaq", "watchlist", "etf"], help="Authoritative source of fundamentals")
     ap.add_argument("--fetch-screener", action="store_true", help="Fetch coherent TTM fundamentals from Screener.in for Indian equities (Kite has no fundamentals API)")
     ap.add_argument("--meta-file", default="", help="Path to 0600 JSON file with sym, exch, token, name, sector, tier, ltp, prevClose, candlesFile, fundamentals")
@@ -397,9 +397,10 @@ def main():
             close_val = round(base_prev, 2) if base_prev > 0 else ltp
 
         cand_tech_raw, cand_series_raw = compute_tech_from_candles(inr_candles, ltp, tier_val)
-        cand_is_kite = (args.tech_source == "kite" and mkt == "IN" and isinstance(cand_tech_raw, dict) and (cand_tech_raw.get("bars") or 0) >= 5)
-        if cand_is_kite:
-            cand_tech_raw["techSource"] = "kite"
+        cand_broker_src = args.tech_source if (args.tech_source in ("kite", "indmoney") and mkt == "IN" and isinstance(cand_tech_raw, dict) and (cand_tech_raw.get("bars") or 0) >= 5) else ""
+        cand_is_kite = bool(cand_broker_src)
+        if cand_broker_src:
+            cand_tech_raw["techSource"] = cand_broker_src
         with db.write_tx(conn):
             # If --fetch-screener missed a ratio, backfill from local index_stocks / market_instruments if present
             if args.fetch_screener and mkt == "IN":
@@ -439,7 +440,12 @@ def main():
             wl_split_ratio = None
             tech_obj, series = cand_tech_raw, cand_series_raw
             prev_wl_bars = int(prev_wl_t.get("bars") or 0) if isinstance(prev_wl_t, dict) else 0
-            prev_wl_is_kite = mkt == "IN" and isinstance(prev_wl_t, dict) and prev_wl_t.get("techSource") == "kite"
+            prev_wl_broker_src = (
+                prev_wl_t.get("techSource")
+                if (mkt == "IN" and isinstance(prev_wl_t, dict) and prev_wl_t.get("techSource") in ("kite", "indmoney"))
+                else ""
+            )
+            prev_wl_is_kite = bool(prev_wl_broker_src)
             prev_wl_dt = str(prev_wl_t.get("lastDate") or "").strip()[:10] if isinstance(prev_wl_t, dict) else ""
             cand_wl_bars = int((cand_tech_raw.get("bars") if isinstance(cand_tech_raw, dict) else 0) or 0)
             cand_wl_dt = str((cand_tech_raw.get("lastDate") if isinstance(cand_tech_raw, dict) else "") or "").strip()[:10]
@@ -476,11 +482,12 @@ def main():
                 "" if fund_quarantined else ("etf" if is_etf_wl else (fetched_fund_source or "watchlist"))
             )
             eff_t_src_wl = (
-                "kite" if (kite_wl_protected or (cand_is_kite and not wl_tech_preserved and "QUARANTINED_SHORT_SERIES" not in q_flags))
-                else (str(prev_typed_wl.get("techSource") or ("kite" if prev_wl_is_kite else "")) if (wl_tech_preserved or "QUARANTINED_SHORT_SERIES" in q_flags) else (args.tech_source or "watchlist"))
+                (prev_wl_broker_src or "kite") if kite_wl_protected
+                else (cand_broker_src if (cand_broker_src and not wl_tech_preserved and "QUARANTINED_SHORT_SERIES" not in q_flags)
+                      else (str(prev_typed_wl.get("techSource") or prev_wl_broker_src) if (wl_tech_preserved or "QUARANTINED_SHORT_SERIES" in q_flags) else (args.tech_source or "watchlist")))
             )
-            if eff_t_src_wl == "kite" and isinstance(tech_obj, dict):
-                tech_obj["techSource"] = "kite"
+            if eff_t_src_wl in ("kite", "indmoney") and isinstance(tech_obj, dict):
+                tech_obj["techSource"] = eff_t_src_wl
             wl_extra_flags = list(q_flags)
             if wl_short_quarantined and "QUARANTINED_SHORT_SERIES" not in wl_extra_flags:
                 wl_extra_flags.append("QUARANTINED_SHORT_SERIES")
@@ -520,8 +527,8 @@ def main():
                 auth_close = safe_float(inr_candles[-1].get("close")) or 0.0
                 if auth_close > 0:
                     cache_tech, cache_series = compute_tech_from_candles(inr_candles, auth_close, tier_val)
-                    if cand_is_kite and isinstance(cache_tech, dict):
-                        cache_tech["techSource"] = "kite"
+                    if cand_broker_src and isinstance(cache_tech, dict):
+                        cache_tech["techSource"] = cand_broker_src
                     cf_sc, ct_sc, ctot_sc, csig, cfund_sub, creason = metrics.score_stock(
                         {"sym": sym, "market": mkt, "tier": tier_val, "sector": sector_val, "name": name_val}, cache_tech, fund
                     )

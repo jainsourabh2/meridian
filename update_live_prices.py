@@ -80,25 +80,36 @@ def _strip_market_suffix(raw_sym):
 
 
 def parse_ind_us(path):
-    """Parse raw indmoney MCP get_us_stocks_details output into {sym: {ltp_usd, close_usd}}."""
+    """Parse INDmoney MCP (entity_stats) or direct Global REST API US quotes into {sym: {ltp_usd, close_usd}}."""
     try:
         raw = load_json(path, {}, missing_ok=False)
     except (FileNotFoundError, ValueError, OSError) as exc:
         raise SystemExit(f"Failed to read --ind-us-file: {exc}") from exc
     if not isinstance(raw, dict):
         return {}
+    data = raw.get("data", raw) if isinstance(raw.get("data"), dict) else raw
     out = {}
-    for sym, val in raw.items():
+    for sym, val in data.items():
         if not isinstance(val, dict):
             continue
         es = val.get("entity_stats") if isinstance(val.get("entity_stats"), dict) else {}
-        ltp = _pos_float(es.get("live_price"))
-        s, _ = _strip_market_suffix(sym)
+        ltp = (
+            _pos_float(es.get("live_price"))
+            or _pos_float(val.get("ltp_usd"))
+            or _pos_float(val.get("live_price"))
+            or _pos_float(val.get("last_price"))
+        )
+        close_u = (
+            _pos_float(es.get("prev_close"))
+            or _pos_float(val.get("close_usd"))
+            or _pos_float(val.get("prev_close"))
+        )
+        s, _ = _strip_market_suffix(val.get("symbol") or sym)
         if not s or ltp is None:
             continue
         out[s] = {
             "ltp_usd": ltp,
-            "close_usd": _pos_float(es.get("prev_close")),
+            "close_usd": close_u,
         }
     return out
 

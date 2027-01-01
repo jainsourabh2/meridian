@@ -12,7 +12,7 @@ It runs entirely on your local machine (`http://127.0.0.1:5179`) with a React 19
 
 ### Portfolio & Official Broker Ingestion (Read-Only)
 - **Dual-Market Holdings:** Unified INR/USD valuation across Indian (NSE/BSE) and US (NASDAQ/NYSE) equities with strict market isolation for colliding tickers (e.g., NSE `HAL` vs NYSE `HAL`).
-- **Official Zerodha Kite Connect v3 + INDmoney Dual-Market WebSockets:** Official NSE/BSE live quotes, holdings sync, 5-minute intraday & 1-year daily OHLCV history, plus a unified market-aware SSE stream (`GET /api/kite/stream`) multiplexing **Kite Binary WebSocket (`wss://ws.kite.trade`)** and **INDmoney India (`wss://ws-prices.indstocks.com`) & US (`wss://api.indmoney.com`) WebSockets**. Auto-enables when NSE pre-market begins at **09:00 IST** through **15:35 IST** (respecting manual toggles), and seamlessly hands off between Kite (IN) and INDmoney (US) across **15:35 IST** and **09:00 IST**.
+- **Broker-First Data Hierarchy (`Zerodha Kite v3 -> INDmoney API -> Fallback`):** Indian 1Y daily & 5-minute OHLCV technicals, live quotes, NSE index benchmarks, NFO option chains, and watchlist refreshes route through **Zerodha Kite Connect API v3** first, automatically falling back to **INDmoney / INDstocks REST** (`1day`/`5minute` historical candles, full quotes, NFO) before NSE Bhavcopy/TickerTape/Yahoo; US live quotes prioritize **INDmoney Global REST** (`global/v1/market/quotes/full`) before Yahoo/Nasdaq, while corporate TTM fundamental ratios and US 1Y daily OHLCV (not exposed by broker REST APIs) fall back to Screener.in, TickerTape, Yahoo Finance, and Nasdaq Financials. A unified market-aware SSE stream (`GET /api/kite/stream`) multiplexes **Kite Binary WebSocket (`wss://ws.kite.trade`)** and **INDmoney India (`wss://ws-prices.indstocks.com`) & US (`wss://api.indmoney.com`) WebSockets**, auto-enabling at **09:00 IST** through **15:35 IST** and seamlessly handing off between Kite (IN) and INDmoney (US) across **15:35 IST** and **09:00 IST**.
 - **Multi-Broker Support:** 8 broker connectors across Kite Connect v3, INDmoney REST/WS, hosted MCP servers (Zerodha, INDmoney, Groww, Upstox, Dhan), local MCP (Angel One, ICICI Direct), and generic CSV imports. Read-only posture — Meridian never places broker orders.
 - **Overview Command Center:** Portfolio KPIs, Global Cues pre-open strip, proportional treemap heatmap, smart cash-deployment allocator, and 4-group Quick Launch hub.
 
@@ -172,7 +172,7 @@ Shared concurrently between Node (`node:sqlite`) and Python (`sqlite3`) in **SQL
 | **HTTP, SSE & Auth Server** | Node.js ESM (`>=22.5` / `24 LTS`) — **zero third-party runtime npm packages** | `server.mjs`, `server/` |
 | **Database Layer** | SQLite WAL via `node:sqlite` + Python `sqlite3` (47 tables, 47 indexes) | `db.mjs`, `db/`, `db.py`, `db_schema.py` |
 | **Market ETL & Audit Workers** | Python 3 (`sqlite3`, `requests`) — Kite/NSE/Screener/Yahoo feeds & 7-gate audit | `*.py` (26 scripts) |
-| **Verification Suite** | 6 automated eval suites (130 tests) + live 7-gate DB audit CLI | `eval/`, `audit_indicators.py` |
+| **Verification Suite** | 6 automated eval suites (131 tests) + live 7-gate DB audit CLI | `eval/`, `audit_indicators.py` |
 
 ```text
 .

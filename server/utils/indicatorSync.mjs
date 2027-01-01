@@ -10,6 +10,7 @@ import { runNiftyRefresh, runUsRefresh } from './indexRefresher.mjs';
 import { invalidateUserCaches } from './userCacheCleanup.mjs';
 import { deliverNotificationText } from './channelDelivery.mjs';
 import { ensureKiteEquityInstrumentsFresh, fetchKiteDailyCandlesBatch, isKiteSessionActive } from './kiteConnect.mjs';
+import { fetchIndmoneyDailyCandlesBatch, isIndmoneySessionActive } from './indmoneyApi.mjs';
 import { shiftIsoDate } from './kiteParsers.mjs';
 import { getIstParts as getMarketIstParts, isTradingDayIso, isUsTradingDayIso } from '../../src/utils/marketClock.js';
 
@@ -156,21 +157,59 @@ async function runPortfolioIndicatorsPy({ userSub = '', market = 'ALL' } = {}) {
 
   let kiteDailyTmp = null;
   let kiteDailyFetched = 0;
-  if ((safeMkt === 'IN' || safeMkt === 'ALL') && isKiteSessionActive() && typeof store.listIndianPortfolioTargets === 'function') {
+  if (
+    (safeMkt === 'IN' || safeMkt === 'ALL') &&
+    (isKiteSessionActive() || isIndmoneySessionActive()) &&
+    typeof store.listIndianPortfolioTargets === 'function'
+  ) {
     try {
-      await ensureKiteEquityInstrumentsFresh().catch(() => null);
       const targets = store.listIndianPortfolioTargets(cleanSub, maxSyms);
       if (targets.length) {
-        const batch = await fetchKiteDailyCandlesBatch(targets, { lookbackDays: 380, maxSymbols: maxSyms, minBars: 5 });
-        if (batch.fetched > 0) {
+        const mergedCandles = Object.create(null);
+        const mergedSources = Object.create(null);
+        // Priority 1: Zerodha Kite Connect official split-adjusted 1Y daily OHLCV
+        if (isKiteSessionActive()) {
+          await ensureKiteEquityInstrumentsFresh().catch(() => null);
+          const batch = await fetchKiteDailyCandlesBatch(targets, { lookbackDays: 380, maxSymbols: maxSyms, minBars: 5 });
+          if (batch.fetched > 0) {
+            for (const [sym, bars] of Object.entries(batch.candlesBySym)) {
+              mergedCandles[sym] = bars;
+              mergedSources[sym] = 'kite';
+            }
+          }
+        }
+        // Priority 2: INDmoney / INDstocks official 1Y daily OHLCV for any symbols Kite missed (or all when Kite is inactive)
+        if (isIndmoneySessionActive()) {
+          const missingTargets = targets.filter((t) => {
+            const rawSym = String(typeof t === 'string' ? t : t?.sym || '').trim().toUpperCase().replace(/\.(?:IN|NS|BO)$/i, '');
+            return rawSym && !Object.hasOwn(mergedCandles, rawSym);
+          });
+          if (missingTargets.length) {
+            const indBatch = await fetchIndmoneyDailyCandlesBatch(missingTargets, {
+              lookbackDays: 380,
+              maxSymbols: maxSyms,
+              minBars: 5,
+            });
+            if (indBatch.fetched > 0) {
+              for (const [sym, bars] of Object.entries(indBatch.candlesBySym)) {
+                if (!Object.hasOwn(mergedCandles, sym)) {
+                  mergedCandles[sym] = bars;
+                  mergedSources[sym] = 'indmoney';
+                }
+              }
+            }
+          }
+        }
+        const totalFetched = Object.keys(mergedCandles).length;
+        if (totalFetched > 0) {
           kiteDailyTmp = makeTempJsonPath('meridian-kite-daily');
-          fs.writeFileSync(kiteDailyTmp, JSON.stringify(batch.candlesBySym), { mode: 0o600 });
+          fs.writeFileSync(kiteDailyTmp, JSON.stringify({ ...mergedCandles, __sources__: mergedSources }), { mode: 0o600 });
           args.push(`--kite-daily-file=${kiteDailyTmp}`);
-          kiteDailyFetched = batch.fetched;
+          kiteDailyFetched = totalFetched;
         }
       }
     } catch (err) {
-      console.error('[indicators:kite-daily]', err?.message || err);
+      console.error('[indicators:broker-daily]', err?.message || err);
     }
   }
 

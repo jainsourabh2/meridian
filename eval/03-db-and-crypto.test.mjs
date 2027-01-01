@@ -5872,4 +5872,19 @@ describe('Consolidated Security Audit backend & DB regressions (H1, H3, H4, M1-M
     assert.deepEqual(diff.subFull, ['NFO:55001'], 'Only newly added full-mode option strikes should be subscribed');
     assert.equal(diff.nextModes.size, 4);
   });
+
+  it('INDmoney historical daily candle parser normalizes epoch sec/ms into sorted IST OHLCV bars', async () => {
+    const { parseIndmoneyDailyCandles } = await import('../server/utils/indmoneyApi.mjs');
+    const parsed = parseIndmoneyDailyCandles([
+      { ts: 1795651200, o: 1371.1, h: 1401.7, l: 1361.8, c: 1396.2, v: 20028816 },
+      { ts: 1795392000 * 1000, o: 1381, h: 1390, l: 1346.9, c: 1351, v: 15392522 },
+      { ts: 1795392000, o: 0, h: 0, l: 0, c: 0, v: 0 }, // invalid zero OHLC skipped
+    ]);
+    assert.equal(parsed.length, 2);
+    assert.ok(parsed[0].date < parsed[1].date, 'Daily candles must be sorted ascending by IST date');
+    assert.equal(parsed[0].open, 1381);
+    assert.equal(parsed[0].close, 1351);
+    assert.equal(parsed[1].high, 1401.7);
+    assert.equal(parsed[1].volume, 20028816);
+  });
 });
