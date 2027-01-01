@@ -1,4 +1,4 @@
-const CACHE = 'meridian-v8';
+const CACHE = 'meridian-v11';
 // All /api/* endpoints in Meridian require an authenticated session — never cache authenticated API payloads offline.
 const SAFE_GET_APIS = [];
 
@@ -38,6 +38,7 @@ self.addEventListener('fetch', (e) => {
     pLower.startsWith('/api/analytics/') ||
     pLower.startsWith('/api/labs/') ||
     pLower.startsWith('/api/market/intraday') ||
+    pLower.startsWith('/api/market/option-chain') ||
     pLower.startsWith('/api/kite/') ||
     pLower === '/api/portfolio' ||
     pLower === '/api/watchlist' ||

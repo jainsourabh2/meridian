@@ -131,6 +131,8 @@ const KNOWN_API_PATHS = new Set([
   '/api/market/morning-events/refresh',
   '/api/market/morning-events/status',
   '/api/market/option-chain',
+  '/api/market/option-chain/next-day-signals',
+  '/api/market/option-chain/next-day-signals/refresh',
   '/api/market/option-chain/refresh',
   '/api/patterns',
   '/api/portfolio',

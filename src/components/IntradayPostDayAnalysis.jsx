@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   BarChart3,
   CheckCircle2,
+  Clock,
   Compass,
   Download,
   FileSearch,
@@ -175,9 +176,23 @@ const IntradayPostDayAnalysis = memo(function IntradayPostDayAnalysis({
   const selectedDateTbCount = activeDateMeta?.tradeBookCount || 0;
   const resolvedScope = analysis?.scope || (scope === 'AUTO' ? 'TRADEBOOK' : scope);
   const purgeHhmmIst = payload?.purgeHhmmIst || '08:30';
+  const unlockHhmmIst = payload?.unlockHhmmIst || '16:00';
+  const lockedUntilPostClose = Boolean(payload?.lockedUntilPostClose);
+  const currentIstHhmm = payload?.currentIstHhmm || '';
   const morningCleared = Boolean(payload?.morningCleared);
   const clearedForSession = Boolean(payload?.clearedForSession);
   const lastHistoricalDate = payload?.lastHistoricalDate || null;
+
+  // Auto-unlock and run Post-Day Analysis the moment IST crosses 16:00 (30m post NSE close)
+  useEffect(() => {
+    if (!lockedUntilPostClose) return undefined;
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchAnalysis({ showSpinner: false });
+      }
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, [lockedUntilPostClose, fetchAnalysis]);
 
   const handleDateChange = (nextDate) => {
     const meta = availableDates.find((d) => d.date === nextDate);
@@ -261,6 +276,10 @@ const IntradayPostDayAnalysis = memo(function IntradayPostDayAnalysis({
                 {analysis.tradeDate} · {resolvedScope === 'TRADEBOOK' ? 'Logged Trade Book' : (analysis.strategyName || 'Strategy Replay')}
               </span>
             )}
+            <span className={`pill-subtle num ${lockedUntilPostClose ? 'pda-tone-warn' : ''}`} title="Post-Day Intraday Analysis unlocks 30 minutes after NSE 15:30 IST close">
+              <Clock size={11} aria-hidden="true" />{' '}
+              {lockedUntilPostClose ? `Unlocks ${unlockHhmmIst} IST (30m post-close)` : `Runs ${unlockHhmmIst} IST (30m post-close)`}
+            </span>
             {summary?.sessionGrade && summary.totalTrades > 0 && (
               <span
                 className={`intraday-pda-grade-pill ${toneClass(summary.sessionGrade.tone)}`}
@@ -272,8 +291,9 @@ const IntradayPostDayAnalysis = memo(function IntradayPostDayAnalysis({
           </h3>
           <p className="intraday-pda-sub">
             Forensic post-session debrief of what worked, what failed, and why — combining Nifty 50 tape regime, VWAP breadth shifts,
-            trade-level MFE/MAE &amp; profit giveback, post-stop follow-through, and exact Zerodha NSE MIS charges. Auto-clears at{' '}
-            <strong>{purgeHhmmIst} IST</strong> every morning along with the Daily Trade Book.
+            trade-level MFE/MAE &amp; profit giveback, post-stop follow-through, and exact Zerodha NSE MIS charges. Runs only after{' '}
+            <strong>{unlockHhmmIst} IST</strong> (30 minutes post NSE market closure) and auto-clears at{' '}
+            <strong>{purgeHhmmIst} IST</strong> the next morning.
           </p>
         </div>
 
@@ -459,10 +479,29 @@ const IntradayPostDayAnalysis = memo(function IntradayPostDayAnalysis({
           </div>
           )}
 
-          {/* Empty / Morning-Cleared State */}
+          {/* Empty / Post-Close Locked / Morning-Cleared State */}
           {summary.totalTrades === 0 ? (
             <div className="intraday-pda-empty">
-              {morningCleared ? (
+              {lockedUntilPostClose ? (
+                <p>
+                  Post-Day Intraday Analysis for <strong>{analysis.tradeDate}</strong> runs only{' '}
+                  <strong>30 minutes after NSE market closure ({unlockHhmmIst} IST)</strong> so all final 5-minute candles and closing settlements are complete
+                  {currentIstHhmm ? <> (current time: <strong>{currentIstHhmm} IST</strong>)</> : null}.
+                  It will unlock and run automatically at <strong>{unlockHhmmIst} IST</strong>
+                  {lastHistoricalDate ? (
+                    <> — or{' '}
+                      <button
+                        type="button"
+                        className="intraday-pda-link-btn"
+                        onClick={() => handleDateChange(lastHistoricalDate)}
+                      >
+                        review {lastHistoricalDate} completed session
+                      </button>
+                      .
+                    </>
+                  ) : '.'}
+                </p>
+              ) : morningCleared ? (
                 <p>
                   Post-Day Intraday Analysis cleared at <strong>{purgeHhmmIst} IST</strong> along with the Daily Trade Book for today&apos;s session (<strong>{analysis.tradeDate}</strong>).
                   Insights will populate automatically once today&apos;s intraday trades are logged

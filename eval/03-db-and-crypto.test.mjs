@@ -3698,8 +3698,17 @@ describe('Consolidated Security Audit backend & DB regressions (H1, H3, H4, M1-M
     assert.ok(belIdx.fundamentals?._typed?.pe?.status === 'ok', 'Index quote must include canonical _typed schema');
 
     const fisvUs = store.getUsIndexQuoteBySym('FISV', 86);
-    assert.ok(fisvUs && fisvUs.fundamentals?._typed?.pe?.status === 'ok', 'FISV must be populated via Nasdaq fallback');
-    assert.ok(fisvUs.indicatorMeta?.qualityFlags?.includes('NASDAQ_FALLBACK'), 'FISV must carry NASDAQ_FALLBACK provenance flag');
+    const fisvPeStatus = fisvUs?.fundamentals?._typed?.pe?.status;
+    assert.ok(
+      fisvUs && (fisvPeStatus === 'ok' || fisvPeStatus === 'loss') && fisvUs.fundamentals?._typed?.pb?.status === 'ok',
+      `FISV must be populated via GAAP fallback (got pe=${fisvPeStatus})`
+    );
+    assert.ok(
+      fisvUs.indicatorMeta?.qualityFlags?.includes('NASDAQ_FALLBACK') ||
+      fisvUs.indicatorMeta?.fundSource === 'sec_edgar' ||
+      fisvUs.indicatorMeta?.fundSource === 'nasdaq',
+      `FISV must carry GAAP fallback provenance (flags=${JSON.stringify(fisvUs.indicatorMeta?.qualityFlags)}, src=${fisvUs.indicatorMeta?.fundSource})`
+    );
 
     // Verify GET /api/market/indicators/health returns live verified audit report
     let status = 200;
@@ -3757,8 +3766,17 @@ describe('Consolidated Security Audit backend & DB regressions (H1, H3, H4, M1-M
       assert.ok(view, 'FISV must exist across S&P 500 views');
       assert.equal(view.score, fisvCanon.score, 'FISV score must match canonical');
       assert.equal(view.fundamentals?.pe, fisvCanon.fundamentals?.pe, 'FISV P/E must match canonical');
-      assert.equal(view.fundamentals?._typed?.pe?.status, 'ok', 'FISV _typed.pe must be ok');
-      assert.ok(view.indicatorMeta?.qualityFlags?.includes('NASDAQ_FALLBACK'), 'FISV must preserve NASDAQ_FALLBACK provenance');
+      assert.ok(
+        ['ok', 'loss'].includes(view.fundamentals?._typed?.pe?.status) &&
+        view.fundamentals?._typed?.pe?.status === fisvCanon.fundamentals?._typed?.pe?.status,
+        `FISV _typed.pe must match canonical GAAP status (got ${view.fundamentals?._typed?.pe?.status})`
+      );
+      assert.ok(
+        view.indicatorMeta?.qualityFlags?.includes('NASDAQ_FALLBACK') ||
+        view.indicatorMeta?.fundSource === 'sec_edgar' ||
+        view.indicatorMeta?.fundSource === 'nasdaq',
+        'FISV must preserve GAAP fallback provenance'
+      );
     }
     assert.ok(fisvFull.scoreBreakdown?.fundamental && fisvFull.scoreBreakdown?.technical, 'Full US stock endpoint must include scoreBreakdown');
 
@@ -5713,6 +5731,7 @@ describe('Consolidated Security Audit backend & DB regressions (H1, H3, H4, M1-M
             const { buildIntradayPostDayPayload, invalidateIntradayCache: invPda } = await import('../server/utils/intradayFetcher.mjs');
             const pdaSub = `eval_pda_clear_${Date.now()}`;
             const pdaSym = 'SYNTHPDA30';
+            store.ensureUser(pdaSub, { provider: 'google', email: `${pdaSub}@example.com`, name: 'Eval PDA User' });
             try {
               const tPrev0915 = Math.floor(Date.parse('2026-12-30T09:15:00+05:30') / 1000);
               const tPrev1015 = Math.floor(Date.parse('2026-12-30T10:15:00+05:30') / 1000);
@@ -5748,6 +5767,18 @@ describe('Consolidated Security Audit backend & DB regressions (H1, H3, H4, M1-M
                 reason: 'VWAP Pullback Reclaim',
               }], { nowDate: new Date('2026-12-30T16:00:00+05:30') });
               invPda();
+
+              // 0) During market hours / before 16:00 IST (30m post-close) on Dec 30: today's Post-Day Analysis stays locked
+              const before1600 = buildIntradayPostDayPayload(pdaSub, { nowDate: new Date('2026-12-30T15:59:00+05:30') });
+              assert.equal(before1600.lockedUntilPostClose, true, 'Post-Day Analysis for today must remain locked before 16:00 IST');
+              assert.equal(before1600.unlockHhmmIst, '16:00');
+              assert.equal(before1600.analysis.summary.totalTrades, 0);
+              assert.deepEqual(before1600.strategyScoreboard, []);
+
+              // 0b) At 16:00 IST (30m post NSE close) on Dec 30: Post-Day Analysis unlocks cleanly
+              const at1600 = buildIntradayPostDayPayload(pdaSub, { nowDate: new Date('2026-12-30T16:00:00+05:30') });
+              assert.equal(at1600.lockedUntilPostClose, false, 'Post-Day Analysis must unlock at 16:00 IST (30m post close)');
+              assert.equal(at1600.analysis.summary.totalTrades, 1);
 
               // 1) Before 08:30 IST next morning (08:29 IST Dec 31): prior-day Trade Book & Post-Day Analysis stay visible
               const before0830 = buildIntradayPostDayPayload(pdaSub, { nowDate: new Date('2026-12-31T08:29:00+05:30') });

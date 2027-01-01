@@ -117,6 +117,13 @@ export function decodeKiteBinaryPacket(rawBuf) {
         const exchTs = buf.readUInt32BE(p + 60);
         if (exchTs > 1_000_000_000) tick.exchangeTs = exchTs;
       }
+      if (pktLen >= 184) {
+        tick.oi = buf.readUInt32BE(p + 48);
+        const bidPx = roundPx(buf.readInt32BE(p + 68));
+        const askPx = roundPx(buf.readInt32BE(p + 128));
+        if (bidPx > 0) tick.bid = bidPx;
+        if (askPx > 0) tick.ask = askPx;
+      }
       ticks.push(tick);
     }
   }
@@ -131,6 +138,9 @@ let tokenToMeta = new Map(); // token -> { sym, exch }
 let subscribedTokens = [];
 let latestNiftyTokens = new Set();
 let latestNiftySyms = new Set();
+let activeOptionChainSub = null; // { symbol, expiresAt, entries: [{ token, sym, exch, full }] }
+const OPTION_CHAIN_SUB_TTL_MS = 10 * 60 * 1000;
+const MAX_OPTION_CHAIN_TOKENS = 120;
 let intradayBgHold = false;
 let tickSeq = 0;
 let pendingTicks = Object.create(null); // tokenStr -> tick payload
@@ -341,6 +351,22 @@ function resolveUserAllowedScope(sub, niftySyms, niftyTokens, nseTokens, bseToke
   return { allowedSyms, allowedTokens };
 }
 
+function applyActiveOptionChainTokens(niftySyms, niftyTokens, nextMap = null) {
+  if (!activeOptionChainSub) return;
+  if (Date.now() >= activeOptionChainSub.expiresAt) {
+    activeOptionChainSub = null;
+    return;
+  }
+  for (const e of activeOptionChainSub.entries) {
+    if (nextMap && nextMap.size >= MAX_SUBSCRIBED_TOKENS) break;
+    if (nextMap && !nextMap.has(e.token)) {
+      nextMap.set(e.token, { sym: e.sym, exch: e.exch, full: Boolean(e.full) });
+    }
+    niftyTokens.add(e.token);
+    niftySyms.add(e.sym);
+  }
+}
+
 function buildSubscriptionUniverse() {
   const nseTokens = typeof store.getInstrumentTokenMap === 'function' ? store.getInstrumentTokenMap('NSE') : new Map();
   const bseTokens = typeof store.getInstrumentTokenMap === 'function' ? store.getInstrumentTokenMap('BSE') : new Map();
@@ -351,6 +377,7 @@ function buildSubscriptionUniverse() {
   }
   const nextMap = new Map();
   const { niftySyms, niftyTokens } = getNiftyScope(nseTokens, bseTokens, nextMap);
+  applyActiveOptionChainTokens(niftySyms, niftyTokens, nextMap);
   latestNiftyTokens = niftyTokens;
   latestNiftySyms = niftySyms;
 
@@ -405,7 +432,10 @@ function subscribeCurrentUniverse() {
     }
     if (toSub.length) {
       ws.send(JSON.stringify({ a: 'subscribe', v: toSub }));
-      ws.send(JSON.stringify({ a: 'mode', v: ['quote', toSub] }));
+      const fullToks = toSub.filter((tok) => nextMap.get(tok)?.full);
+      const quoteToks = toSub.filter((tok) => !nextMap.get(tok)?.full);
+      if (quoteToks.length) ws.send(JSON.stringify({ a: 'mode', v: ['quote', quoteToks] }));
+      if (fullToks.length) ws.send(JSON.stringify({ a: 'mode', v: ['full', fullToks] }));
     }
     subscribedTokens = nextTokens;
   } catch {
@@ -629,6 +659,9 @@ function ensureKiteTickerConnected() {
           high: t.high ?? null,
           low: t.low ?? null,
           volume: t.volume ?? null,
+          ...(t.oi != null ? { oi: t.oi } : {}),
+          ...(t.bid != null ? { bid: t.bid } : {}),
+          ...(t.ask != null ? { ask: t.ask } : {}),
           dayChg: t.dayChg ?? null,
           dayPct: t.dayPct ?? null,
           exchangeTs: t.exchangeTs ?? null,
@@ -863,6 +896,33 @@ export function stopKiteTicker(reason = '') {
   }
 }
 
+export function setKiteOptionChainSubscriptions({ symbol = 'NIFTY', spotToken = 0, vixToken = 264969, futToken = 0, contracts = [] } = {}) {
+  const symU = String(symbol || 'NIFTY').toUpperCase() === 'BANKNIFTY' ? 'BANKNIFTY' : 'NIFTY';
+  const entries = [];
+  const seen = new Set();
+  const add = (rawTok, symKey, exch, full) => {
+    const tok = Math.trunc(Number(rawTok) || 0);
+    if (tok <= 0 || seen.has(tok) || entries.length >= MAX_OPTION_CHAIN_TOKENS) return;
+    seen.add(tok);
+    entries.push({ token: tok, sym: symKey, exch, full });
+  };
+  add(spotToken || (symU === 'BANKNIFTY' ? 260105 : 256265), `OC:SPOT:${symU}`, 'NSE', false);
+  add(vixToken || 264969, 'OC:VIX', 'NSE', false);
+  if (futToken) add(futToken, `OC:FUT:${symU}`, 'NFO', true);
+  for (const c of Array.isArray(contracts) ? contracts : []) {
+    const tok = Math.trunc(Number(c?.token) || 0);
+    if (tok > 0) add(tok, `OC:OPT:${tok}`, 'NFO', true);
+  }
+  activeOptionChainSub = entries.length
+    ? { symbol: symU, expiresAt: Date.now() + OPTION_CHAIN_SUB_TTL_MS, entries }
+    : null;
+  if (ws && ws.readyState === 1) {
+    subscribeCurrentUniverse();
+    broadcastStatus();
+  }
+  return entries.length;
+}
+
 export function getKiteTickerStatus({ isAdmin = false, allowedSyms = null, allowedTokens = null } = {}) {
   let subCount = subscribedTokens.length;
   if (!isAdmin) {
@@ -890,10 +950,13 @@ export function getKiteTickerStatus({ isAdmin = false, allowedSyms = null, allow
     intradayBgHold: isAdmin ? intradayBgHold : false,
     intradayWs: isAdmin ? getIntradayWsEngineStats() : null,
     subscribedCount: subCount,
+    optionChainSubscribedCount: activeOptionChainSub && Date.now() < activeOptionChainSub.expiresAt ? activeOptionChainSub.entries.length : 0,
+    optionChainSymbol: activeOptionChainSub && Date.now() < activeOptionChainSub.expiresAt ? activeOptionChainSub.symbol : null,
+    provider: 'kite',
     clientCount: isAdmin ? clients.size : null,
     ticksReceived: isAdmin ? ticksReceived : 0,
     lastTickAt,
-    mode: 'quote',
+    mode: activeOptionChainSub && Date.now() < activeOptionChainSub.expiresAt ? 'full+quote' : 'quote',
     error: isAdmin ? lastError : (lastError ? 'Live stream temporarily unavailable.' : null),
   };
 }
@@ -932,6 +995,7 @@ export function attachKiteSseClient(req, res, sub, opts = {}) {
       .catch(() => {});
   }
   const { niftySyms, niftyTokens } = getNiftyScope(nseTokens, bseTokens);
+  applyActiveOptionChainTokens(niftySyms, niftyTokens);
   latestNiftyTokens = niftyTokens;
   latestNiftySyms = niftySyms;
   const initialScope = resolveUserAllowedScope(sub, niftySyms, niftyTokens, nseTokens, bseTokens, null, { isAdmin });

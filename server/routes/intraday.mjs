@@ -1,5 +1,9 @@
 import * as store from '../../db.mjs';
-import { DEFAULT_INTRADAY_TRADE_CAPITAL, INTRADAY_CAPITAL_PRESETS } from '../../src/utils/intradayConstants.js';
+import {
+  DEFAULT_INTRADAY_TRADE_CAPITAL,
+  INTRADAY_CAPITAL_PRESETS,
+  INTRADAY_POST_DAY_UNLOCK_HHMM,
+} from '../../src/utils/intradayConstants.js';
 import { getPurgeCutoffDate } from '../../src/utils/intradayIndicators.js';
 import { DEFAULT_INTRADAY_STRATEGY_ID, INTRADAY_AUTO_SETTLE_HHMM, INTRADAY_MAX_DAYS, getIstDateAndHhmm, resolveIntradayStrategy } from '../../src/utils/intradayStrategies.js';
 import { isNsePreMarketOrOpen } from '../../src/utils/marketClock.js';
@@ -181,9 +185,11 @@ export async function handleIntradayRoutes(req, res, url, { session, sub }) {
       capitalPerTrade = parsedCap;
     }
     const verTok = intradayStateToken();
+    const { day: pdaDay, hhmm: pdaHhmm } = getIstDateAndHhmm(new Date());
+    const pdaGate = pdaHhmm >= INTRADAY_POST_DAY_UNLOCK_HHMM ? 'post' : 'pre';
     return sendVersionedJson(req, res, {
-      versionToken: verTok,
-      cacheKey: `intraday_pda|${sub}|${rawDate || 'latest'}|${rawScope}|${strategyId}|${capitalPerTrade}`,
+      versionToken: `${verTok}|${pdaDay}|${pdaGate}`,
+      cacheKey: `intraday_pda|${sub}|${rawDate || 'latest'}|${rawScope}|${strategyId}|${capitalPerTrade}|${pdaGate}`,
       compute: () => buildIntradayPostDayPayload(sub, {
         date: rawDate,
         scope: rawScope,

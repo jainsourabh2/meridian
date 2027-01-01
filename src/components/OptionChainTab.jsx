@@ -9,16 +9,20 @@ import {
   Loader2,
   Pause,
   Play,
+  Radio,
   RefreshCw,
   SlidersHorizontal,
 } from 'lucide-react';
 import { apiGet, apiPost } from '../utils/api';
 import { csvCell, downloadFile, fmtDateTime, fmtIsoDayShort } from '../utils/format';
 import { formatOptionChainMarkdown } from '../utils/optionChainAnalytics';
+import { fmtOc2 as fmt2, fmtOcGreek as fmtGreek, fmtOcOi as fmtOiCell, fmtOcTimeSec as fmtTimeSec } from '../utils/optionChainFormat';
+import { applyLiveTicksToOptionChain } from '../utils/optionChainLiveOverlay';
 import { optNum } from '../utils/safePrimitives';
 import { useMountedRef } from '../hooks/useMountedRef';
 import OptionChainAnalysis from './OptionChainAnalysis';
 import OptionChainCharts from './OptionChainCharts';
+import OptionChainNextDaySignals from './OptionChainNextDaySignals';
 
 const SYMBOLS = [
   { id: 'NIFTY', label: 'NIFTY 50' },
@@ -26,30 +30,6 @@ const SYMBOLS = [
 ];
 const STRIKE_WINDOWS = [10, 15, 20];
 const AUTO_POLL_MS = 30_000;
-
-function fmt2(v, signed = false) {
-  const n = optNum(v);
-  if (n == null) return '—';
-  const sign = n < 0 ? '−' : (signed && n > 0 ? '+' : '');
-  return `${sign}${Math.abs(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-}
-
-function fmtOiCell(v, signed = false) {
-  const n = optNum(v);
-  if (n == null) return '—';
-  const abs = Math.abs(n);
-  const sign = n < 0 ? '−' : (signed && n > 0 ? '+' : '');
-  if (abs >= 1e7) return `${sign}${(abs / 1e7).toFixed(2)} Cr`;
-  if (abs >= 1e5) return `${sign}${(abs / 1e5).toFixed(2)} L`;
-  if (abs >= 1e3) return `${sign}${(abs / 1e3).toFixed(1)} K`;
-  return `${sign}${Math.round(abs)}`;
-}
-
-function fmtGreek(v, digits = 2) {
-  const n = optNum(v);
-  if (n == null) return '—';
-  return n.toFixed(digits);
-}
 
 function buildupBadge(code) {
   if (code === 'LONG_BUILDUP') return { short: 'LB', cls: 'oc-b-lb', title: 'Long Buildup (Price ↑ · OI ↑)' };
@@ -59,7 +39,15 @@ function buildupBadge(code) {
   return null;
 }
 
-export default function OptionChainTab({ marketStatus, onToast }) {
+export default function OptionChainTab({
+  marketStatus,
+  onToast,
+  kiteSessionActive = false,
+  liveStreamEnabled = false,
+  liveStreamStatus = null,
+  liveTicks = null,
+  onToggleLiveStream = null,
+}) {
   const [symbol, setSymbol] = useState('NIFTY');
   const [expiry, setExpiry] = useState('');
   const [strikes, setStrikes] = useState(15);
@@ -71,10 +59,14 @@ export default function OptionChainTab({ marketStatus, onToast }) {
   const [showGreeks, setShowGreeks] = useState(false);
   const [showBidAsk, setShowBidAsk] = useState(false);
   const [selectedStrike, setSelectedStrike] = useState(null);
+  const [nextDayData, setNextDayData] = useState(null);
+  const [nextDayLoading, setNextDayLoading] = useState(true);
+  const [nextDayRefreshing, setNextDayRefreshing] = useState(false);
 
   const mountedRef = useMountedRef();
   const reqSeqRef = useRef(0);
   const refreshSeqRef = useRef(0);
+  const nextDaySeqRef = useRef(0);
   const hydrationRetriesRef = useRef(0);
   const atmRowRef = useRef(null);
   const isNseOpen = marketStatus?.state === 'open';
@@ -85,7 +77,7 @@ export default function OptionChainTab({ marketStatus, onToast }) {
     try {
       const params = new URLSearchParams({ symbol: sym, strikes: String(win) });
       if (exp) params.set('expiry', exp);
-      const res = await apiGet(`/api/market/option-chain?${params.toString()}`);
+      const res = await apiGet(`/api/market/option-chain?${params.toString()}`, { fresh: true });
       if (!mountedRef.current || reqId !== reqSeqRef.current || res?.aborted) return;
       if (!res?.ok) {
         setError(res?.error || 'Failed to load Option Chain.');
@@ -107,6 +99,51 @@ export default function OptionChainTab({ marketStatus, onToast }) {
     hydrationRetriesRef.current = 0;
     loadChain({ sym: symbol, exp: expiry, win: strikes, silent: false });
   }, [symbol, expiry, strikes, loadChain]);
+
+  const loadNextDaySignals = useCallback(async ({ silent = false } = {}) => {
+    const seq = ++nextDaySeqRef.current;
+    if (!silent) setNextDayLoading(true);
+    try {
+      const res = await apiGet('/api/market/option-chain/next-day-signals', { fresh: true });
+      if (!mountedRef.current || seq !== nextDaySeqRef.current || res?.aborted) return;
+      if (res?.ok) {
+        setNextDayData({ brief: res.brief || null, schedule: res.schedule || null });
+      }
+    } catch {
+      // Non-fatal: Next-Day Signals panel remains interactive for manual run
+    } finally {
+      if (mountedRef.current && seq === nextDaySeqRef.current) {
+        setNextDayLoading(false);
+      }
+    }
+  }, [mountedRef]);
+
+  useEffect(() => {
+    loadNextDaySignals({ silent: false });
+  }, [loadNextDaySignals]);
+
+  const handleRefreshNextDaySignals = useCallback(async () => {
+    if (nextDayRefreshing) return;
+    const seq = ++nextDaySeqRef.current;
+    setNextDayRefreshing(true);
+    try {
+      const res = await apiPost('/api/market/option-chain/next-day-signals/refresh', {});
+      if (!mountedRef.current || seq !== nextDaySeqRef.current || res?.aborted) return;
+      if (!res?.ok) {
+        onToast?.(res?.error || 'Could not refresh Next-Day Option Chain signals.', 'error');
+        return;
+      }
+      setNextDayData({ brief: res.brief || null, schedule: res.schedule || null });
+      onToast?.('Updated Next-Day Spot Signals for NIFTY 50 & BANKNIFTY.', 'success');
+    } catch (err) {
+      if (!mountedRef.current || seq !== nextDaySeqRef.current) return;
+      onToast?.(err?.message || 'Could not refresh Next-Day Option Chain signals.', 'error');
+    } finally {
+      if (mountedRef.current && seq === nextDaySeqRef.current) {
+        setNextDayRefreshing(false);
+      }
+    }
+  }, [nextDayRefreshing, mountedRef, onToast]);
 
   // Automatic 30s live refresh while NSE is open
   useEffect(() => {
@@ -172,7 +209,33 @@ export default function OptionChainTab({ marketStatus, onToast }) {
     }
   };
 
-  const analysis = payload?.analysis || null;
+  const rawAnalysis = payload?.analysis || null;
+  const wsMeta = payload?.wsMeta || null;
+  const wsConnected = Boolean(liveStreamEnabled && liveStreamStatus?.state === 'connected');
+  const wsConnecting = Boolean(liveStreamEnabled && liveStreamStatus?.state === 'connecting');
+  const prevWsConnectedRef = useRef(wsConnected);
+  // When WebSocket finishes connecting while Option Chain is open, re-register current strikes on the server ticker
+  useEffect(() => {
+    const wasConn = prevWsConnectedRef.current;
+    prevWsConnectedRef.current = wsConnected;
+    if (wsConnected && !wasConn) {
+      loadChain({ sym: symbol, exp: expiry, win: strikes, silent: true });
+    }
+  }, [wsConnected, symbol, expiry, strikes, loadChain]);
+  const wsOverlayActive = Boolean(
+    liveStreamEnabled && (wsConnected || (liveTicks && Object.keys(liveTicks).length > 0))
+  );
+  const analysis = useMemo(
+    () => (wsOverlayActive && rawAnalysis
+      ? applyLiveTicksToOptionChain(rawAnalysis, liveTicks, wsMeta)
+      : rawAnalysis),
+    [rawAnalysis, wsOverlayActive, liveTicks, wsMeta]
+  );
+  const wsStats = analysis?.wsStats || null;
+  const activeProvider = liveStreamStatus?.provider || payload?.provider || wsMeta?.provider || (payload?.source === 'indmoney_nfo_live' ? 'indmoney' : 'kite');
+  const providerLabel = activeProvider === 'indmoney' ? 'INDmoney' : 'Kite';
+  const wsSubscribedCount = optNum(liveStreamStatus?.optionChainSubscribedCount) || optNum(wsMeta?.subscribedCount) || 0;
+  const wsLastTickAt = wsStats?.lastTickAt || liveStreamStatus?.lastTickAt || null;
   const rows = useMemo(() => (Array.isArray(analysis?.rows) ? analysis.rows : []), [analysis]);
   const expiries = useMemo(() => (Array.isArray(payload?.expiries) ? payload.expiries : []), [payload]);
 
@@ -234,13 +297,17 @@ export default function OptionChainTab({ marketStatus, onToast }) {
         <div>
           <div className="oc-title-row">
             <h2>Nifty & BankNifty Option Chain</h2>
-            <span className={`oc-live-pill ${payload?.isLive ? 'live' : 'cached'}`}>
-              <span className="oc-live-dot" />
-              {payload?.isLive ? 'Kite NFO Live' : 'Cached Snapshot'}
+            <span className={`oc-live-pill ${wsConnected ? 'ws-live' : (payload?.isLive ? 'live' : 'cached')}`}>
+              <span className={`oc-live-dot${wsConnected ? ' pulse' : ''}`} />
+              {wsConnected
+                ? `${providerLabel} WS Live`
+                : (wsConnecting
+                  ? `${providerLabel} WS Connecting…`
+                  : (payload?.isLive ? `${providerLabel} NFO Live` : 'Cached Snapshot'))}
             </span>
           </div>
           <p className="oc-subtitle">
-            Official Zerodha Kite NFO derivatives chain with real-time Black-Scholes Greeks, IV skew, Max Pain, Dealer Net GEX, OI walls, and spot-derived playbooks.
+            Live {providerLabel} NFO derivatives chain with real-time WebSocket ticks, Black-Scholes Greeks, IV skew, Max Pain, Dealer Net GEX, OI walls, and spot-derived playbooks.
           </p>
         </div>
 
@@ -295,6 +362,20 @@ export default function OptionChainTab({ marketStatus, onToast }) {
 
           <button
             type="button"
+            aria-pressed={liveStreamEnabled}
+            className={`btn btn-sm oc-ws-btn${wsConnected ? ' live' : (wsConnecting ? ' connecting' : '')}`}
+            onClick={() => onToggleLiveStream?.()}
+            disabled={!onToggleLiveStream}
+            title={kiteSessionActive
+              ? `Toggle ${providerLabel} real-time WebSocket stream for Spot, Future, VIX & visible option strikes`
+              : 'Connect Zerodha Kite or INDmoney API token in Connected Brokers to enable WebSocket streaming'}
+          >
+            <Radio size={13} />
+            <span>{wsConnected ? 'WS: Live' : (wsConnecting ? 'WS: Connecting…' : 'WS: Off')}</span>
+          </button>
+
+          <button
+            type="button"
             aria-pressed={autoRefresh}
             className="btn btn-sm"
             onClick={() => setAutoRefresh((v) => !v)}
@@ -326,9 +407,67 @@ export default function OptionChainTab({ marketStatus, onToast }) {
         </div>
       </div>
 
+      {/* WebSocket Live Telemetry Bar */}
+      <div className={`oc-ws-bar${wsConnected ? ' live' : (wsConnecting ? ' connecting' : '')}`}>
+        <div className="oc-ws-bar-main">
+          <span className={`oc-ws-state${wsConnected ? ' live' : (wsConnecting ? ' connecting' : '')}`}>
+            <Radio size={13} />
+            <strong>
+              {wsConnected
+                ? `${providerLabel} WebSocket Connected`
+                : (wsConnecting
+                  ? `Connecting to ${providerLabel} WebSocket…`
+                  : (kiteSessionActive ? `${providerLabel} WebSocket Ready (Off)` : 'WebSocket Inactive'))}
+            </strong>
+          </span>
+          <span className="oc-ws-sep">·</span>
+          <span>Mode: <strong>{wsConnected ? 'Full Depth + OI' : 'REST Snapshot'}</strong></span>
+          {wsSubscribedCount > 0 && (
+            <>
+              <span className="oc-ws-sep">·</span>
+              <span className="num">Subscribed: <strong>{wsSubscribedCount}</strong> instruments (Spot · Fut · VIX · ±{strikes} strikes)</span>
+            </>
+          )}
+          {wsStats && (
+            <>
+              <span className="oc-ws-sep">·</span>
+              <span className="num">
+                Live Streams:{' '}
+                <strong>
+                  {[
+                    wsStats.spotLive ? 'Spot' : null,
+                    wsStats.futureLive ? 'Fut' : null,
+                    wsStats.vixLive ? 'VIX' : null,
+                    wsStats.liveLegsCount > 0 ? `${wsStats.liveLegsCount}/${wsStats.totalLegsCount} option legs` : null,
+                  ].filter(Boolean).join(' · ') || 'Waiting for ticks…'}
+                </strong>
+              </span>
+            </>
+          )}
+        </div>
+        <div className="oc-ws-bar-right num">
+          {wsConnected && optNum(liveStreamStatus?.ticksReceived) > 0 && (
+            <span>Ticks: <strong>{liveStreamStatus.ticksReceived.toLocaleString('en-IN')}</strong></span>
+          )}
+          {wsLastTickAt && (
+            <span>Last Tick: <strong>{fmtTimeSec(wsLastTickAt)}</strong></span>
+          )}
+          {!wsConnected && kiteSessionActive && onToggleLiveStream && (
+            <button type="button" className="btn btn-sm" onClick={() => onToggleLiveStream()}>
+              Enable Live WS
+            </button>
+          )}
+        </div>
+      </div>
+
       {/* Meta / Freshness Strip */}
       <div className="oc-meta-strip">
-        <span><Clock size={12} /> Updated: {payload?.fetchedAt ? fmtDateTime(payload.fetchedAt) : '—'}</span>
+        <span>
+          <Clock size={12} /> Updated:{' '}
+          {wsConnected && wsLastTickAt
+            ? `${fmtTimeSec(wsLastTickAt)} IST (Live WS)`
+            : (payload?.fetchedAt ? fmtDateTime(payload.fetchedAt) : '—')}
+        </span>
         <span>{oiBasisLabel}</span>
         {analysis?.totalStrikesAnalyzed > 0 && (
           <span>Analyzed {analysis.totalStrikesAnalyzed} strikes (showing ±{strikes} around ATM)</span>
@@ -351,6 +490,17 @@ export default function OptionChainTab({ marketStatus, onToast }) {
           <span>{payload.staleWarning}</span>
         </div>
       )}
+
+      {/* Post-Close Next-Day Spot Signals (Both NIFTY 50 & BANKNIFTY · Auto 16:00 IST) */}
+      <OptionChainNextDaySignals
+        brief={nextDayData?.brief || null}
+        schedule={nextDayData?.schedule || null}
+        loading={nextDayLoading}
+        refreshing={nextDayRefreshing}
+        activeSymbol={symbol}
+        onSelectSymbol={handleSymbolChange}
+        onRefresh={handleRefreshNextDaySignals}
+      />
 
       {loading && !analysis ? (
         <div className="oc-loading-card">
@@ -520,7 +670,7 @@ export default function OptionChainTab({ marketStatus, onToast }) {
                           {showGreeks && <td className={r.ceItm ? 'oc-itm-ce' : ''}>{fmtGreek(ce.gamma, 4)}</td>}
                           {showGreeks && <td className={r.ceItm ? 'oc-itm-ce' : ''}>{fmtGreek(ce.theta, 1)}</td>}
                           {showBidAsk && <td className={`oc-ba-cell${r.ceItm ? ' oc-itm-ce' : ''}`}>{fmt2(ce.bid)}/{fmt2(ce.ask)}</td>}
-                          <td className={`oc-ltp-cell${r.ceItm ? ' oc-itm-ce' : ''}`}>
+                          <td className={`oc-ltp-cell${r.ceItm ? ' oc-itm-ce' : ''}${ce.wsLive ? ' oc-ws-ticked' : ''}`}>
                             <span className="oc-ltp-val">{fmt2(ce.ltp)}</span>
                             <span className={`oc-ltp-chg ${ceChg != null ? (ceChg >= 0 ? 'pos' : 'neg') : ''}`}>
                               {ceChg != null ? fmt2(ceChg, true) : ''}
@@ -541,7 +691,7 @@ export default function OptionChainTab({ marketStatus, onToast }) {
                           </td>
 
                           {/* PUT SIDE */}
-                          <td className={`oc-ltp-cell${r.peItm ? ' oc-itm-pe' : ''}`}>
+                          <td className={`oc-ltp-cell${r.peItm ? ' oc-itm-pe' : ''}${pe.wsLive ? ' oc-ws-ticked' : ''}`}>
                             <span className="oc-ltp-val">{fmt2(pe.ltp)}</span>
                             <span className={`oc-ltp-chg ${peChg != null ? (peChg >= 0 ? 'pos' : 'neg') : ''}`}>
                               {peChg != null ? fmt2(peChg, true) : ''}

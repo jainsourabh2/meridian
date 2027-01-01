@@ -11,6 +11,7 @@ const INDMONEY_QUOTE_CHUNK_SIZE = 50;
 const INDMONEY_INSTRUMENT_TTL_MS = 12 * 60 * 60 * 1000;
 const INDMONEY_TARGET_TTL_MS = 5 * 60 * 1000;
 const INDMONEY_MAX_INSTRUMENTS_BYTES = 16 * 1024 * 1024;
+const INDMONEY_MAX_FNO_INSTRUMENTS_BYTES = 32 * 1024 * 1024;
 const INDMONEY_JWT_RE = /^[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}$/;
 
 let cachedTarget = { target: null, expiresAt: 0 };
@@ -19,6 +20,8 @@ let cachedGlobalTarget = { target: null, expiresAt: 0 };
 let inflightGlobalTargetResolve = null;
 let cachedEquityMap = { map: null, fetchedAt: 0 };
 let inflightEquityMap = null;
+let cachedIndexMap = { map: null, fetchedAt: 0 };
+let inflightIndexMap = null;
 let cachedUsEquityMap = { map: null, fetchedAt: 0 };
 let inflightUsEquityMap = null;
 
@@ -509,5 +512,163 @@ export async function fetchIndmoneyHoldingsAndFunds() {
     cash: Number(cash.toFixed(2)),
     userId: st.userId,
     userName: st.userName,
+  };
+}
+
+/**
+ * Fetch and cache INDstocks NSE index instrument map (e.g. 'NIFTY 50' -> 'NIDX_40000001').
+ */
+export async function ensureIndmoneyIndexMap({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && cachedIndexMap.map && now - cachedIndexMap.fetchedAt < INDMONEY_INSTRUMENT_TTL_MS) {
+    return cachedIndexMap.map;
+  }
+  if (inflightIndexMap) return inflightIndexMap;
+  inflightIndexMap = (async () => {
+    const fallback = new Map([
+      ['NIFTY 50', 'NIDX_40000001'],
+      ['BANK NIFTY', 'NIDX_40000003'],
+      ['NIFTY BANK', 'NIDX_40000003'],
+      ['INDIA VIX', 'NIDX_40000107'],
+    ]);
+    try {
+      const resp = await indmoneyRequest('/market/instruments?source=index', {
+        timeoutMs: 15_000,
+        maxBytes: 2 * 1024 * 1024,
+        expectText: true,
+      });
+      if (!resp.ok || !resp.text) return cachedIndexMap.map || fallback;
+      const lines = resp.text.split(/\r?\n/);
+      if (lines.length < 2) return cachedIndexMap.map || fallback;
+      const header = parseCsvLineSimple(lines[0]).map((h) => h.trim().toUpperCase());
+      const idxExch = header.indexOf('EXCH');
+      const idxName = header.indexOf('SEGMENT');
+      const idxSecId = header.indexOf('SECURITY_ID');
+      if (idxExch < 0 || idxName < 0 || idxSecId < 0) return cachedIndexMap.map || fallback;
+
+      const map = new Map(fallback);
+      for (let i = 1; i < lines.length; i += 1) {
+        const line = lines[i];
+        if (!line) continue;
+        const cols = parseCsvLineSimple(line);
+        const exch = (cols[idxExch] || '').trim().toUpperCase();
+        const name = (cols[idxName] || '').trim().toUpperCase();
+        const secId = (cols[idxSecId] || '').trim();
+        if (exch !== 'NSE' || !name || !/^\d+$/.test(secId)) continue;
+        map.set(name, `NIDX_${secId}`);
+        if (name === 'BANK NIFTY') map.set('NIFTY BANK', `NIDX_${secId}`);
+      }
+      cachedIndexMap = { map, fetchedAt: Date.now() };
+      return map;
+    } finally {
+      inflightIndexMap = null;
+    }
+  })();
+  return inflightIndexMap;
+}
+
+/**
+ * Download INDstocks F&O instrument master CSV (/market/instruments?source=fno).
+ */
+export async function fetchIndmoneyNfoInstrumentsCsv() {
+  if (!isIndmoneySessionActive()) {
+    return { ok: false, error: 'INDmoney API session is not active.' };
+  }
+  const resp = await indmoneyRequest('/market/instruments?source=fno', {
+    timeoutMs: 25_000,
+    maxBytes: INDMONEY_MAX_FNO_INSTRUMENTS_BYTES,
+    expectText: true,
+  });
+  if (!resp.ok || !resp.text) {
+    return { ok: false, error: resp.error || 'Could not download INDmoney F&O instruments CSV.' };
+  }
+  return { ok: true, csv: resp.text };
+}
+
+/**
+ * Fetch full live market quotes (LTP, OHLC, OI, OI change %, volume, bid/ask depth)
+ * for arbitrary INDstocks scrip codes (e.g. NIDX_40000001, NFO_44000) in chunked batches.
+ */
+export async function fetchIndmoneyFullQuotes(scripCodes = []) {
+  if (!isIndmoneySessionActive()) {
+    return { ok: false, data: {}, error: 'INDmoney API session is not active.' };
+  }
+  const cleanCodes = [...new Set(
+    (Array.isArray(scripCodes) ? scripCodes : [])
+      .map((s) => String(s || '').trim().toUpperCase())
+      .filter((s) => /^(?:NSE|BSE|NFO|NIDX)_\d{1,12}$/.test(s))
+  )];
+  if (!cleanCodes.length) return { ok: true, data: {} };
+
+  const chunks = [];
+  for (let i = 0; i < cleanCodes.length; i += INDMONEY_QUOTE_CHUNK_SIZE) {
+    chunks.push(cleanCodes.slice(i, i + INDMONEY_QUOTE_CHUNK_SIZE));
+  }
+
+  const merged = {};
+  let firstError = null;
+  const CONCURRENCY = 4;
+  for (let c = 0; c < chunks.length; c += CONCURRENCY) {
+    const batch = chunks.slice(c, c + CONCURRENCY);
+    const results = await Promise.all(
+      batch.map((chunk) =>
+        indmoneyRequest(`/market/quotes/full?scrip-codes=${encodeURIComponent(chunk.join(','))}`, {
+          timeoutMs: 12_000,
+          maxBytes: 6 * 1024 * 1024,
+        }).catch((err) => ({ ok: false, error: err?.message || 'Quote fetch failed' }))
+      )
+    );
+    for (const resp of results) {
+      if (!resp.ok || !isPlainObject(resp.data)) {
+        if (!firstError && resp.error) firstError = resp.error;
+        continue;
+      }
+      for (const [code, q] of Object.entries(resp.data)) {
+        if (!isPlainObject(q)) continue;
+        const ltp = optNum(q.live_price ?? q.ltp ?? q.last_price);
+        const prevClose = optNum(q.prev_close ?? q.close);
+        const open = optNum(q.day_open ?? q.open);
+        const high = optNum(q.day_high ?? q.high);
+        const low = optNum(q.day_low ?? q.low);
+        const oi = optNum(q.open_interest ?? q.oi);
+        const oiChangePct = optNum(q.open_interest_change ?? q.oi_change);
+        const volume = optNum(q.volume ?? q.vol);
+
+        const mdWrap = q.market_depth && isPlainObject(q.market_depth)
+          ? (q.market_depth[code] || Object.values(q.market_depth)[0] || null)
+          : null;
+        const depthList = Array.isArray(mdWrap?.depth) ? mdWrap.depth : [];
+        const topDepth = depthList[0] || null;
+        const bidPx = optNum(topDepth?.buy?.price);
+        const bidQty = optNum(topDepth?.buy?.quantity);
+        const askPx = optNum(topDepth?.sell?.price);
+        const askQty = optNum(topDepth?.sell?.quantity);
+
+        merged[code] = {
+          last_price: ltp ?? prevClose ?? 0,
+          ohlc: {
+            open: open ?? ltp ?? prevClose ?? null,
+            high: high ?? ltp ?? prevClose ?? null,
+            low: low ?? ltp ?? prevClose ?? null,
+            close: prevClose ?? null,
+          },
+          oi: oi ?? 0,
+          oi_change_pct: oiChangePct ?? null,
+          volume: volume ?? 0,
+          change: optNum(q.day_change),
+          change_pct: optNum(q.day_change_percentage),
+          depth: {
+            buy: bidPx != null ? [{ price: bidPx, quantity: bidQty ?? 0 }] : [],
+            sell: askPx != null ? [{ price: askPx, quantity: askQty ?? 0 }] : [],
+          },
+        };
+      }
+    }
+  }
+
+  return {
+    ok: Object.keys(merged).length > 0,
+    data: merged,
+    error: Object.keys(merged).length > 0 ? null : (firstError || 'No INDmoney quotes returned.'),
   };
 }

@@ -237,6 +237,9 @@ export function useKiteStream({ authenticated = false, marketStatus = null, usMa
         setStreamStatus((prev) => ({
           state: isConn ? 'connected' : (d.state || 'connecting'),
           subscribedCount: subCnt,
+          optionChainSubscribedCount: optNum(d.optionChainSubscribedCount) ?? prev.optionChainSubscribedCount ?? 0,
+          optionChainSymbol: d.optionChainSymbol ?? prev.optionChainSymbol ?? null,
+          mode: d.mode || prev.mode || 'quote',
           ticksReceived: Math.max(prev.ticksReceived, ticksCnt),
           lastTickAt: d.lastTickAt || prev.lastTickAt || null,
           activeMarkets: Array.isArray(d.activeMarkets) ? d.activeMarkets : (d.provider === 'indmoney' ? prev.activeMarkets : ['IN']),

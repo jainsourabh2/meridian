@@ -6,9 +6,20 @@ import { buildUserGlobalCuesAlert, deliverNotificationText } from './channelDeli
 import { refreshGlobalMarketCues } from './globalCuesFetcher.mjs';
 import { DAILY_FX_UPDATE_HHMM, refreshUsdInrRate } from './fxRateSync.mjs';
 import { getIndicatorEodSchedule, isIndicatorSyncRunning, runIndicatorSync } from './indicatorSync.mjs';
-import { isIntradayPullDue, pullNifty50IntradayCandles } from './intradayFetcher.mjs';
+import {
+  INTRADAY_POST_DAY_UNLOCK_HHMM,
+  hasScheduledIntradayPostDayForDay,
+  isIntradayPullDue,
+  pullNifty50IntradayCandles,
+  runScheduledIntradayPostDayFinalization,
+} from './intradayFetcher.mjs';
 import { DAILY_IPO_VIDEO_SCAN_HHMM, scanIpoVideos } from './ipoVideoScanner.mjs';
 import { DAILY_MORNING_EVENTS_HHMM, triggerMorningEventsRefresh } from './morningEventsRefresher.mjs';
+import {
+  POST_CLOSE_OC_SIGNAL_HHMM,
+  generateDualIndexNextDaySignals,
+  hasScheduledNextDaySignalsForDay,
+} from './optionChainFetcher.mjs';
 import { syncKitePreMarketAutoHold } from './kiteTicker.mjs';
 import { checkRateLimit } from '../security.mjs';
 import { PREOPEN_UPDATE_HHMM, computeIndiaOpeningImpact } from '../../src/utils/globalCuesModel.js';
@@ -430,6 +441,32 @@ async function tickGlobalTasks() {
     if (nseIntradayLive && isIntradayPullDue()) {
       pullNifty50IntradayCandles({ triggerSource: 'scheduled_2m', force: false })
         .catch((err) => console.error('[scheduler:intraday:pull]', err?.message || err));
+    }
+
+    // Automatic Post-Day Intraday finalization 30 minutes after NSE 15:30 IST close (16:00 IST on trading days).
+    if (isNseTradingDay && hhmm >= INTRADAY_POST_DAY_UNLOCK_HHMM && !hasScheduledIntradayPostDayForDay(day)) {
+      runScheduledIntradayPostDayFinalization(day)
+        .then((r) => {
+          if (r?.ok) {
+            console.log(`[scheduler:intraday:post_day] Finalized post-close 5m candles for ${day} (Post-Day Analysis unlocked at ${INTRADAY_POST_DAY_UNLOCK_HHMM} IST)`);
+          }
+        })
+        .catch((err) => console.error('[scheduler:intraday:post_day]', err?.message || err));
+    }
+
+    // Automatic Post-Close Option Chain Next-Day Signal generation 30 minutes after NSE 15:30 IST close
+    // (16:00 IST on NSE trading days, with catch-up if server starts after 16:00 IST).
+    if (isNseTradingDay && hhmm >= POST_CLOSE_OC_SIGNAL_HHMM && !hasScheduledNextDaySignalsForDay(day)) {
+      generateDualIndexNextDaySignals({ triggerSource: 'scheduled_1600', force: true })
+        .then((r) => {
+          if (r?.ok && r.brief) {
+            console.log(
+              `[scheduler:option_chain_signals] Generated next-day signals for ${r.brief.nextTradingDay} ` +
+              `(NIFTY: ${r.brief.nifty?.signal || '—'}, BANKNIFTY: ${r.brief.banknifty?.signal || '—'})`
+            );
+          }
+        })
+        .catch((err) => console.error('[scheduler:option_chain_signals]', err?.message || err));
     }
 
     // Automatic EOD full indicator refreshes (non-blocking):

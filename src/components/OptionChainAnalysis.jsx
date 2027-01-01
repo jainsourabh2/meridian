@@ -11,55 +11,15 @@ import {
   TrendingDown,
   TrendingUp,
 } from 'lucide-react';
+import {
+  fmtOc2 as fmt2,
+  fmtOcCr as fmtCr,
+  fmtOcOi as fmtOi,
+  fmtOcPct2 as fmtPct2,
+  fmtOcStrike as fmtStrike,
+  ocToneCls as toneCls,
+} from '../utils/optionChainFormat';
 import { optNum } from '../utils/safePrimitives';
-
-function fmt2(v, signed = false) {
-  const n = optNum(v);
-  if (n == null) return '—';
-  const sign = n < 0 ? '−' : (signed && n > 0 ? '+' : '');
-  return `${sign}${Math.abs(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-}
-
-function fmtPct2(v, signed = false) {
-  const n = optNum(v);
-  if (n == null) return '—';
-  const sign = n < 0 ? '−' : (signed && n > 0 ? '+' : '');
-  return `${sign}${Math.abs(n).toFixed(2)}%`;
-}
-
-function fmtStrike(v) {
-  const n = optNum(v);
-  if (n == null) return '—';
-  return Math.round(n).toLocaleString('en-IN');
-}
-
-function fmtOi(v) {
-  const n = optNum(v);
-  if (n == null) return '—';
-  const abs = Math.abs(n);
-  const sign = n < 0 ? '−' : '';
-  if (abs >= 1e7) return `${sign}${(abs / 1e7).toFixed(2)} Cr`;
-  if (abs >= 1e5) return `${sign}${(abs / 1e5).toFixed(2)} L`;
-  if (abs >= 1e3) return `${sign}${(abs / 1e3).toFixed(1)} K`;
-  return `${sign}${Math.round(abs)}`;
-}
-
-function fmtCr(v, signed = true) {
-  const n = optNum(v);
-  if (n == null) return '—';
-  const sign = n < 0 ? '−' : (signed && n > 0 ? '+' : '');
-  const abs = Math.abs(n);
-  const digits = abs >= 100 ? 0 : 1;
-  return `${sign}₹${abs.toLocaleString('en-IN', { minimumFractionDigits: digits, maximumFractionDigits: digits })} Cr`;
-}
-
-function toneCls(tone) {
-  if (tone === 'profit') return 'oc-tone-profit';
-  if (tone === 'loss') return 'oc-tone-loss';
-  if (tone === 'accent') return 'oc-tone-accent';
-  if (tone === 'warn') return 'oc-tone-warn';
-  return 'oc-tone-muted';
-}
 
 const OptionChainAnalysis = memo(function OptionChainAnalysis({ analysis }) {
   if (!analysis || !analysis.summary) return null;
@@ -96,7 +56,7 @@ const OptionChainAnalysis = memo(function OptionChainAnalysis({ analysis }) {
       <div className="oc-spot-grid">
         <div className="oc-spot-card oc-spot-primary">
           <div className="oc-spot-label">
-            <span>{analysis.label} Spot</span>
+            <span>{analysis.label} Spot {sp.wsLive && <span className="oc-ws-tag" title="Streaming live via WebSocket">WS</span>}</span>
             <span className="oc-mini-pill">Lot {lotSize} · {optNum(analysis.daysToExpiry)?.toFixed(1) ?? '—'}d DTE</span>
           </div>
           <div className="oc-spot-main num">
@@ -120,7 +80,7 @@ const OptionChainAnalysis = memo(function OptionChainAnalysis({ analysis }) {
 
         <div className="oc-spot-card">
           <div className="oc-spot-label">
-            <span>Nearest Future</span>
+            <span>Nearest Future {fut?.wsLive && <span className="oc-ws-tag" title="Streaming live via WebSocket">WS</span>}</span>
             {fut?.tradingsymbol && <span className="oc-mini-pill">{fut.tradingsymbol}</span>}
           </div>
           <div className="oc-spot-main num">
@@ -152,7 +112,7 @@ const OptionChainAnalysis = memo(function OptionChainAnalysis({ analysis }) {
 
         <div className="oc-spot-card">
           <div className="oc-spot-label">
-            <span>India VIX & Vol Regime</span>
+            <span>India VIX & Vol Regime {vix.wsLive && <span className="oc-ws-tag" title="Streaming live via WebSocket">WS</span>}</span>
             <span className={`oc-mini-pill ${toneCls(vix.regime?.tone)}`}>{vix.regime?.label || 'VIX'}</span>
           </div>
           <div className="oc-spot-main num">

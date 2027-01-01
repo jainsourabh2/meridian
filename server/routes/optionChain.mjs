@@ -2,7 +2,11 @@ import { isStrictIsoDate } from '../../db/helpers.mjs';
 import { optNum } from '../../src/utils/safePrimitives.js';
 import { checkRateLimit, isAdminSession, readBody } from '../security.mjs';
 import { isPlainObject } from '../utils/http.mjs';
-import { getOptionChainAnalysis } from '../utils/optionChainFetcher.mjs';
+import {
+  generateDualIndexNextDaySignals,
+  getOptionChainAnalysis,
+  getStoredNextDaySignals,
+} from '../utils/optionChainFetcher.mjs';
 
 const VALID_SYMBOLS = new Set(['NIFTY', 'BANKNIFTY']);
 const REFRESH_COOLDOWN_MS = 10_000;
@@ -37,7 +41,7 @@ function sanitizeOptionChainResult(result, isAdmin) {
   delete out.tokenExpired;
   if (!out.ok) {
     out.error = (result.code === 'KITE_SESSION_INACTIVE' || result.tokenExpired)
-      ? 'Live Option Chain feed requires an active Zerodha Kite Connect daily session.'
+      ? 'Live Option Chain feed requires an active Zerodha Kite Connect or INDmoney API daily session.'
       : 'Unable to fetch Option Chain quotes right now. Please retry shortly.';
   } else if (out.staleWarning) {
     out.staleWarning = out.isLive
@@ -136,6 +140,45 @@ export async function handleOptionChainRoutes(req, res, url, ctx) {
     }
 
     const result = await getOptionChainAnalysis({ symbol, expiry, strikes, force });
+    if (!result.ok) {
+      res.statusCode = (result.code === 'KITE_SESSION_INACTIVE' || result.tokenExpired) ? 409 : 502;
+    }
+    res.end(JSON.stringify(sanitizeOptionChainResult(result, isAdmin)));
+    return true;
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/market/option-chain/next-day-signals') {
+    if (!checkRateLimit(`optchain_sig_get:${sub}`, 60)) {
+      res.statusCode = 429;
+      res.end(JSON.stringify({ ok: false, error: 'Too many Next-Day Signal requests. Please wait a minute.' }));
+      return true;
+    }
+    const stored = getStoredNextDaySignals();
+    res.end(JSON.stringify(stored));
+    return true;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/market/option-chain/next-day-signals/refresh') {
+    if (!checkRateLimit(`optchain_sig_ref:${sub}`, 12) || !checkRateLimit('optchain_sig_ref:global', 24)) {
+      res.statusCode = 429;
+      res.end(JSON.stringify({ ok: false, error: 'Too many Next-Day Signal refresh requests. Please wait a minute.' }));
+      return true;
+    }
+    const body = await readBody(req, 2 * 1024).catch(() => ({}));
+    if (body !== null && !isPlainObject(body)) {
+      res.statusCode = 400;
+      res.end(JSON.stringify({ ok: false, error: 'Invalid JSON body' }));
+      return true;
+    }
+    const coolKey = `${sub}:NEXTDAY`;
+    const lastTs = lastUserRefreshAt.get(coolKey) || 0;
+    const nowMs = Date.now();
+    const force = isAdmin || (nowMs - lastTs >= REFRESH_COOLDOWN_MS);
+    if (force) {
+      pruneExpiredCooldowns(nowMs);
+      lastUserRefreshAt.set(coolKey, nowMs);
+    }
+    const result = await generateDualIndexNextDaySignals({ triggerSource: 'manual', force });
     if (!result.ok) {
       res.statusCode = (result.code === 'KITE_SESSION_INACTIVE' || result.tokenExpired) ? 409 : 502;
     }

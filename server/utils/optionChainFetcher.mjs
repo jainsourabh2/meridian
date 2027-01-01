@@ -11,6 +11,20 @@ import {
   onKiteSessionCleared,
   scheduleKiteHistoricalSlot,
 } from './kiteConnect.mjs';
+import {
+  ensureIndmoneyIndexMap,
+  fetchIndmoneyFullQuotes,
+  isIndmoneySessionActive,
+} from './indmoneyApi.mjs';
+import { getIndmoneyNfoIndexMaster, parseIndmoneyNfoIndexMasterCsv } from './optionChainIndmoney.mjs';
+import {
+  POST_CLOSE_OC_SIGNAL_HHMM,
+  createNextDaySignalGenerator,
+  getStoredNextDaySignals,
+  hasScheduledNextDaySignalsForDay,
+} from './optionChainNextDay.mjs';
+import { setIndmoneyOptionChainSubscriptions } from './indmoneyTicker.mjs';
+import { setKiteOptionChainSubscriptions } from './kiteTicker.mjs';
 import { isStrictIsoDate } from '../../db/helpers.mjs';
 import { parseKiteTimestampMs } from './kiteParsers.mjs';
 
@@ -19,6 +33,13 @@ const PREVOI_META_KEY = 'option_chain_prevoi_json';
 const SNAP_META_KEYS = {
   NIFTY: 'option_chain_snap_nifty_json',
   BANKNIFTY: 'option_chain_snap_banknifty_json',
+};
+
+export {
+  POST_CLOSE_OC_SIGNAL_HHMM,
+  getStoredNextDaySignals,
+  hasScheduledNextDaySignalsForDay,
+  parseIndmoneyNfoIndexMasterCsv,
 };
 
 const VALID_EXPIRY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -200,6 +221,42 @@ async function getNfoIndexMaster({ forceRefresh = false } = {}) {
     inflightNfoMaster = null;
   });
   return inflightNfoMaster;
+}
+
+function registerWsForTrimmedAnalysis({ provider, symbol, spotCodeOrToken, vixCodeOrToken, futCodeOrToken, trimmedAnalysis }) {
+  const rows = Array.isArray(trimmedAnalysis?.rows) ? trimmedAnalysis.rows : [];
+  const contracts = [];
+  for (const r of rows) {
+    if (r?.ce?.token) contracts.push({ token: r.ce.token });
+    if (r?.pe?.token) contracts.push({ token: r.pe.token });
+  }
+  let subscribedCount = 0;
+  if (provider === 'indmoney') {
+    subscribedCount = setIndmoneyOptionChainSubscriptions({
+      symbol,
+      spotCode: spotCodeOrToken,
+      vixCode: vixCodeOrToken,
+      futCode: futCodeOrToken,
+      contracts,
+    });
+  } else if (provider === 'kite') {
+    subscribedCount = setKiteOptionChainSubscriptions({
+      symbol,
+      spotToken: spotCodeOrToken,
+      vixToken: vixCodeOrToken,
+      futToken: futCodeOrToken,
+      contracts,
+    });
+  }
+  return {
+    provider,
+    spotKey: `OC:SPOT:${symbol}`,
+    vixKey: 'OC:VIX',
+    futureKey: `OC:FUT:${symbol}`,
+    strikePrefix: 'OC:OPT:',
+    subscribedCount,
+    mode: 'full+quote',
+  };
 }
 
 function getActiveExpiriesList(rawExpiries, now = new Date()) {
@@ -445,19 +502,266 @@ export async function getOptionChainAnalysis({ symbol: rawSymbol = 'NIFTY', expi
   const rawExpStr = String(rawExpiry || '').trim();
   const requestedExpiry = isStrictIsoDate(rawExpStr) ? rawExpStr : '';
 
-  if (!isKiteSessionActive()) {
+  const kiteActive = isKiteSessionActive();
+  const indActive = isIndmoneySessionActive();
+
+  if (!kiteActive && !indActive) {
     liveResponseCache.clear();
     const fallback = loadCachedSnapshotFallback(
       symbol,
       strikeWindow,
-      'Zerodha Kite Connect daily session is inactive. Connect via Account → Connected Brokers → Zerodha Kite for live Option Chain quotes.'
+      'Neither Zerodha Kite Connect nor INDmoney API session is active. Connect via Account → Connected Brokers for live Option Chain quotes.'
     );
     if (fallback) return fallback;
     return {
       ok: false,
       code: 'KITE_SESSION_INACTIVE',
-      error: 'Zerodha Kite Connect daily session is required to pull live NIFTY / BANKNIFTY Option Chain quotes.',
+      error: 'An active Zerodha Kite Connect or INDmoney API session is required to pull live NIFTY / BANKNIFTY Option Chain quotes.',
     };
+  }
+
+  // INDmoney Live Option Chain + WebSocket path when Kite Connect is not active
+  if (!kiteActive && indActive) {
+    const now = new Date();
+    const { day: todayIst, hhmm } = getIstDateAndHhmm(now);
+    const [masterRes, idxMap] = await Promise.all([
+      getIndmoneyNfoIndexMaster({ forceRefresh: false }),
+      ensureIndmoneyIndexMap({ force: false }),
+    ]);
+    if (!masterRes.ok || !masterRes.master?.symbols?.[symbol]) {
+      const fb = loadCachedSnapshotFallback(symbol, strikeWindow, masterRes.error);
+      if (fb) return fb;
+      return { ok: false, error: masterRes.error || 'Failed to load INDmoney NFO option contracts.' };
+    }
+    const symMaster = masterRes.master.symbols[symbol];
+    const expiries = getActiveExpiriesList(symMaster.expiries, now);
+    if (!expiries.length) {
+      const fb = loadCachedSnapshotFallback(symbol, strikeWindow, 'No active expiries found in INDmoney F&O contract master.');
+      if (fb) return fb;
+      return { ok: false, error: `No active option expiries found for ${spec.label}.` };
+    }
+    const validExpirySet = new Set(expiries.map((e) => e.expiry));
+    const chosenExpiry = requestedExpiry && validExpirySet.has(requestedExpiry) ? requestedExpiry : expiries[0].expiry;
+    const isFrontExpiry = chosenExpiry === expiries[0].expiry;
+    const allTuples = Array.isArray(symMaster.contractsByExpiry?.[chosenExpiry]) ? symMaster.contractsByExpiry[chosenExpiry] : [];
+    if (!allTuples.length) {
+      return { ok: false, error: `No option contracts available for ${spec.label} expiry ${chosenExpiry}.` };
+    }
+
+    const spotCode = idxMap.get(symbol === 'BANKNIFTY' ? 'BANK NIFTY' : 'NIFTY 50')
+      || (symbol === 'BANKNIFTY' ? 'NIDX_40000003' : 'NIDX_40000001');
+    const vixCode = idxMap.get('INDIA VIX') || 'NIDX_40000107';
+    const activeFuture = (symMaster.futures || []).find((f) => (hhmm >= '15:35' ? f.expiry > todayIst : f.expiry >= todayIst))
+      || (symMaster.futures || []).find((f) => f.expiry >= todayIst)
+      || symMaster.futures?.[0]
+      || null;
+    const futCode = activeFuture?.token ? `NFO_${activeFuture.token}` : '';
+
+    const canonicalKey = `ind|${symbol}|${chosenExpiry}`;
+    if (!force) {
+      const cached = liveResponseCache.get(canonicalKey);
+      if (cached && (Date.now() - cached.ts) < LIVE_CACHE_TTL_MS) {
+        const trimmed = trimAnalysisRowsToWindow(cached.payload.fullAnalysis, strikeWindow);
+        const wsMeta = registerWsForTrimmedAnalysis({
+          provider: 'indmoney',
+          symbol,
+          spotCodeOrToken: spotCode,
+          vixCodeOrToken: vixCode,
+          futCodeOrToken: futCode,
+          trimmedAnalysis: trimmed,
+        });
+        return { ...cached.payload, wsMeta, analysis: trimmed, fullAnalysis: undefined };
+      }
+    } else {
+      liveResponseCache.delete(canonicalKey);
+    }
+
+    if (inflightChainPulls.has(canonicalKey)) {
+      const baseRes = await inflightChainPulls.get(canonicalKey);
+      if (!baseRes?.ok) return baseRes;
+      const trimmed = trimAnalysisRowsToWindow(baseRes.fullAnalysis || baseRes.analysis, strikeWindow);
+      const wsMeta = registerWsForTrimmedAnalysis({
+        provider: 'indmoney',
+        symbol,
+        spotCodeOrToken: spotCode,
+        vixCodeOrToken: vixCode,
+        futCodeOrToken: futCode,
+        trimmedAnalysis: trimmed,
+      });
+      return { ...baseRes, wsMeta, analysis: trimmed, fullAnalysis: undefined };
+    }
+
+    const pullPromise = (async () => {
+      const pullNow = new Date();
+      const baseCodes = [spotCode, vixCode];
+      if (futCode) baseCodes.push(futCode);
+
+      let quoteData = {};
+      let spotQuote = null;
+      let selectedTuples = [];
+      const hint = lastSpotHints.get(symbol);
+      const hasFreshHint = hint && hint.spot > 0 && (Date.now() - hint.ts) < 15 * 60_000;
+
+      if (hasFreshHint) {
+        selectedTuples = selectContractsAroundSpot(allTuples, hint.spot, spec.strikeStep, QUOTE_STRIKE_BUFFER);
+        const allCodes = [...baseCodes, ...selectedTuples.map((t) => `NFO_${t[2]}`)];
+        const qResp = await fetchIndmoneyFullQuotes(allCodes);
+        if (!qResp.ok) {
+          const fb = loadCachedSnapshotFallback(symbol, strikeWindow, qResp.error);
+          if (fb) return fb;
+          return { ok: false, error: qResp.error || 'INDmoney quote request failed.' };
+        }
+        quoteData = qResp.data || {};
+        spotQuote = quoteData[spotCode] || null;
+        const liveSpot = optNum(spotQuote?.last_price) ?? optNum(spotQuote?.ohlc?.close) ?? 0;
+        if (liveSpot > 0 && Math.abs(liveSpot - hint.spot) > spec.strikeStep * 6) {
+          const nextTuples = selectContractsAroundSpot(allTuples, liveSpot, spec.strikeStep, QUOTE_STRIKE_BUFFER);
+          const qResp2 = await fetchIndmoneyFullQuotes(nextTuples.map((t) => `NFO_${t[2]}`));
+          if (qResp2.ok && qResp2.data) {
+            selectedTuples = nextTuples;
+            Object.assign(quoteData, qResp2.data);
+          }
+        }
+      } else {
+        const baseResp = await fetchIndmoneyFullQuotes(baseCodes);
+        if (!baseResp.ok) {
+          const fb = loadCachedSnapshotFallback(symbol, strikeWindow, baseResp.error);
+          if (fb) return fb;
+          return { ok: false, error: baseResp.error || 'INDmoney spot quote request failed.' };
+        }
+        quoteData = { ...(baseResp.data || {}) };
+        spotQuote = quoteData[spotCode] || null;
+        const liveSpot = optNum(spotQuote?.last_price) ?? optNum(spotQuote?.ohlc?.close) ?? 0;
+        if (liveSpot <= 0) {
+          const fb = loadCachedSnapshotFallback(symbol, strikeWindow, `Spot price unavailable for ${spec.label}.`);
+          if (fb) return fb;
+          return { ok: false, error: `Live spot price unavailable for ${spec.label}.` };
+        }
+        selectedTuples = selectContractsAroundSpot(allTuples, liveSpot, spec.strikeStep, QUOTE_STRIKE_BUFFER);
+        const optResp = await fetchIndmoneyFullQuotes(selectedTuples.map((t) => `NFO_${t[2]}`));
+        if (!optResp.ok) {
+          const fb = loadCachedSnapshotFallback(symbol, strikeWindow, optResp.error);
+          if (fb) return fb;
+          return { ok: false, error: optResp.error || 'INDmoney option quotes failed.' };
+        }
+        Object.assign(quoteData, optResp.data || {});
+      }
+
+      const spotLtp = optNum(spotQuote?.last_price) ?? optNum(spotQuote?.ohlc?.close) ?? 0;
+      if (spotLtp <= 0) {
+        const fb = loadCachedSnapshotFallback(symbol, strikeWindow, `Live spot price unavailable for ${spec.label}.`);
+        if (fb) return fb;
+        return { ok: false, error: `Live spot price unavailable for ${spec.label}.` };
+      }
+      lastSpotHints.set(symbol, { spot: spotLtp, ts: Date.now() });
+
+      const vixQuote = quoteData[vixCode] || null;
+      const futQuote = futCode ? quoteData[futCode] || null : null;
+
+      // Derive exact prevOi from INDmoney's official open_interest_change (%)
+      const prevOiLookup = Object.create(null);
+      for (const tuple of selectedTuples) {
+        const secId = tuple[2];
+        const q = quoteData[`NFO_${secId}`];
+        const oi = optNum(q?.oi);
+        const pct = optNum(q?.oi_change_pct);
+        if (oi != null && oi >= 0 && pct != null && (1 + pct / 100) > 0.01) {
+          prevOiLookup[String(secId)] = Math.max(0, Math.round(oi / (1 + pct / 100)));
+        }
+      }
+
+      const byStrike = new Map();
+      for (const tuple of selectedTuples) {
+        const [strike, typeChar, secId] = tuple;
+        const q = quoteData[`NFO_${secId}`];
+        const leg = buildQuoteLeg(tuple, q, prevOiLookup);
+        let entry = byStrike.get(strike);
+        if (!entry) {
+          entry = { strike, ce: null, pe: null };
+          byStrike.set(strike, entry);
+        }
+        if (typeChar === 'C') entry.ce = leg;
+        else entry.pe = leg;
+      }
+      const rawRows = [...byStrike.values()].sort((a, b) => a.strike - b.strike);
+      const expiryLotSize = optNum(allTuples[0]?.[4]) || symMaster.lotSize || spec.defaultLotSize;
+
+      const rawInput = {
+        symbol,
+        expiry: chosenExpiry,
+        lotSize: expiryLotSize,
+        spot: spotLtp,
+        spotPrevClose: optNum(spotQuote?.ohlc?.close),
+        spotOpen: optNum(spotQuote?.ohlc?.open),
+        spotHigh: optNum(spotQuote?.ohlc?.high),
+        spotLow: optNum(spotQuote?.ohlc?.low),
+        future: activeFuture && futQuote
+          ? {
+              tradingsymbol: activeFuture.tradingsymbol,
+              expiry: activeFuture.expiry,
+              token: activeFuture.token,
+              ltp: optNum(futQuote.last_price) ?? optNum(futQuote.ohlc?.close),
+              oi: optNum(futQuote.oi) ?? 0,
+              volume: optNum(futQuote.volume) ?? 0,
+            }
+          : null,
+        vix: vixQuote
+          ? {
+              ltp: optNum(vixQuote.last_price) ?? optNum(vixQuote.ohlc?.close),
+              prevClose: optNum(vixQuote.ohlc?.close),
+            }
+          : null,
+        rawRows,
+        oiChangeBasis: Object.keys(prevOiLookup).length > 0 ? 'prev_close' : 'none',
+      };
+
+      const fullAnalysis = analyzeOptionChain({ ...rawInput, nowDate: pullNow });
+      const fetchedAt = pullNow.toISOString();
+
+      if (isFrontExpiry && typeof store.saveOptionChainMeta === 'function') {
+        try {
+          store.saveOptionChainMeta(SNAP_META_KEYS[symbol], {
+            symbol,
+            expiry: chosenExpiry,
+            expiries,
+            fetchedAt,
+            rawInput,
+          });
+        } catch {}
+      }
+
+      const payload = {
+        ok: true,
+        symbol,
+        expiry: chosenExpiry,
+        expiries,
+        fetchedAt,
+        source: 'indmoney_nfo_live',
+        provider: 'indmoney',
+        isLive: true,
+        prevOiHydrating: false,
+        staleWarning: masterRes.warning || null,
+        fullAnalysis,
+      };
+      setLiveCacheEntry(canonicalKey, payload);
+      return payload;
+    })().finally(() => {
+      inflightChainPulls.delete(canonicalKey);
+    });
+
+    inflightChainPulls.set(canonicalKey, pullPromise);
+    const res = await pullPromise;
+    if (!res?.ok) return res;
+    const trimmed = trimAnalysisRowsToWindow(res.fullAnalysis || res.analysis, strikeWindow);
+    const wsMeta = registerWsForTrimmedAnalysis({
+      provider: 'indmoney',
+      symbol,
+      spotCodeOrToken: spotCode,
+      vixCodeOrToken: vixCode,
+      futCodeOrToken: futCode,
+      trimmedAnalysis: trimmed,
+    });
+    return { ...res, wsMeta, analysis: trimmed, fullAnalysis: undefined };
   }
 
   // Resolve master & canonical chosenExpiry BEFORE cache/single-flight lookup so arbitrary
@@ -491,9 +795,19 @@ export async function getOptionChainAnalysis({ symbol: rawSymbol = 'NIFTY', expi
   if (!force) {
     const cached = liveResponseCache.get(canonicalKey);
     if (cached && (Date.now() - cached.ts) < LIVE_CACHE_TTL_MS) {
+      const trimmed = trimAnalysisRowsToWindow(cached.payload.fullAnalysis, strikeWindow);
+      const wsMeta = registerWsForTrimmedAnalysis({
+        provider: 'kite',
+        symbol,
+        spotCodeOrToken: symbol === 'BANKNIFTY' ? 260105 : 256265,
+        vixCodeOrToken: 264969,
+        futCodeOrToken: cached.payload.activeFutureToken || 0,
+        trimmedAnalysis: trimmed,
+      });
       return {
         ...cached.payload,
-        analysis: trimAnalysisRowsToWindow(cached.payload.fullAnalysis, strikeWindow),
+        wsMeta,
+        analysis: trimmed,
         fullAnalysis: undefined,
       };
     }
@@ -504,9 +818,19 @@ export async function getOptionChainAnalysis({ symbol: rawSymbol = 'NIFTY', expi
   if (inflightChainPulls.has(canonicalKey)) {
     const baseRes = await inflightChainPulls.get(canonicalKey);
     if (!baseRes?.ok) return baseRes;
+    const trimmed = trimAnalysisRowsToWindow(baseRes.fullAnalysis || baseRes.analysis, strikeWindow);
+    const wsMeta = registerWsForTrimmedAnalysis({
+      provider: 'kite',
+      symbol,
+      spotCodeOrToken: symbol === 'BANKNIFTY' ? 260105 : 256265,
+      vixCodeOrToken: 264969,
+      futCodeOrToken: baseRes.activeFutureToken || 0,
+      trimmedAnalysis: trimmed,
+    });
     return {
       ...baseRes,
-      analysis: trimAnalysisRowsToWindow(baseRes.fullAnalysis || baseRes.analysis, strikeWindow),
+      wsMeta,
+      analysis: trimmed,
       fullAnalysis: undefined,
     };
   }
@@ -701,6 +1025,8 @@ export async function getOptionChainAnalysis({ symbol: rawSymbol = 'NIFTY', expi
       expiries,
       fetchedAt,
       source: 'kite_nfo_live',
+      provider: 'kite',
+      activeFutureToken: activeFuture?.token || 0,
       isLive: true,
       prevOiHydrating,
       staleWarning: masterRes.warning || null,
@@ -716,9 +1042,21 @@ export async function getOptionChainAnalysis({ symbol: rawSymbol = 'NIFTY', expi
   inflightChainPulls.set(canonicalKey, pullPromise);
   const res = await pullPromise;
   if (!res?.ok) return res;
+  const trimmed = trimAnalysisRowsToWindow(res.fullAnalysis || res.analysis, strikeWindow);
+  const wsMeta = registerWsForTrimmedAnalysis({
+    provider: 'kite',
+    symbol,
+    spotCodeOrToken: symbol === 'BANKNIFTY' ? 260105 : 256265,
+    vixCodeOrToken: 264969,
+    futCodeOrToken: res.activeFutureToken || 0,
+    trimmedAnalysis: trimmed,
+  });
   return {
     ...res,
-    analysis: trimAnalysisRowsToWindow(res.fullAnalysis || res.analysis, strikeWindow),
+    wsMeta,
+    analysis: trimmed,
     fullAnalysis: undefined,
   };
 }
+
+export const generateDualIndexNextDaySignals = createNextDaySignalGenerator(getOptionChainAnalysis);

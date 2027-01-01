@@ -11,6 +11,7 @@ export const INTRADAY_FIRST_BAR_HHMM = '09:15';
 export const INTRADAY_AUTO_SETTLE_HHMM = '15:20'; // Auto-settle any open trade 10 mins before NSE 15:30 IST close
 export const INTRADAY_LAST_BAR_HHMM = '15:25';
 export const INTRADAY_CLOSE_TICK_HHMM = '15:30';
+export const INTRADAY_POST_DAY_UNLOCK_HHMM = '16:00'; // Post-Day Analysis unlocks 30 mins after NSE 15:30 IST close
 export const INTRADAY_PULL_INTERVAL_MS = 120_000;
 export const INTRADAY_PULL_INTERVAL_MIN = 2;
 export const INTRADAY_PURGE_HHMM = '08:30';

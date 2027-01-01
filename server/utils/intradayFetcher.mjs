@@ -10,6 +10,7 @@ import {
   INTRADAY_KITE_LOOKBACK_DAYS,
   INTRADAY_LAST_BAR_HHMM,
   INTRADAY_MAX_DAYS,
+  INTRADAY_POST_DAY_UNLOCK_HHMM,
   INTRADAY_PULL_INTERVAL_MS,
   INTRADAY_PURGE_HHMM,
   INTRADAY_WS_RECONCILE_MS,
@@ -51,6 +52,58 @@ const MIN_AUTO_PULL_GAP_MS = 105_000; // ~1m45s floor for 2-minute auto-pulls
 const MIN_MANUAL_PULL_GAP_MS = 60_000;
 const AUTO_FAIL_COOLDOWN_MS = 90_000;
 const BACKFILL_COOLDOWN_MS = 15 * 60_000; // Prevent unbounded backfill storms when upstream retains < 10 days
+let lastScheduledPostDayDay = '';
+let lastScheduledPostDayFail = { day: '', atMs: 0, attempts: 0 };
+
+export { INTRADAY_POST_DAY_UNLOCK_HHMM };
+
+export function hasScheduledIntradayPostDayForDay(day) {
+  const targetDay = String(day || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(targetDay)) return false;
+  if (lastScheduledPostDayDay === targetDay) return true;
+  if (
+    lastScheduledPostDayFail.day === targetDay &&
+    (lastScheduledPostDayFail.attempts >= 3 || (Date.now() - lastScheduledPostDayFail.atMs) < 10 * 60_000)
+  ) {
+    return true;
+  }
+  try {
+    const meta = typeof store.getIntradayPullMeta === 'function' ? store.getIntradayPullMeta() : null;
+    if (meta?.triggerSource === 'scheduled_1600_post_day' && meta?.lastPulledAt) {
+      const ms = Date.parse(meta.lastPulledAt);
+      if (Number.isFinite(ms) && getIstDateAndHhmm(new Date(ms)).day === targetDay) {
+        lastScheduledPostDayDay = targetDay;
+        return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
+export async function runScheduledIntradayPostDayFinalization(day) {
+  const targetDay = String(day || '').trim() || getIstDateAndHhmm(new Date()).day;
+  try {
+    const res = await pullNifty50IntradayCandles({ triggerSource: 'scheduled_1600_post_day', force: true });
+    if (res?.ok) {
+      lastScheduledPostDayDay = targetDay;
+      lastScheduledPostDayFail = { day: '', atMs: 0, attempts: 0 };
+      return res;
+    }
+    lastScheduledPostDayFail = {
+      day: targetDay,
+      atMs: Date.now(),
+      attempts: lastScheduledPostDayFail.day === targetDay ? lastScheduledPostDayFail.attempts + 1 : 1,
+    };
+    return res;
+  } catch (err) {
+    lastScheduledPostDayFail = {
+      day: targetDay,
+      atMs: Date.now(),
+      attempts: lastScheduledPostDayFail.day === targetDay ? lastScheduledPostDayFail.attempts + 1 : 1,
+    };
+    throw err;
+  }
+}
 
 const FALLBACK_NIFTY50 = [
   'RELIANCE', 'HDFCBANK', 'BHARTIARTL', 'ICICIBANK', 'SBIN', 'TCS', 'BAJFINANCE', 'LT',
@@ -1132,37 +1185,53 @@ export function buildIntradayPostDayPayload(
             ? 'TRADEBOOK'
             : (hasExplicitDate && !isCurrentSessionTarget ? 'STRATEGY' : 'TRADEBOOK')));
 
+  const { day: todayIst, hhmm: nowHhmm } = getIstDateAndHhmm(nowDate);
+  const todayDow = new Date(`${todayIst}T12:00:00Z`).getUTCDay();
+  const isTodayTradingDay = isTradingDayIso(todayIst, todayDow).ok;
+
   const targetHasCandles = Boolean(targetDate && candleDaySet.has(targetDate));
   const clearedForSession = Boolean(resolvedScope === 'TRADEBOOK' && tbForDate.length === 0 && isCurrentSessionTarget);
-  const morningCleared = Boolean(clearedForSession && hhmm >= INTRADAY_PURGE_HHMM && !targetHasCandles);
+  const beforeMarketOpen = Boolean(targetDate && targetDate === todayIst && nowHhmm < INTRADAY_FIRST_BAR_HHMM);
+  const morningCleared = Boolean(clearedForSession && hhmm >= INTRADAY_PURGE_HHMM && (!targetHasCandles || beforeMarketOpen));
   const lastHistoricalDate = candleDates.find((d) => !cutoffExclusive || d < cutoffExclusive) || null;
 
+  // Post-Day Intraday Analysis for today's active NSE trading session only unlocks 30 minutes
+  // after market closure (16:00 IST). Historical completed sessions remain inspectable anytime.
+  const lockedUntilPostClose = Boolean(
+    targetDate &&
+    targetDate === todayIst &&
+    isTodayTradingDay &&
+    nowHhmm < INTRADAY_POST_DAY_UNLOCK_HHMM
+  );
+
   let scopedTrades = [];
-  if (resolvedScope === 'TRADEBOOK') {
-    scopedTrades = tbForDate;
-  } else if (targetDate && targetHasCandles) {
-    for (let i = 0; i < rows.length; i += 1) {
-      const r = rows[i];
-      if (!r?.candles?.length) continue;
-      const ind = indicatorsBySym.get(r.sym) || null;
-      const cachedEv = evalByStrategy.get(strategy.id)?.get(r.sym) || null;
-      const entries = buildTradeBookEntriesForDay(
-        r.sym,
-        r.candles,
-        strategy.id,
-        targetDate,
-        ind,
-        cachedEv,
-        marketBreadthByTs,
-        { nowDate }
-      );
-      for (let j = 0; j < entries.length; j += 1) scopedTrades.push(entries[j]);
+  if (!lockedUntilPostClose) {
+    if (resolvedScope === 'TRADEBOOK') {
+      scopedTrades = tbForDate;
+    } else if (targetDate && targetHasCandles) {
+      for (let i = 0; i < rows.length; i += 1) {
+        const r = rows[i];
+        if (!r?.candles?.length) continue;
+        const ind = indicatorsBySym.get(r.sym) || null;
+        const cachedEv = evalByStrategy.get(strategy.id)?.get(r.sym) || null;
+        const entries = buildTradeBookEntriesForDay(
+          r.sym,
+          r.candles,
+          strategy.id,
+          targetDate,
+          ind,
+          cachedEv,
+          marketBreadthByTs,
+          { nowDate }
+        );
+        for (let j = 0; j < entries.length; j += 1) scopedTrades.push(entries[j]);
+      }
     }
   }
 
   // Same-session 10-strategy comparison scoreboard (zero extra indicator work; reuses evalByStrategy)
   const strategyScoreboard = [];
-  if (targetDate && targetHasCandles) {
+  if (!lockedUntilPostClose && targetDate && targetHasCandles) {
     for (let si = 0; si < enrichedStrategies.length; si += 1) {
       const s = enrichedStrategies[si];
       let tradesCnt = 0;
@@ -1217,8 +1286,8 @@ export function buildIntradayPostDayPayload(
   const analysis = buildIntradayPostDayAnalysis({
     tradeDate: targetDate,
     trades: scopedTrades,
-    rowBySym,
-    marketBreadthByTs,
+    rowBySym: lockedUntilPostClose ? new Map() : rowBySym,
+    marketBreadthByTs: lockedUntilPostClose ? new Map() : marketBreadthByTs,
     capitalPerTrade: safeCap,
     scope: resolvedScope,
     strategyId: strategy.id,
@@ -1237,6 +1306,9 @@ export function buildIntradayPostDayPayload(
     tradeBookCount,
     cutoffDay: cutoffExclusive || null,
     purgeHhmmIst: INTRADAY_PURGE_HHMM,
+    unlockHhmmIst: INTRADAY_POST_DAY_UNLOCK_HHMM,
+    lockedUntilPostClose,
+    currentIstHhmm: nowHhmm,
     morningCleared,
     clearedForSession,
     lastHistoricalDate,

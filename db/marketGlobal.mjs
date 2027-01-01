@@ -11,9 +11,11 @@ const IPO_VIDEO_SCAN_META_KEY = 'ipo_video_scan_json';
 const MORNING_EVENTS_META_KEY = 'morning_events_refresh_json';
 const OPTION_CHAIN_META_KEYS = new Set([
   'option_chain_nfo_master_json',
+  'option_chain_indmoney_nfo_master_json',
   'option_chain_snap_nifty_json',
   'option_chain_snap_banknifty_json',
   'option_chain_prevoi_json',
+  'option_chain_next_day_signals_json',
 ]);
 
 function mapGlobalSnapshotRow(r) {

@@ -41,6 +41,19 @@ let inReconnectTimer = null;
 let inConnectTimer = null;
 let subscribedInCodes = [];
 let inCodeToMeta = new Map(); // 'NSE:2885' -> { sym: 'RELIANCE', exchange: 'NSE' }
+let inBareIdToMeta = new Map(); // '2885' -> { sym: 'RELIANCE', exchange: 'NSE' }
+let activeOptionChainSub = null; // { symbol, expiresAt, entries: [{ wsCode, bareId, sym, exchange, wsMode }] }
+const OPTION_CHAIN_SUB_TTL_MS = 10 * 60 * 1000;
+const MAX_OPTION_CHAIN_CODES = 120;
+
+function getActiveOptionChainSub() {
+  if (!activeOptionChainSub) return null;
+  if (Date.now() >= activeOptionChainSub.expiresAt) {
+    activeOptionChainSub = null;
+    return null;
+  }
+  return activeOptionChainSub;
+}
 
 let usSock = null;
 let usState = 'disconnected';
@@ -172,6 +185,7 @@ function statusForClient(client, overrides = {}) {
   }
   const st = combinedState();
   const err = combinedError();
+  const ocSub = getActiveOptionChainSub();
   return {
     state: st,
     connected: st === 'connected',
@@ -180,12 +194,14 @@ function statusForClient(client, overrides = {}) {
     subscribedCount: subCount,
     inSubscribedCount: subscribedInCodes.length,
     usSubscribedCount: subscribedUsIds.length,
+    optionChainSubscribedCount: ocSub ? ocSub.entries.length : 0,
+    optionChainSymbol: ocSub ? ocSub.symbol : null,
     inConnected: inState === 'connected',
     usConnected: usState === 'connected',
     activeMarkets: activeMarketList(),
     ticksReceived: isAdmin ? ticksReceived : 0,
     lastTickAt,
-    mode: 'quote',
+    mode: ocSub ? 'full+quote' : 'quote',
     error: isAdmin ? err : (err ? 'Live stream temporarily unavailable.' : null),
     ...overrides,
   };
@@ -210,9 +226,10 @@ function flushPendingTicks() {
     const ticksObj = {};
     let cnt = 0;
     for (const key of keys) {
-      const isUsKey = key.startsWith('US:');
+      const isOcKey = key.startsWith('OC:');
+      const isUsKey = !isOcKey && key.startsWith('US:');
       const sym = isUsKey ? key.slice(3) : key;
-      if (!client.isAdmin) {
+      if (!client.isAdmin && !isOcKey) {
         const set = isUsKey ? client.allowedUsSyms : client.allowedInSyms;
         if (!set || !set.has(sym)) continue;
       }
@@ -310,7 +327,10 @@ function ingestInTickObject(obj, fallbackCode = '', outerTs = null) {
   if (!isPlainObject(obj)) return;
   const rawCode = obj.instrument || obj.scrip_code || obj.scripCode || obj.token || obj.security_id || fallbackCode;
   const normCode = normalizeInCode(rawCode);
-  let meta = normCode ? inCodeToMeta.get(normCode) : null;
+  let meta = normCode ? (inCodeToMeta.get(normCode) || inBareIdToMeta.get(normCode)) : null;
+  if (!meta && normCode && normCode.includes(':')) {
+    meta = inBareIdToMeta.get(normCode.split(':')[1]);
+  }
   if (!meta && obj.symbol) {
     const symU = String(obj.symbol).trim().toUpperCase();
     if (symU) meta = { sym: symU, exchange: String(obj.exchange || 'NSE').toUpperCase() };
@@ -326,6 +346,11 @@ function ingestInTickObject(obj, fallbackCode = '', outerTs = null) {
   const high = optNum(obj.day_high ?? obj.high ?? obj.h) ?? Math.max(prevTick?.high ?? ltp, ltp);
   const low = optNum(obj.day_low ?? obj.low ?? obj.l) ?? Math.min(prevTick?.low ?? ltp, ltp);
   const volume = optNum(obj.volume ?? obj.vol ?? obj.v) ?? prevTick?.volume ?? 0;
+  const oi = optNum(obj.oi ?? obj.open_interest) ?? prevTick?.oi ?? null;
+  const bid = optNum(obj.bid_price ?? obj.bid) ?? prevTick?.bid ?? null;
+  const ask = optNum(obj.ask_price ?? obj.ask) ?? prevTick?.ask ?? null;
+  const atp = optNum(obj.atp ?? obj.average_price) ?? prevTick?.atp ?? null;
+  const ltq = optNum(obj.ltq ?? obj.last_quantity) ?? prevTick?.ltq ?? null;
   const ts = optNum(obj.timestamp ?? obj.ts ?? outerTs) ?? Date.now();
   const nowIso = new Date().toISOString();
 
@@ -338,6 +363,11 @@ function ingestInTickObject(obj, fallbackCode = '', outerTs = null) {
     high,
     low,
     ...(close != null && close > 0 ? { close } : {}),
+    ...(oi != null && oi >= 0 ? { oi } : {}),
+    ...(bid != null && bid > 0 ? { bid } : {}),
+    ...(ask != null && ask > 0 ? { ask } : {}),
+    ...(atp != null && atp > 0 ? { atp } : {}),
+    ...(ltq != null && ltq >= 0 ? { ltq } : {}),
     volume,
     ts,
     updatedAt: nowIso,
@@ -421,37 +451,95 @@ export function parseIndmoneyWsMessage(text, market = 'IN') {
 
 async function rebuildInSubscriptions(sock) {
   const eqMap = await ensureIndmoneyEquityMap().catch(() => new Map());
-  if (!eqMap || !eqMap.size) return;
   const targetSyms = new Set();
   for (const client of clients) {
     if (client.allowedInSyms) {
       for (const sym of client.allowedInSyms) targetSyms.add(sym);
     }
   }
-  const nextCodes = [];
+  const quoteCodes = [];
+  const fullCodes = [];
   const nextMeta = new Map();
-  for (const sym of targetSyms) {
-    let scrip = eqMap.get(`NSE:${sym}`);
-    let exch = 'NSE';
-    if (!scrip) {
-      scrip = eqMap.get(`BSE:${sym}`);
-      exch = 'BSE';
+  const nextBare = new Map();
+
+  // 1. Register active Option Chain spot/VIX/future/option contracts first (bounded <= 120)
+  const ocSub = getActiveOptionChainSub();
+  if (ocSub) {
+    for (const e of ocSub.entries) {
+      if (nextMeta.has(e.wsCode)) continue;
+      const meta = { sym: e.sym, exchange: e.exchange };
+      nextMeta.set(e.wsCode, meta);
+      if (e.bareId && !nextBare.has(e.bareId)) nextBare.set(e.bareId, meta);
+      if (e.wsMode === 'full') fullCodes.push(e.wsCode);
+      else quoteCodes.push(e.wsCode);
     }
-    if (!scrip) continue;
-    const wsCode = scrip.replace('_', ':');
-    if (nextMeta.has(wsCode)) continue;
-    nextMeta.set(wsCode, { sym, exchange: exch });
-    nextCodes.push(wsCode);
-    if (nextCodes.length >= MAX_SUBSCRIBED_INSTRUMENTS) break;
   }
-  subscribedInCodes = nextCodes;
+
+  // 2. Register user equity / Nifty 50 symbols
+  if (eqMap && eqMap.size) {
+    for (const sym of targetSyms) {
+      let scrip = eqMap.get(`NSE:${sym}`);
+      let exch = 'NSE';
+      if (!scrip) {
+        scrip = eqMap.get(`BSE:${sym}`);
+        exch = 'BSE';
+      }
+      if (!scrip) continue;
+      const wsCode = scrip.replace('_', ':');
+      if (nextMeta.has(wsCode)) continue;
+      const bareId = wsCode.includes(':') ? wsCode.split(':')[1] : wsCode;
+      const meta = { sym, exchange: exch };
+      nextMeta.set(wsCode, meta);
+      if (bareId && !nextBare.has(bareId)) nextBare.set(bareId, meta);
+      quoteCodes.push(wsCode);
+      if (quoteCodes.length + fullCodes.length >= MAX_SUBSCRIBED_INSTRUMENTS) break;
+    }
+  }
+
+  subscribedInCodes = [...quoteCodes, ...fullCodes];
   inCodeToMeta = nextMeta;
-  if (sock && inState === 'connected' && nextCodes.length) {
-    for (let i = 0; i < nextCodes.length; i += 100) {
-      sendWsJson(sock, { action: 'subscribe', mode: 'quote', instruments: nextCodes.slice(i, i + 100) });
+  inBareIdToMeta = nextBare;
+  if (sock && inState === 'connected') {
+    for (let i = 0; i < quoteCodes.length; i += 100) {
+      sendWsJson(sock, { action: 'subscribe', mode: 'quote', instruments: quoteCodes.slice(i, i + 100) });
+    }
+    for (let i = 0; i < fullCodes.length; i += 100) {
+      sendWsJson(sock, { action: 'subscribe', mode: 'full', instruments: fullCodes.slice(i, i + 100) });
     }
   }
   broadcastStatus();
+}
+
+/**
+ * Dynamically subscribe active Option Chain spot, VIX, nearest future, and visible CE/PE strikes
+ * on the live INDmoney India WebSocket stream (NIDX in quote mode, NFO in full depth+OI mode).
+ */
+export function setIndmoneyOptionChainSubscriptions({ symbol = 'NIFTY', spotCode = '', vixCode = '', futCode = '', contracts = [] } = {}) {
+  const symU = String(symbol || 'NIFTY').toUpperCase() === 'BANKNIFTY' ? 'BANKNIFTY' : 'NIFTY';
+  const entries = [];
+  const seen = new Set();
+  const add = (rawCode, symKey, exchange, wsMode) => {
+    const wsCode = normalizeInCode(rawCode);
+    if (!wsCode || seen.has(wsCode) || entries.length >= MAX_OPTION_CHAIN_CODES) return;
+    seen.add(wsCode);
+    const bareId = wsCode.includes(':') ? wsCode.split(':')[1] : wsCode;
+    entries.push({ wsCode, bareId, sym: symKey, exchange, wsMode });
+  };
+  if (spotCode) add(spotCode, `OC:SPOT:${symU}`, 'NIDX', 'quote');
+  if (vixCode) add(vixCode, 'OC:VIX', 'NIDX', 'quote');
+  if (futCode) add(futCode, `OC:FUT:${symU}`, 'NFO', 'full');
+  for (const c of Array.isArray(contracts) ? contracts : []) {
+    const secId = String(c?.token ?? c?.secId ?? '').trim();
+    if (!/^\d+$/.test(secId)) continue;
+    add(`NFO:${secId}`, `OC:OPT:${secId}`, 'NFO', 'full');
+  }
+  activeOptionChainSub = entries.length
+    ? { symbol: symU, expiresAt: Date.now() + OPTION_CHAIN_SUB_TTL_MS, entries }
+    : null;
+  if (inSock && inState === 'connected') {
+    rebuildInSubscriptions(inSock).catch(() => {});
+  }
+  return entries.length;
 }
 
 async function rebuildUsSubscriptions(sock) {
@@ -783,6 +871,7 @@ export function stopIndmoneyTicker(reason = null) {
 export function getIndmoneyTickerStatus({ isAdmin = false } = {}) {
   const st = combinedState();
   const err = combinedError();
+  const ocSub = getActiveOptionChainSub();
   return {
     state: st,
     connected: st === 'connected',
@@ -791,13 +880,15 @@ export function getIndmoneyTickerStatus({ isAdmin = false } = {}) {
     subscribedCount: subscribedInCodes.length + subscribedUsIds.length,
     inSubscribedCount: subscribedInCodes.length,
     usSubscribedCount: subscribedUsIds.length,
+    optionChainSubscribedCount: ocSub ? ocSub.entries.length : 0,
+    optionChainSymbol: ocSub ? ocSub.symbol : null,
     inConnected: inState === 'connected',
     usConnected: usState === 'connected',
     activeMarkets: activeMarketList(),
     clientCount: isAdmin ? clients.size : null,
     ticksReceived: isAdmin ? ticksReceived : 0,
     lastTickAt,
-    mode: 'quote',
+    mode: ocSub ? 'full+quote' : 'quote',
     error: isAdmin ? err : (err ? 'Live stream temporarily unavailable.' : null),
   };
 }

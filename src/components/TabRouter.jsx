@@ -412,6 +412,11 @@ function TabRouter({
           <OptionChainTab
             marketStatus={marketStatus}
             onToast={showToast}
+            kiteSessionActive={kiteSessionActive}
+            liveStreamEnabled={liveStreamEnabled}
+            liveStreamStatus={liveStreamStatus}
+            liveTicks={liveTicks}
+            onToggleLiveStream={onToggleLiveStream}
           />
         )}
 

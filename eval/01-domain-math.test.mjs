@@ -5762,7 +5762,78 @@ describe('Consolidated Security Audit frontend regressions (M5, M6, M9, L1)', ()
     ], 'INR', 93, { hiddenIndicators: ['roce', 'adx'] });
     const fundSec = cmpExp.find((s) => s.title.startsWith('Fundamentals'));
     assert.ok(fundSec && !fundSec.rows.some((r) => r.label === 'ROCE'), 'compareExport must hide ROCE when in hiddenIndicators');
-    const peRow = fundSec.rows.find((r) => r.label === 'P/E ratio');
+    const peRow = fundSec.rows.find((s) => s.label === 'P/E ratio');
     assert.deepEqual([...peRow.winners], [1], 'TCS (25.0x) must beat INFY (28.0x) while distorted KIRIINDUS (4.0x*) is excluded');
+  });
+
+  it('generates Post-Close (16:00 IST) Next-Day Option Chain signals for NIFTY 50 and BANKNIFTY', async () => {
+    const { analyzeOptionChain } = await import('../src/utils/optionChainAnalytics.js');
+    const {
+      POST_CLOSE_OC_SIGNAL_HHMM,
+      buildDualIndexNextDayBrief,
+      buildIndexNextDaySignal,
+      getNextTradingDayIso,
+    } = await import('../src/utils/optionChainNextDaySignals.js');
+
+    assert.equal(POST_CLOSE_OC_SIGNAL_HHMM, '16:00', 'Post-close Option Chain signal job must run 30 minutes after 15:30 IST close');
+    // Friday 2026-12-25 (Christmas holiday) / Thursday 2026-12-24 skips holiday & weekend -> Monday 2026-12-28
+    assert.equal(getNextTradingDayIso('2026-12-24'), '2026-12-28');
+    // Thursday 2026-12-31 -> Friday 2027-01-01
+    assert.equal(getNextTradingDayIso('2026-12-31'), '2027-01-01');
+
+    const niftyChain = analyzeOptionChain({
+      symbol: 'NIFTY',
+      expiry: '2027-01-05',
+      nowDate: new Date('2026-12-31T16:00:00+05:30'),
+      spot: 25200,
+      spotPrevClose: 25080,
+      spotOpen: 25110,
+      spotHigh: 25245,
+      spotLow: 25045,
+      future: { tradingsymbol: 'NIFTY27JANFUT', expiry: '2027-01-25', ltp: 25340, oi: 12000000, volume: 2200000 },
+      vix: { ltp: 13.4, prevClose: 13.3 },
+      oiChangeBasis: 'prev_close',
+      rawRows: [
+        { strike: 25000, ce: { ltp: 270, oi: 2000000, prevOi: 2100000 }, pe: { ltp: 55, oi: 9800000, prevOi: 5000000 } },
+        { strike: 25100, ce: { ltp: 195, oi: 3000000, prevOi: 3800000 }, pe: { ltp: 88, oi: 9400000, prevOi: 4500000 } },
+        { strike: 25200, ce: { ltp: 135, oi: 4800000, prevOi: 6200000 }, pe: { ltp: 130, oi: 8900000, prevOi: 5800000 } },
+        { strike: 25300, ce: { ltp: 85, oi: 5500000, prevOi: 7100000 }, pe: { ltp: 185, oi: 3400000, prevOi: 3300000 } },
+        { strike: 25400, ce: { ltp: 52, oi: 8600000, prevOi: 9200000 }, pe: { ltp: 255, oi: 2100000, prevOi: 2200000 } },
+      ],
+    });
+    const bnfChain = analyzeOptionChain({
+      symbol: 'BANKNIFTY',
+      expiry: '2027-01-25',
+      nowDate: new Date('2026-12-31T16:00:00+05:30'),
+      spot: 62600,
+      spotPrevClose: 62650,
+      spotOpen: 62590,
+      spotHigh: 62830,
+      spotLow: 62260,
+      future: { tradingsymbol: 'BANKNIFTY27JANFUT', expiry: '2027-01-25', ltp: 62990, oi: 1380000, volume: 250000 },
+      vix: { ltp: 13.4, prevClose: 13.3 },
+      oiChangeBasis: 'prev_close',
+      rawRows: [
+        { strike: 62000, ce: { ltp: 1580, oi: 180000, prevOi: 170000 }, pe: { ltp: 605, oi: 460000, prevOi: 410000 } },
+        { strike: 62500, ce: { ltp: 1260, oi: 240000, prevOi: 155000 }, pe: { ltp: 784, oi: 300000, prevOi: 260000 } },
+        { strike: 62600, ce: { ltp: 1200, oi: 65000, prevOi: 55000 }, pe: { ltp: 826, oi: 75000, prevOi: 55000 } },
+        { strike: 63000, ce: { ltp: 978, oi: 940000, prevOi: 880000 }, pe: { ltp: 1004, oi: 870000, prevOi: 830000 } },
+      ],
+    });
+
+    const niftySig = buildIndexNextDaySignal(niftyChain);
+    assert.ok(niftySig && (niftySig.signal === 'BUY ON DIPS' || niftySig.signal === 'STRONG BUY'), `Expected bullish Nifty signal, got ${niftySig?.signal} (score=${niftySig?.score})`);
+    assert.ok(niftySig.levels.bullTrigger > niftySig.spot && niftySig.levels.bearTrigger < niftySig.spot);
+    assert.ok(niftySig.drivers.length >= 3);
+
+    const brief = buildDualIndexNextDayBrief({
+      niftyAnalysis: niftyChain,
+      bankNiftyAnalysis: bnfChain,
+      sessionDay: '2026-12-31',
+      triggerSource: 'scheduled_1600',
+    });
+    assert.equal(brief.nextTradingDay, '2027-01-01');
+    assert.equal(brief.scheduledTimeIst, '16:00 IST');
+    assert.ok(brief.nifty && brief.banknifty && brief.crossIndex?.headline);
   });
 });
