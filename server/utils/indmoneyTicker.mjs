@@ -40,6 +40,7 @@ let inReconnectAttempts = 0;
 let inReconnectTimer = null;
 let inConnectTimer = null;
 let subscribedInCodes = [];
+let subscribedInModes = new Map(); // 'NSE:2885' -> 'quote' | 'full'
 let inCodeToMeta = new Map(); // 'NSE:2885' -> { sym: 'RELIANCE', exchange: 'NSE' }
 let inBareIdToMeta = new Map(); // '2885' -> { sym: 'RELIANCE', exchange: 'NSE' }
 let activeOptionChainSub = null; // { symbol, expiresAt, entries: [{ wsCode, bareId, sym, exchange, wsMode }] }
@@ -449,6 +450,33 @@ export function parseIndmoneyWsMessage(text, market = 'IN') {
   ingest(parsed, outerInst, outerTs);
 }
 
+export function computeIndmoneySubscriptionDiff(prevModes, quoteCodes = [], fullCodes = []) {
+  const prev = prevModes instanceof Map ? prevModes : new Map();
+  const nextModes = new Map();
+  for (const code of quoteCodes) nextModes.set(code, 'quote');
+  for (const code of fullCodes) nextModes.set(code, 'full');
+
+  const unsubQuote = [];
+  const unsubFull = [];
+  for (const [code, mode] of prev.entries()) {
+    const nextMode = nextModes.get(code);
+    if (!nextMode || nextMode !== mode) {
+      if (mode === 'full') unsubFull.push(code);
+      else unsubQuote.push(code);
+    }
+  }
+
+  const subQuote = [];
+  const subFull = [];
+  for (const [code, mode] of nextModes.entries()) {
+    if (prev.get(code) === mode) continue;
+    if (mode === 'full') subFull.push(code);
+    else subQuote.push(code);
+  }
+
+  return { nextModes, unsubQuote, unsubFull, subQuote, subFull };
+}
+
 async function rebuildInSubscriptions(sock) {
   const eqMap = await ensureIndmoneyEquityMap().catch(() => new Map());
   const targetSyms = new Set();
@@ -496,16 +524,41 @@ async function rebuildInSubscriptions(sock) {
     }
   }
 
-  subscribedInCodes = [...quoteCodes, ...fullCodes];
+  const prevMeta = inCodeToMeta;
+  const { nextModes, unsubQuote, unsubFull, subQuote, subFull } = computeIndmoneySubscriptionDiff(
+    subscribedInModes,
+    quoteCodes,
+    fullCodes
+  );
+
+  // Evict cached ticks for removed Option Chain keys so stale strikes/symbols never linger
+  for (const [code, meta] of prevMeta.entries()) {
+    if (!nextModes.has(code) && meta?.sym?.startsWith('OC:')) {
+      latestTicksByKey.delete(meta.sym);
+      pendingBroadcastKeys.delete(meta.sym);
+    }
+  }
+
   inCodeToMeta = nextMeta;
   inBareIdToMeta = nextBare;
   if (sock && inState === 'connected') {
-    for (let i = 0; i < quoteCodes.length; i += 100) {
-      sendWsJson(sock, { action: 'subscribe', mode: 'quote', instruments: quoteCodes.slice(i, i + 100) });
+    for (let i = 0; i < unsubQuote.length; i += 100) {
+      sendWsJson(sock, { action: 'unsubscribe', mode: 'quote', instruments: unsubQuote.slice(i, i + 100) });
     }
-    for (let i = 0; i < fullCodes.length; i += 100) {
-      sendWsJson(sock, { action: 'subscribe', mode: 'full', instruments: fullCodes.slice(i, i + 100) });
+    for (let i = 0; i < unsubFull.length; i += 100) {
+      sendWsJson(sock, { action: 'unsubscribe', mode: 'full', instruments: unsubFull.slice(i, i + 100) });
     }
+    for (let i = 0; i < subQuote.length; i += 100) {
+      sendWsJson(sock, { action: 'subscribe', mode: 'quote', instruments: subQuote.slice(i, i + 100) });
+    }
+    for (let i = 0; i < subFull.length; i += 100) {
+      sendWsJson(sock, { action: 'subscribe', mode: 'full', instruments: subFull.slice(i, i + 100) });
+    }
+    subscribedInCodes = [...nextModes.keys()];
+    subscribedInModes = nextModes;
+  } else {
+    subscribedInCodes = [];
+    subscribedInModes = new Map();
   }
   broadcastStatus();
 }
@@ -747,6 +800,8 @@ async function ensureInUpstreamConnected() {
       if (inSock === s) inSock = null;
       if (err?.message && !inError) inError = err.message.slice(0, 180);
       inState = 'disconnected';
+      subscribedInCodes = [];
+      subscribedInModes = new Map();
       broadcastStatus();
       if (clients.size > 0 && isIndmoneySessionActive()) scheduleInReconnect();
     },
@@ -857,6 +912,9 @@ export function stopIndmoneyTicker(reason = null) {
   }
   inState = 'disconnected';
   usState = 'disconnected';
+  subscribedInCodes = [];
+  subscribedInModes = new Map();
+  subscribedUsIds = [];
   if (reason) {
     inError = String(reason).slice(0, 180);
     usError = String(reason).slice(0, 180);

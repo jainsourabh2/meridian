@@ -138,6 +138,7 @@ let tokenToMeta = new Map(); // token -> { sym, exch }
 let subscribedTokens = [];
 let latestNiftyTokens = new Set();
 let latestNiftySyms = new Set();
+let latestPublicTokens = new Set();
 let activeOptionChainSub = null; // { symbol, expiresAt, entries: [{ token, sym, exch, full }] }
 const OPTION_CHAIN_SUB_TTL_MS = 10 * 60 * 1000;
 const MAX_OPTION_CHAIN_TOKENS = 120;
@@ -377,9 +378,14 @@ function buildSubscriptionUniverse() {
   }
   const nextMap = new Map();
   const { niftySyms, niftyTokens } = getNiftyScope(nseTokens, bseTokens, nextMap);
-  applyActiveOptionChainTokens(niftySyms, niftyTokens, nextMap);
+  // Keep latestNiftyTokens/latestNiftySyms strictly Nifty 50 equity-only so Option Chain OC:* ticks
+  // never enter intradayWsEngine, while publicSyms/publicTokens include Option Chain contracts for SSE delivery.
+  const publicSyms = new Set(niftySyms);
+  const publicTokens = new Set(niftyTokens);
+  applyActiveOptionChainTokens(publicSyms, publicTokens, nextMap);
   latestNiftyTokens = niftyTokens;
   latestNiftySyms = niftySyms;
+  latestPublicTokens = publicTokens;
 
   // Per-client isolated allowed token/symbol sets (admins prioritized before non-admins)
   const orderedClients = [...clients].sort((a, b) => (b.isAdmin ? 1 : 0) - (a.isAdmin ? 1 : 0));
@@ -388,7 +394,7 @@ function buildSubscriptionUniverse() {
     const scopeKey = `${client.isAdmin ? '1' : '0'}:${client.sub}`;
     let scope = scopeBySub.get(scopeKey);
     if (!scope) {
-      scope = resolveUserAllowedScope(client.sub, niftySyms, niftyTokens, nseTokens, bseTokens, nextMap, { isAdmin: Boolean(client.isAdmin) });
+      scope = resolveUserAllowedScope(client.sub, publicSyms, publicTokens, nseTokens, bseTokens, nextMap, { isAdmin: Boolean(client.isAdmin) });
       scopeBySub.set(scopeKey, scope);
     }
     const prevTokens = client.allowedTokens || new Set();
@@ -457,7 +463,7 @@ function flushPendingTicks() {
       minSeq: client.connectedSeq,
       seqMap: seqBatch,
       tokenSinceSeq: client.tokenSinceSeq,
-      publicTokens: latestNiftyTokens,
+      publicTokens: latestPublicTokens,
       deliveredTokens: client.deliveredTokens,
     });
     if (filtered.count > 0) {
@@ -995,10 +1001,13 @@ export function attachKiteSseClient(req, res, sub, opts = {}) {
       .catch(() => {});
   }
   const { niftySyms, niftyTokens } = getNiftyScope(nseTokens, bseTokens);
-  applyActiveOptionChainTokens(niftySyms, niftyTokens);
+  const publicSyms = new Set(niftySyms);
+  const publicTokens = new Set(niftyTokens);
+  applyActiveOptionChainTokens(publicSyms, publicTokens);
   latestNiftyTokens = niftyTokens;
   latestNiftySyms = niftySyms;
-  const initialScope = resolveUserAllowedScope(sub, niftySyms, niftyTokens, nseTokens, bseTokens, null, { isAdmin });
+  latestPublicTokens = publicTokens;
+  const initialScope = resolveUserAllowedScope(sub, publicSyms, publicTokens, nseTokens, bseTokens, null, { isAdmin });
 
   req.setTimeout?.(0);
   res.setTimeout?.(0);
@@ -1074,7 +1083,7 @@ export function attachKiteSseClient(req, res, sub, opts = {}) {
   if (snapshotSessionDay === curDay) {
     const snapshotAllowedTokens = client.isAdmin
       ? client.allowedTokens
-      : new Set([...niftyTokens, ...sameSubLiveTokens].filter((t) => client.allowedTokens.has(t)));
+      : new Set([...publicTokens, ...sameSubLiveTokens].filter((t) => client.allowedTokens.has(t)));
     const filtered = filterTicksForClient(latestSnapshot, null, snapshotAllowedTokens);
     if (filtered.count > 0) {
       if (writeSseEvent(res, 'ticks', { ts: Date.now(), count: filtered.count, snapshot: true, ticks: filtered.ticks })) {

@@ -520,6 +520,9 @@ export function evaluateIntradayStrategy(
   const trades = [];
 
   const evalRule = STRATEGY_EVALUATORS[strategy.id];
+  const nowDate = opts?.nowDate instanceof Date && !Number.isNaN(opts.nowDate.getTime()) ? opts.nowDate : null;
+  const confirmedBarsOnly = Boolean(opts?.confirmedBarsOnly && nowDate);
+  const nowSec = nowDate ? Math.floor(nowDate.getTime() / 1000) : null;
 
   let curDay = '';
   let pos = null;
@@ -648,6 +651,9 @@ export function evaluateIntradayStrategy(
     // and over-trading beyond strategy's per-session signal cap.
     if (b.istTime < '09:20' || b.istTime >= '14:45') continue;
     if (daySignalCount >= rp.maxPerDay) continue;
+    // In confirmed-bars-only mode, never fire new entries or reversals on a still-forming 5m candle
+    // so Scanner, Chart markers, and Trade Book stay 1:1 (open confirmed positions still track live exits & MTM above).
+    if (confirmedBarsOnly && Number.isFinite(b.ts) && (b.ts + INTRADAY_BAR_SEC) > nowSec) continue;
 
     const vw = ind.vwap[i];
     const pVw = sameDay ? ind.vwap[i - 1] : null;
@@ -760,7 +766,6 @@ export function evaluateIntradayStrategy(
 
   // Auto-settle any still-open trade when wall-clock IST has reached 15:20 (10 mins before 15:30 close)
   // or moved past the candle's trading date; otherwise mark-to-market the active OPEN leg cleanly.
-  const nowDate = opts?.nowDate instanceof Date && !Number.isNaN(opts.nowDate.getTime()) ? opts.nowDate : null;
   const lastIdx = candles.length - 1;
   const lastBar = lastIdx >= 0 ? candles[lastIdx] : null;
   let openMtmPct = null;

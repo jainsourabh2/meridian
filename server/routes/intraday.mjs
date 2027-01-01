@@ -1,6 +1,7 @@
 import * as store from '../../db.mjs';
 import {
   DEFAULT_INTRADAY_TRADE_CAPITAL,
+  INTRADAY_BAR_SEC,
   INTRADAY_CAPITAL_PRESETS,
   INTRADAY_POST_DAY_UNLOCK_HHMM,
 } from '../../src/utils/intradayConstants.js';
@@ -37,13 +38,14 @@ function intradayStateToken(nowDate = new Date()) {
   const { cutoffExclusive } = getPurgeCutoffDate(nowDate);
   const settlePhase = hhmm >= INTRADAY_AUTO_SETTLE_HHMM ? '1520+' : 'pre1520';
   const live = isNseIntradayLiveNow(nowDate) ? 1 : 0;
+  const barBucket = live ? Math.floor(nowDate.getTime() / (INTRADAY_BAR_SEC * 1000)) : 0;
   const kite = isKiteSessionActive() ? 1 : 0;
   const ws = getKiteTickerStatus({ isAdmin: false }).intradayRealtimeActive ? 1 : 0;
   if (ws || live) {
     try { flushIntradayWsBarsIfDirty(1_500); } catch {}
   }
   const candleSig = store.getIntradayCandleCacheSig() || '';
-  return `${store.getDbVersionToken()}|${candleSig}|${day}|${cutoffExclusive}|${settlePhase}|${live}|${kite}|${ws}`;
+  return `${store.getDbVersionToken()}|${candleSig}|${day}|${cutoffExclusive}|${settlePhase}|${live}|${barBucket}|${kite}|${ws}`;
 }
 
 export async function handleIntradayRoutes(req, res, url, { session, sub }) {

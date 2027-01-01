@@ -20,6 +20,7 @@ const EMPTY_STREAM = {
  */
 export function useKiteStream({ authenticated = false, marketStatus = null, usMarketStatus = null, sessionEpochRef = null, onToast } = {}) {
   const [kiteSessionActive, setKiteSessionActive] = useState(false);
+  const [kiteNativeActive, setKiteNativeActive] = useState(false);
   const [liveMarkets, setLiveMarkets] = useState({ in: false, us: false });
   const [liveEnabled, setLiveEnabled] = useState(false);
   const [streamStatus, setStreamStatus] = useState(EMPTY_STREAM);
@@ -32,10 +33,13 @@ export function useKiteStream({ authenticated = false, marketStatus = null, usMa
   liveEnabledRef.current = liveEnabled;
   const streamStateRef = useRef(EMPTY_STREAM.state);
   streamStateRef.current = streamStatus.state;
+  const streamProviderRef = useRef('');
+  streamProviderRef.current = streamStatus.provider || '';
   const wsAutoWindowRef = useRef(false);
   const manualOffDayRef = useRef('');
   const autoActivatedRef = useRef(false);
   const prevWsAutoWindowRef = useRef(null);
+  const prevInAutoWindowRef = useRef(null);
   const prevMarketDayRef = useRef('');
   const onToastRef = useRef(onToast);
   onToastRef.current = onToast;
@@ -67,6 +71,7 @@ export function useKiteStream({ authenticated = false, marketStatus = null, usMa
       manualOffDayRef.current = '';
       autoActivatedRef.current = false;
       prevWsAutoWindowRef.current = null;
+      prevInAutoWindowRef.current = null;
       prevMarketDayRef.current = '';
     },
   });
@@ -95,6 +100,7 @@ export function useKiteStream({ authenticated = false, marketStatus = null, usMa
       if (!r?.ok) return 'error';
       const active = Boolean(r.kite?.sessionActive || r.liveStreamActive);
       setKiteSessionActive(active);
+      setKiteNativeActive(Boolean(r.kite?.sessionActive));
       setLiveMarkets({
         in: Boolean(r.liveMarkets?.in ?? (r.kite?.sessionActive || r.liveStreamActive)),
         us: Boolean(r.liveMarkets?.us),
@@ -118,12 +124,14 @@ export function useKiteStream({ authenticated = false, marketStatus = null, usMa
   useEffect(() => {
     if (!authenticated) {
       setKiteSessionActive(false);
+      setKiteNativeActive(false);
       setLiveEnabled(false);
       setLiveTicks({});
       setStreamStatus(EMPTY_STREAM);
       manualOffDayRef.current = '';
       autoActivatedRef.current = false;
       prevWsAutoWindowRef.current = null;
+      prevInAutoWindowRef.current = null;
       return;
     }
     refreshKiteStatus();
@@ -185,6 +193,27 @@ export function useKiteStream({ authenticated = false, marketStatus = null, usMa
       }
     }
   }, [authenticated, kiteSessionActive, wsAutoWindow, marketDayIst, marketState, refreshKiteStatus]);
+
+  // Seamless provider handoff when NSE closes at 15:35 IST while US market is active (Kite -> INDmoney US),
+  // or when NSE pre-market opens at 09:00 IST while connected to INDmoney (INDmoney -> Kite IN).
+  const usAnyLiveWindow = Boolean(
+    liveMarkets.us &&
+    (usMarketStatus?.state === 'open' || usMarketStatus?.state === 'preopen' || usMarketStatus?.state === 'afterhours')
+  );
+  useEffect(() => {
+    const prevIn = prevInAutoWindowRef.current;
+    prevInAutoWindowRef.current = inAutoWindow;
+    if (!authenticated || !kiteSessionActive || !liveEnabledRef.current || prevIn === null || prevIn === inAutoWindow) {
+      return;
+    }
+    if (prevIn === true && !inAutoWindow && usAnyLiveWindow && streamProviderRef.current !== 'indmoney') {
+      setReconnectSeq((n) => n + 1);
+      onToastRef.current?.('NSE closed — switched WebSocket stream to US market (INDmoney).');
+    } else if (prevIn === false && inAutoWindow && kiteNativeActive && streamProviderRef.current === 'indmoney') {
+      setReconnectSeq((n) => n + 1);
+      onToastRef.current?.('NSE pre-market open — switched WebSocket stream to Zerodha Kite.');
+    }
+  }, [authenticated, kiteSessionActive, inAutoWindow, usAnyLiveWindow, kiteNativeActive]);
 
   useEffect(() => {
     if (!authenticated || !liveEnabled || !kiteSessionActive) {

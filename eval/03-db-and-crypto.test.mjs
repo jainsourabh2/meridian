@@ -5831,4 +5831,45 @@ describe('Consolidated Security Audit backend & DB regressions (H1, H3, H4, M1-M
       store.deleteUserAccount(wfSub);
     }
   });
+
+  it('WebSocket edge-case guards: isolates Option Chain OC:* ticks from intradayWsEngine and computes INDmoney subscribe/unsubscribe deltas', async () => {
+    const { ingestKiteTickBatch, getIntradayWsEngineStats, resetIntradayWsEngine } = await import('../server/utils/intradayWsEngine.mjs');
+    const { computeIndmoneySubscriptionDiff } = await import('../server/utils/indmoneyTicker.mjs');
+
+    // 1. OC:SPOT:NIFTY and OC:VIX ticks must NEVER enter intradayWsEngine even if included in an allowed set
+    resetIntradayWsEngine();
+    const resOc = ingestKiteTickBatch(
+      [
+        { token: 256265, sym: 'OC:SPOT:NIFTY', exch: 'NSE', ltp: 25200, close: 25300, volume: 0, ts: Date.parse('2027-01-01T09:20:30+05:30') },
+        { token: 264969, sym: 'OC:VIX', exch: 'NSE', ltp: 13.4, close: 13.2, volume: 0, ts: Date.parse('2027-01-01T09:20:30+05:30') },
+      ],
+      {
+        allowedNiftySyms: new Set(['RELIANCE', 'OC:SPOT:NIFTY', 'OC:VIX']),
+        allowedNiftyTokens: new Set([738561, 256265, 264969]),
+        nowMs: Date.parse('2027-01-01T09:20:30+05:30'),
+        persist: false,
+      }
+    );
+    assert.equal(resOc.updated, 0, 'OC:* synthetic Option Chain ticks must never be aggregated into intraday 5m bars');
+    assert.equal(getIntradayWsEngineStats().trackedSymbols, 0);
+    resetIntradayWsEngine();
+
+    // 2. INDmoney subscription diff must unsubscribe stale NFO Option Chain strikes and only subscribe deltas
+    const prev = new Map([
+      ['NSE:2885', 'quote'],
+      ['NIDX:40000001', 'quote'],
+      ['NFO:44001', 'full'],
+      ['NFO:44002', 'full'],
+    ]);
+    const diff = computeIndmoneySubscriptionDiff(
+      prev,
+      ['NSE:2885', 'NIDX:40000003'],
+      ['NFO:44002', 'NFO:55001']
+    );
+    assert.deepEqual(diff.unsubQuote, ['NIDX:40000001'], 'Old NIFTY spot index must be unsubscribed on BANKNIFTY switch');
+    assert.deepEqual(diff.unsubFull, ['NFO:44001'], 'Dropped NFO option strike must be unsubscribed upstream');
+    assert.deepEqual(diff.subQuote, ['NIDX:40000003'], 'Only newly added quote instruments should be subscribed');
+    assert.deepEqual(diff.subFull, ['NFO:55001'], 'Only newly added full-mode option strikes should be subscribed');
+    assert.equal(diff.nextModes.size, 4);
+  });
 });

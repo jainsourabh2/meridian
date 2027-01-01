@@ -170,7 +170,8 @@ function getCachedIntradayEvaluation(nowDate = new Date()) {
   const { day: nowDay, hhmm: nowHhmm } = getIstDateAndHhmm(nowDate);
   const { cutoffExclusive: cutoffDay } = getPurgeCutoffDate(nowDate);
   const settlePhase = nowHhmm >= INTRADAY_AUTO_SETTLE_HHMM ? '1520+' : 'pre1520';
-  const sig = baseSig ? `${baseSig}|${nowDay}|${cutoffDay}|${settlePhase}` : '';
+  const barBucket = isNseIntradayLiveNow(nowDate) ? Math.floor(nowDate.getTime() / (INTRADAY_BAR_SEC * 1000)) : 0;
+  const sig = baseSig ? `${baseSig}|${nowDay}|${cutoffDay}|${settlePhase}|${barBucket}` : '';
   if (intradayEvalCache.sig === sig && sig) {
     return { meta, cache: intradayEvalCache };
   }
@@ -230,7 +231,7 @@ function getCachedIntradayEvaluation(nowDate = new Date()) {
 
     for (const row of rows) {
       const ind = indicatorsBySym.get(row.sym) || null;
-      const ev = evaluateIntradayStrategy(row.candles, s.id, ind, marketBreadthByTs, { nowDate });
+      const ev = evaluateIntradayStrategy(row.candles, s.id, ind, marketBreadthByTs, { nowDate, confirmedBarsOnly: true });
       stratEvalMap.set(row.sym, ev);
       trades += ev.stats.completedTrades;
       wins += ev.stats.wins;
@@ -333,7 +334,7 @@ function getSelectedStockPayload(row, strategyId, cache, nowDate = new Date()) {
   if (hit) return hit;
   const ind = cache.indicatorsBySym.get(row.sym) || null;
   const evalRes = cache.evalByStrategy.get(strategyId)?.get(row.sym)
-    || evaluateIntradayStrategy(row.candles, strategyId, ind, cache.marketBreadthByTs, { nowDate });
+    || evaluateIntradayStrategy(row.candles, strategyId, ind, cache.marketBreadthByTs, { nowDate, confirmedBarsOnly: true });
   const selectedStock = {
     sym: row.sym,
     name: row.name,

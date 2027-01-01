@@ -103,7 +103,8 @@ export function ingestKiteTickBatch(
     if (tick.exch && String(tick.exch).trim().toUpperCase() !== 'NSE') continue;
     if (tokFilterProvided && !allowedNiftyTokens.has(tick.token)) continue;
     const sym = String(tick.sym || '').trim().toUpperCase().replace(/\.(?:IN|NS|BO)$/i, '');
-    if (!sym || (symFilterProvided && !allowedNiftySyms.has(sym))) continue;
+    // Never aggregate synthetic Option Chain keys (OC:SPOT:*, OC:VIX, OC:FUT:*, OC:OPT:*) into Nifty 50 5m candles
+    if (!sym || sym.startsWith('OC:') || (symFilterProvided && !allowedNiftySyms.has(sym))) continue;
     const ltp = optNum(tick.ltp);
     if (ltp == null || ltp <= 0) continue;
 

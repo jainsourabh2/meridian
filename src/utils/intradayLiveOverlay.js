@@ -409,7 +409,10 @@ export function applyLiveTickToSelectedStock(
         rsi14: roundArr(ind.rsi14, 1),
       };
       if (fullBreadthMap) {
-        const ev = evaluateIntradayStrategy(nextCandles, effStratId, ind, fullBreadthMap, { nowDate: new Date(nowMs) });
+        const ev = evaluateIntradayStrategy(nextCandles, effStratId, ind, fullBreadthMap, {
+          nowDate: new Date(nowMs),
+          confirmedBarsOnly: true,
+        });
         didReEvalSelected = true;
         nextEval = {
           strategy: ev.strategy,

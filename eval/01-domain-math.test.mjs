@@ -3411,6 +3411,41 @@ describe('planningMath.js (tax, dividends, FX, goals, position sizing, equity cu
     assert.equal(nextDayPreMarket.latestTodaySignal, null, 'After 08:30 IST before pre-market, latestTodaySignal must be null');
     assert.equal(nextDayPreMarket.signals.length, 1, '15D historical signals must remain intact on the chart');
     assert.ok(nextDayPreMarket.latestSignal, '15D latestSignal must remain available for historical chart strip');
+
+    // Confirmed-bars-only strict Scanner <-> Trade Book parity:
+    //  - Mid-bar at 09:32:00 IST (while the 09:30 bar is still forming), no unconfirmed entry may fire
+    //  - At 09:35:00 IST (09:30 bar closed), the confirmed entry appears and matches Trade Book 1:1
+    //  - On a subsequent forming bar (15:17:00 IST), the already-confirmed open trade STILL tracks live MTM
+    const formingOnlyBars = gapSameBarFixture.slice(0, -1); // ends at 2026-12-23 09:30 IST
+    const midBarEv = evaluateIntradayStrategy(formingOnlyBars, 'gap_fill_reversion', null, null, {
+      nowDate: new Date('2026-12-23T09:32:00+05:30'),
+      confirmedBarsOnly: true,
+    });
+    assert.equal(midBarEv.signals.length, 0, 'confirmedBarsOnly must suppress forming 09:30 bar entry at 09:32 IST');
+    assert.equal(midBarEv.activePosition, 'FLAT');
+    assert.equal(midBarEv.sessionBias, 'FLAT');
+    assert.equal(midBarEv.stats.todayCount, 0);
+
+    const closedBarNow = new Date('2026-12-23T09:35:00+05:30');
+    const closedBarEv = evaluateIntradayStrategy(formingOnlyBars, 'gap_fill_reversion', null, null, {
+      nowDate: closedBarNow,
+      confirmedBarsOnly: true,
+    });
+    const closedTb = buildTradeBookEntriesForDay('GAPTEST', formingOnlyBars, 'gap_fill_reversion', '2026-12-23', null, closedBarEv, null, {
+      nowDate: closedBarNow,
+      confirmedBarsOnly: true,
+    });
+    assert.equal(closedBarEv.signals.length, 1, 'confirmedBarsOnly must emit signal once 09:30 bar closes at 09:35 IST');
+    assert.equal(closedBarEv.activePosition, 'SELL');
+    assert.equal(closedTb.length, 1, 'Scanner and Trade Book must agree 1:1 on confirmed bar close');
+
+    const formingMtmEv = evaluateIntradayStrategy(pre1520Fixture, 'gap_fill_reversion', null, null, {
+      nowDate: new Date('2026-12-23T15:17:00+05:30'),
+      confirmedBarsOnly: true,
+    });
+    assert.equal(formingMtmEv.signals.length, 1, 'Already-confirmed entry must persist while later 15:15 bar is forming');
+    assert.equal(formingMtmEv.activePosition, 'SELL');
+    assert.equal(formingMtmEv.signals[0].exitPrice, 1008.5, 'Confirmed open trade must still track live MTM on forming bar');
   });
 });
 
